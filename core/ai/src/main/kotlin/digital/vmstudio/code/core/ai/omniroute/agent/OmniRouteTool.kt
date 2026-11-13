@@ -137,6 +137,10 @@ enum class OmniRouteTool(val toolName: String, val description: String) {
         "github_get_run_jobs",
         "Inspect individual job steps, execution statuses, and failure details for a specific GitHub Actions workflow run. Requires repo (owner/repo) and run_id.",
     ),
+    GITHUB_GET_JOB_LOGS(
+        "github_get_job_logs",
+        "Fetch the build and execution logs for a specific GitHub Actions job to diagnose test failures, compilation errors, or build issues. Requires repo (owner/repo) and job_id.",
+    ),
     GITHUB_CREATE_WORKFLOW(
         "github_create_workflow",
         "Create or update a GitHub Actions CI/CD workflow YAML file under .github/workflows/. Requires repo (owner/repo), file_name (e.g. 'android.yml'), and yaml_content.",
@@ -545,6 +549,22 @@ private fun OmniRouteTool.parametersSchema(): JsonObject = when (this) {
         }
         putJsonArray("required") {
             add("run_id")
+        }
+    }
+    OmniRouteTool.GITHUB_GET_JOB_LOGS -> buildJsonObject {
+        put("type", "object")
+        putJsonObject("properties") {
+            putJsonObject("repo") {
+                put("type", "string")
+                put("description", "GitHub repository full name, e.g. 'owner/repo'. Optional if working directory is a GitHub repo.")
+            }
+            putJsonObject("job_id") {
+                put("type", "integer")
+                put("description", "The numerical ID of the job whose build logs should be inspected.")
+            }
+        }
+        putJsonArray("required") {
+            add("job_id")
         }
     }
     OmniRouteTool.GITHUB_CREATE_WORKFLOW -> buildJsonObject {

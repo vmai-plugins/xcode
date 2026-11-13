@@ -149,6 +149,42 @@ class GitHubSettingsViewModel @Inject constructor(
         }
     }
 
+    fun rerunWorkflowRun(repoFullName: String, runId: Long, onResult: (Boolean, String) -> Unit = { _, _ -> }) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingActions = true) }
+            when (val result = github.rerunWorkflowRun(repoFullName, runId)) {
+                is VmResult.Success -> {
+                    _uiState.update { it.copy(isLoadingActions = false) }
+                    onResult(true, "Re-run initiated for run #$runId")
+                    delay(2000)
+                    loadActionsForRepo(repoFullName)
+                }
+                is VmResult.Failure -> {
+                    _uiState.update { it.copy(isLoadingActions = false) }
+                    onResult(false, result.error.summary)
+                }
+            }
+        }
+    }
+
+    fun cancelWorkflowRun(repoFullName: String, runId: Long, onResult: (Boolean, String) -> Unit = { _, _ -> }) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingActions = true) }
+            when (val result = github.cancelWorkflowRun(repoFullName, runId)) {
+                is VmResult.Success -> {
+                    _uiState.update { it.copy(isLoadingActions = false) }
+                    onResult(true, "Cancelled run #$runId")
+                    delay(2000)
+                    loadActionsForRepo(repoFullName)
+                }
+                is VmResult.Failure -> {
+                    _uiState.update { it.copy(isLoadingActions = false) }
+                    onResult(false, result.error.summary)
+                }
+            }
+        }
+    }
+
     fun cancelDeviceAuth() {
         _uiState.update { it.copy(deviceAuth = null, isPollingDeviceAuth = false) }
     }

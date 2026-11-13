@@ -516,6 +516,7 @@ class GitHubRepositoryClient @Inject constructor(
         repoFullName: String,
         workflowFileName: String = "build.yml",
         ref: String = "main",
+        inputs: Map<String, String> = emptyMap(),
     ): VmResult<Unit> {
         val secret = when (val result = readToken()) {
             is VmResult.Success -> result.value
@@ -542,6 +543,11 @@ class GitHubRepositoryClient @Inject constructor(
                     val url = "https://api.github.com/repos/$repoFullName/actions/workflows/$target/dispatches"
                     val bodyJson = org.json.JSONObject().apply {
                         put("ref", targetRef)
+                        if (inputs.isNotEmpty()) {
+                            val inObj = org.json.JSONObject()
+                            for ((k, v) in inputs) inObj.put(k, v)
+                            put("inputs", inObj)
+                        }
                     }.toString()
 
                     val request = Request.Builder()
@@ -795,6 +801,93 @@ class GitHubRepositoryClient @Inject constructor(
                         VmResult.Failure(VmError.Unexpected(summary = "Failed to parse GitHub workflow jobs: ${e.message}"))
                     }
                 }
+            }
+        } finally {
+            secret.wipe()
+        }
+    }
+
+    /** Fetches the build/execution logs for a specific GitHub Actions job. */
+    suspend fun getWorkflowJobLogs(repoFullName: String, jobId: Long): VmResult<String> {
+        val secret = when (val result = readToken()) {
+            is VmResult.Success -> result.value
+            is VmResult.Failure -> return result
+        }
+        return try {
+            val token = secret.useAsString { it.trim() }
+            val url = "https://api.github.com/repos/$repoFullName/actions/jobs/$jobId/logs"
+            val request = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $token")
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .build()
+
+            when (val response = httpClient.execute(request, RetryPolicy.NONE)) {
+                is VmResult.Failure -> response
+                is VmResult.Success -> {
+                    val lines = response.value.lines()
+                    val truncated = if (lines.size > 150) {
+                        "... (${lines.size - 150} earlier log lines omitted) ...\n" + lines.takeLast(150).joinToString("\n")
+                    } else {
+                        response.value
+                    }
+                    VmResult.Success(truncated)
+                }
+            }
+        } finally {
+            secret.wipe()
+        }
+    }
+
+    /** Re-runs an entire workflow run. */
+    suspend fun rerunWorkflowRun(repoFullName: String, runId: Long): VmResult<Unit> {
+        val secret = when (val result = readToken()) {
+            is VmResult.Success -> result.value
+            is VmResult.Failure -> return result
+        }
+        return try {
+            val token = secret.useAsString { it.trim() }
+            val url = "https://api.github.com/repos/$repoFullName/actions/runs/$runId/rerun"
+            val body = "".toRequestBody("application/json".toMediaType())
+            val request = Request.Builder()
+                .url(url)
+                .post(body)
+                .header("Authorization", "Bearer $token")
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .build()
+
+            when (val response = httpClient.execute(request, RetryPolicy.NONE)) {
+                is VmResult.Failure -> response
+                is VmResult.Success -> VmResult.Success(Unit)
+            }
+        } finally {
+            secret.wipe()
+        }
+    }
+
+    /** Cancels an active or in-progress workflow run. */
+    suspend fun cancelWorkflowRun(repoFullName: String, runId: Long): VmResult<Unit> {
+        val secret = when (val result = readToken()) {
+            is VmResult.Success -> result.value
+            is VmResult.Failure -> return result
+        }
+        return try {
+            val token = secret.useAsString { it.trim() }
+            val url = "https://api.github.com/repos/$repoFullName/actions/runs/$runId/cancel"
+            val body = "".toRequestBody("application/json".toMediaType())
+            val request = Request.Builder()
+                .url(url)
+                .post(body)
+                .header("Authorization", "Bearer $token")
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .build()
+
+            when (val response = httpClient.execute(request, RetryPolicy.NONE)) {
+                is VmResult.Failure -> response
+                is VmResult.Success -> VmResult.Success(Unit)
             }
         } finally {
             secret.wipe()

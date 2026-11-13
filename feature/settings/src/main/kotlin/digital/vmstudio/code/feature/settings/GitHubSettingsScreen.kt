@@ -60,6 +60,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -582,29 +583,80 @@ fun GitHubSettingsScreen(
                                                 }
 
                                                 Spacer(Modifier.height(4.dp))
-                                                Surface(
-                                                    shape = RoundedCornerShape(6.dp),
-                                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .clip(RoundedCornerShape(6.dp))
-                                                        .clickable {
-                                                            try {
-                                                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(run.htmlUrl))
-                                                                context.startActivity(intent)
-                                                            } catch (_: Exception) {
-                                                                Toast.makeText(context, "No browser found", Toast.LENGTH_SHORT).show()
-                                                            }
-                                                        },
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                 ) {
-                                                    Row(
-                                                        modifier = Modifier.padding(vertical = 6.dp),
-                                                        horizontalArrangement = Arrangement.Center,
-                                                        verticalAlignment = Alignment.CenterVertically,
+                                                    if (run.status == "in_progress" || run.status == "queued") {
+                                                        Surface(
+                                                            shape = RoundedCornerShape(6.dp),
+                                                            color = Color(0xFFEF4444).copy(alpha = 0.15f),
+                                                            modifier = Modifier
+                                                                .weight(1f)
+                                                                .clip(RoundedCornerShape(6.dp))
+                                                                .clickable {
+                                                                    viewModel.cancelWorkflowRun(selectedRepo.fullName, run.id) { _, msg ->
+                                                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                                                    }
+                                                                },
+                                                        ) {
+                                                            Text(
+                                                                text = "Cancel Run",
+                                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                color = Color(0xFFEF4444),
+                                                                textAlign = TextAlign.Center,
+                                                                modifier = Modifier.padding(vertical = 6.dp),
+                                                            )
+                                                        }
+                                                    } else {
+                                                        Surface(
+                                                            shape = RoundedCornerShape(6.dp),
+                                                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                                                            modifier = Modifier
+                                                                .weight(1f)
+                                                                .clip(RoundedCornerShape(6.dp))
+                                                                .clickable {
+                                                                    viewModel.rerunWorkflowRun(selectedRepo.fullName, run.id) { _, msg ->
+                                                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                                                    }
+                                                                },
+                                                        ) {
+                                                            Text(
+                                                                text = "Re-run",
+                                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                color = MaterialTheme.colorScheme.primary,
+                                                                textAlign = TextAlign.Center,
+                                                                modifier = Modifier.padding(vertical = 6.dp),
+                                                            )
+                                                        }
+                                                    }
+
+                                                    Surface(
+                                                        shape = RoundedCornerShape(6.dp),
+                                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                        modifier = Modifier
+                                                            .weight(1.5f)
+                                                            .clip(RoundedCornerShape(6.dp))
+                                                            .clickable {
+                                                                try {
+                                                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(run.htmlUrl))
+                                                                    context.startActivity(intent)
+                                                                } catch (_: Exception) {
+                                                                    Toast.makeText(context, "No browser found", Toast.LENGTH_SHORT).show()
+                                                                }
+                                                            },
                                                     ) {
-                                                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(12.dp))
-                                                        Spacer(Modifier.width(4.dp))
-                                                        Text("View Full Build Logs on GitHub", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp))
+                                                        Row(
+                                                            modifier = Modifier.padding(vertical = 6.dp),
+                                                            horizontalArrangement = Arrangement.Center,
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                        ) {
+                                                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(12.dp))
+                                                            Spacer(Modifier.width(4.dp))
+                                                            Text("View on GitHub", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp))
+                                                        }
                                                     }
                                                 }
                                             }

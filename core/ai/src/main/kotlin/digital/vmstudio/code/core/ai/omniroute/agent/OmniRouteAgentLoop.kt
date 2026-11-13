@@ -478,6 +478,7 @@ class OmniRouteAgentLoop @Inject constructor(
             add(OmniRouteTool.GITHUB_LIST_WORKFLOWS)
             add(OmniRouteTool.GITHUB_LIST_RUNS)
             add(OmniRouteTool.GITHUB_GET_RUN_JOBS)
+            add(OmniRouteTool.GITHUB_GET_JOB_LOGS)
             add(OmniRouteTool.GITHUB_CREATE_WORKFLOW)
             add(OmniRouteTool.MCP_CALL)
             if (!config.restricted) {
@@ -488,8 +489,17 @@ class OmniRouteAgentLoop @Inject constructor(
     }
 
     private fun parseGitHubPath(resolvedPath: String): Pair<String, String>? {
-        if (!resolvedPath.startsWith("/github/")) return null
-        val parts = resolvedPath.removePrefix("/github/").split("/").filter { it.isNotEmpty() }
+        val clean = resolvedPath.trim().replace('\\', '/')
+        val path = when {
+            clean.startsWith("/github/") -> clean.removePrefix("/github/")
+            clean.startsWith("github/") -> clean.removePrefix("github/")
+            clean.startsWith("/gh/") -> clean.removePrefix("/gh/")
+            clean.startsWith("gh/") -> clean.removePrefix("gh/")
+            // Direct repository slug like "vmai-plugins/xcode" or "vmai-plugins/xcode/app/src"
+            !clean.startsWith("/") && !clean.startsWith("~") && !clean.contains(":") && clean.contains("/") -> clean
+            else -> return null
+        }
+        val parts = path.split("/").filter { it.isNotEmpty() }
         if (parts.size < 2) return null
         val repoFullName = "${parts[0]}/${parts[1]}"
         val relativePath = parts.drop(2).joinToString("/")
@@ -958,6 +968,7 @@ class OmniRouteAgentLoop @Inject constructor(
             OmniRouteTool.GITHUB_LIST_WORKFLOWS -> githubListWorkflows(call, workingDirectory)
             OmniRouteTool.GITHUB_LIST_RUNS -> githubListRuns(call, workingDirectory)
             OmniRouteTool.GITHUB_GET_RUN_JOBS -> githubGetRunJobs(call, workingDirectory)
+            OmniRouteTool.GITHUB_GET_JOB_LOGS -> githubGetJobLogs(call, workingDirectory)
             OmniRouteTool.GITHUB_CREATE_WORKFLOW -> githubCreateWorkflow(call, workingDirectory)
             OmniRouteTool.MCP_CALL -> mcpCall(call, workingDirectory)
             OmniRouteTool.MCP_LIST_TOOLS -> mcpListTools(call, workingDirectory)
@@ -1520,6 +1531,25 @@ class OmniRouteAgentLoop @Inject constructor(
                     }
                     ToolOutcome(sb.toString().trimEnd(), isError = false)
                 }
+            }
+        }
+    }
+
+    private suspend fun githubGetJobLogs(call: OmniRouteToolCall, workingDirectory: String): ToolOutcome {
+        val explicitRepo = argument(call.argumentsJson, "repo")
+        val jobIdStr = argument(call.argumentsJson, "job_id")
+            ?: return ToolOutcome("Missing required argument 'job_id'.", isError = true)
+        val jobId = jobIdStr.toLongOrNull()
+            ?: return ToolOutcome("Invalid 'job_id' '$jobIdStr'. Must be a numerical integer.", isError = true)
+        val repoFullName = explicitRepo?.takeIf { it.isNotBlank() }
+            ?: parseGitHubPath(workingDirectory)?.first
+            ?: return ToolOutcome("Could not determine GitHub repository. Please specify 'repo' (e.g. 'owner/repo').", isError = true)
+
+        return when (val result = gitHubRepositoryClient.getWorkflowJobLogs(repoFullName, jobId)) {
+            is VmResult.Failure -> ToolOutcome("Failed to get logs for job #$jobId: ${result.error.summaryWithReason()}", isError = true)
+            is VmResult.Success -> {
+                val logs = result.value
+                ToolOutcome(logs.ifBlank { "(empty build log)" }, isError = false)
             }
         }
     }
@@ -2336,6 +2366,7 @@ class OmniRouteAgentLoop @Inject constructor(
         OmniRouteTool.GITHUB_LIST_WORKFLOWS -> "List GitHub Actions workflows"
         OmniRouteTool.GITHUB_LIST_RUNS -> "List GitHub workflow runs"
         OmniRouteTool.GITHUB_GET_RUN_JOBS -> "Inspect GitHub run jobs"
+        OmniRouteTool.GITHUB_GET_JOB_LOGS -> "Inspect GitHub build logs"
         OmniRouteTool.GITHUB_CREATE_WORKFLOW -> "Create GitHub Actions workflow"
         OmniRouteTool.MCP_CALL -> "MCP execute ${path ?: "tool"}"
         OmniRouteTool.MCP_LIST_TOOLS -> "MCP list tools"
