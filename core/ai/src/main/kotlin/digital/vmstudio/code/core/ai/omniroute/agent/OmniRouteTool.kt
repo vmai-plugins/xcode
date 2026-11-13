@@ -121,6 +121,30 @@ enum class OmniRouteTool(val toolName: String, val description: String) {
         "hub_system_status",
         "Query VM Project Hub companion server diagnostics, connected microservices, and active cloud infrastructure.",
     ),
+    GITHUB_DISPATCH_ACTION(
+        "github_dispatch_action",
+        "Trigger a GitHub Actions workflow (CI/CD build, deployment, or tests) on a repository via workflow_dispatch. Requires repo (owner/repo), workflow_id (e.g. 'deploy.yml' or 'build.yml'), and optionally ref (branch name, defaults to 'main').",
+    ),
+    GITHUB_LIST_WORKFLOWS(
+        "github_list_workflows",
+        "List all GitHub Actions CI/CD workflows configured for a repository. Requires repo (owner/repo).",
+    ),
+    GITHUB_LIST_RUNS(
+        "github_list_runs",
+        "List recent workflow execution runs with conclusion statuses (success, failure, in_progress, queued). Requires repo (owner/repo) and optional workflow_id.",
+    ),
+    GITHUB_GET_RUN_JOBS(
+        "github_get_run_jobs",
+        "Inspect individual job steps, execution statuses, and failure details for a specific GitHub Actions workflow run. Requires repo (owner/repo) and run_id.",
+    ),
+    GITHUB_CREATE_WORKFLOW(
+        "github_create_workflow",
+        "Create or update a GitHub Actions CI/CD workflow YAML file under .github/workflows/. Requires repo (owner/repo), file_name (e.g. 'android.yml'), and yaml_content.",
+    ),
+    ASK_USER(
+        "ask_user",
+        "Ask the user a question, prompt for setup credentials (e.g. WordPress Application Password, MCP server configuration, API keys), or request explicit user decisions during execution.",
+    ),
     ;
 
     companion object {
@@ -464,6 +488,110 @@ private fun OmniRouteTool.parametersSchema(): JsonObject = when (this) {
         put("type", "object")
         putJsonObject("properties") { }
         putJsonArray("required") { }
+    }
+    OmniRouteTool.GITHUB_DISPATCH_ACTION -> buildJsonObject {
+        put("type", "object")
+        putJsonObject("properties") {
+            putJsonObject("repo") {
+                put("type", "string")
+                put("description", "GitHub repository full name, e.g. 'owner/repo'. Optional if working directory is a GitHub repo.")
+            }
+            putJsonObject("workflow_id") {
+                put("type", "string")
+                put("description", "Workflow file name (e.g. 'build.yml', 'deploy.yml') or numerical workflow ID.")
+            }
+            putJsonObject("ref") {
+                put("type", "string")
+                put("description", "The git reference (branch or tag), defaults to 'main'.")
+            }
+        }
+        putJsonArray("required") {
+            add("workflow_id")
+        }
+    }
+    OmniRouteTool.GITHUB_LIST_WORKFLOWS -> buildJsonObject {
+        put("type", "object")
+        putJsonObject("properties") {
+            putJsonObject("repo") {
+                put("type", "string")
+                put("description", "GitHub repository full name, e.g. 'owner/repo'. Optional if working directory is a GitHub repo.")
+            }
+        }
+    }
+    OmniRouteTool.GITHUB_LIST_RUNS -> buildJsonObject {
+        put("type", "object")
+        putJsonObject("properties") {
+            putJsonObject("repo") {
+                put("type", "string")
+                put("description", "GitHub repository full name, e.g. 'owner/repo'. Optional if working directory is a GitHub repo.")
+            }
+            putJsonObject("workflow_id") {
+                put("type", "string")
+                put("description", "Optional workflow ID or filename to filter runs.")
+            }
+        }
+    }
+    OmniRouteTool.GITHUB_GET_RUN_JOBS -> buildJsonObject {
+        put("type", "object")
+        putJsonObject("properties") {
+            putJsonObject("repo") {
+                put("type", "string")
+                put("description", "GitHub repository full name, e.g. 'owner/repo'. Optional if working directory is a GitHub repo.")
+            }
+            putJsonObject("run_id") {
+                put("type", "integer")
+                put("description", "The numerical ID of the workflow run to inspect.")
+            }
+        }
+        putJsonArray("required") {
+            add("run_id")
+        }
+    }
+    OmniRouteTool.GITHUB_CREATE_WORKFLOW -> buildJsonObject {
+        put("type", "object")
+        putJsonObject("properties") {
+            putJsonObject("repo") {
+                put("type", "string")
+                put("description", "GitHub repository full name, e.g. 'owner/repo'.")
+            }
+            putJsonObject("file_name") {
+                put("type", "string")
+                put("description", "Workflow file name, e.g. 'android.yml' or 'ci.yml'.")
+            }
+            putJsonObject("yaml_content") {
+                put("type", "string")
+                put("description", "The full YAML content of the workflow file.")
+            }
+            putJsonObject("branch") {
+                put("type", "string")
+                put("description", "Branch to commit to, defaults to 'main'.")
+            }
+        }
+        putJsonArray("required") {
+            add("file_name")
+            add("yaml_content")
+        }
+    }
+
+    OmniRouteTool.ASK_USER -> buildJsonObject {
+        put("type", "object")
+        putJsonObject("properties") {
+            putJsonObject("question") {
+                put("type", "string")
+                put("description", "The question, confirmation prompt, or credential request for the user.")
+            }
+            putJsonObject("setup_type") {
+                put("type", "string")
+                put("description", "Optional type of setup (e.g. 'wordpress_credentials', 'mcp_config', 'api_key', 'confirmation').")
+            }
+            putJsonObject("recommended_action") {
+                put("type", "string")
+                put("description", "Optional recommended answer or next step.")
+            }
+        }
+        putJsonArray("required") {
+            add("question")
+        }
     }
 }
 

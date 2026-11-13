@@ -3,6 +3,7 @@ package digital.vmstudio.code.feature.settings
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -14,20 +15,26 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
@@ -58,11 +65,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import digital.vmstudio.code.core.ui.theme.VmTheme
 import digital.vmstudio.code.core.git.codespacesUrl
+import digital.vmstudio.code.core.ui.theme.VmTheme
 
 /**
- * High-tech GitHub Integration & 1-Tap Cloud APK Builder screen.
+ * High-tech GitHub Integration & Autonomous GitHub Actions CI/CD Dashboard.
  */
 @Composable
 fun GitHubSettingsScreen(
@@ -84,8 +91,61 @@ fun GitHubSettingsScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // --- 1. Hero Cloud APK Builder Card ---
+        // --- 1. Target Repository Selector (when repos are connected) ---
+        if (state.repositories.isNotEmpty()) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "Active Repository Target",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        items(state.repositories, key = { it.fullName }) { repo ->
+                            val isSelected = repo.fullName == state.selectedRepo?.fullName
+                            Surface(
+                                shape = RoundedCornerShape(20.dp),
+                                color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                ),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .clickable { viewModel.selectRepository(repo) },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Folder,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(14.dp),
+                                        tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Text(
+                                        text = repo.fullName,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // --- 2. Hero Cloud APK Builder Card ---
         item {
+            val targetRepoName = state.selectedRepo?.fullName ?: state.repositories.firstOrNull()?.fullName
             Surface(
                 shape = RoundedCornerShape(18.dp),
                 color = MaterialTheme.colorScheme.surfaceContainer,
@@ -124,13 +184,13 @@ fun GitHubSettingsScreen(
                             }
                             Column {
                                 Text(
-                                    "GitHub Cloud APK Builder",
+                                    "GitHub Actions Cloud Builder",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
                                 Text(
-                                    "Autonomous CI/CD & App Hub deployment",
+                                    targetRepoName ?: "Connect GitHub to deploy CI/CD",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -158,7 +218,7 @@ fun GitHubSettingsScreen(
                                         .background(if (state.hasToken) VmTheme.colors.success else VmTheme.colors.warning),
                                 )
                                 Text(
-                                    text = if (state.hasToken) "Cloud Ready" else "PAT Needed",
+                                    text = if (state.hasToken) "CI/CD Active" else "Auth Needed",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     color = if (state.hasToken) VmTheme.colors.onSuccessContainer else VmTheme.colors.onWarningContainer,
@@ -168,7 +228,7 @@ fun GitHubSettingsScreen(
                     }
 
                     Text(
-                        text = "Dispatches a clean cloud compilation on GitHub Actions runners. Automatically compiles the release APK and deploys it live to the VMStudio App Hub (apps.vmstudio.digital) for direct phone installation.",
+                        text = "Dispatches builds directly to GitHub Actions runners. Automatically compiles debug/release APKs and test suites without draining your phone's battery or memory.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         lineHeight = 18.sp,
@@ -177,12 +237,12 @@ fun GitHubSettingsScreen(
                     // 1-Tap Build Button
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = if (state.hasToken && !state.isLoading) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        color = if (state.hasToken && !state.isLoading && targetRepoName != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .clickable(enabled = state.hasToken && !state.isLoading) {
-                                viewModel.triggerBuild("nightly.yml") { success, message ->
+                            .clickable(enabled = state.hasToken && !state.isLoading && targetRepoName != null) {
+                                viewModel.triggerBuild(repo = targetRepoName) { _, message ->
                                     Toast.makeText(context, message, Toast.LENGTH_LONG).show()
                                 }
                             },
@@ -209,15 +269,15 @@ fun GitHubSettingsScreen(
                                 Icon(
                                     imageVector = Icons.Default.PlayArrow,
                                     contentDescription = null,
-                                    tint = if (state.hasToken) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    tint = if (state.hasToken && targetRepoName != null) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(18.dp),
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Text(
-                                    "Dispatch Cloud APK Build",
+                                    if (targetRepoName != null) "Dispatch Cloud APK Build ($targetRepoName)" else "Select a Repository First",
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
-                                    color = if (state.hasToken) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = if (state.hasToken && targetRepoName != null) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                         }
@@ -226,7 +286,339 @@ fun GitHubSettingsScreen(
             }
         }
 
-        // --- 2. GitHub Personal Access Token Card ---
+        // --- 3. Live GitHub Actions CI/CD Dashboard Card ---
+        if (state.hasToken && state.selectedRepo != null) {
+            val selectedRepo = state.selectedRepo!!
+            item {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CheckCircle,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Text(
+                                    "GitHub Actions Pipelines",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                            IconButton(
+                                onClick = { viewModel.loadActionsForRepo(selectedRepo.fullName) },
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                if (state.isLoadingActions) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Default.Refresh,
+                                        contentDescription = "Refresh",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        // Workflows section
+                        if (state.workflows.isEmpty() && !state.isLoadingActions) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        "No GitHub Actions workflows configured in ${selectedRepo.fullName}.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable {
+                                                viewModel.createDefaultAndroidWorkflow(selectedRepo.fullName) { _, msg ->
+                                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                                }
+                                            },
+                                    ) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier.padding(vertical = 10.dp),
+                                        ) {
+                                            Text(
+                                                "⚡ Add Android CI/CD Workflow (.github/workflows/android.yml)",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onPrimary,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            Text(
+                                "Configured Workflows (${state.workflows.size})",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            state.workflows.forEach { wf ->
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = wf.name,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                            )
+                                            Text(
+                                                text = wf.path,
+                                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = MaterialTheme.colorScheme.primaryContainer,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .clickable {
+                                                    viewModel.triggerBuild(
+                                                        workflowFileName = wf.path.substringAfterLast('/'),
+                                                        repo = selectedRepo.fullName,
+                                                    ) { _, msg ->
+                                                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                                    }
+                                                },
+                                        ) {
+                                            Text(
+                                                "Run",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Recent Runs section
+                        if (state.workflowRuns.isNotEmpty()) {
+                            Text(
+                                "Recent Execution Runs (${state.workflowRuns.size})",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            state.workflowRuns.take(5).forEach { run ->
+                                val isInspected = state.selectedRunId == run.id
+                                val statusColor = when (run.conclusion) {
+                                    "success" -> Color(0xFF10B981)
+                                    "failure" -> Color(0xFFEF4444)
+                                    else -> if (run.status == "in_progress") Color(0xFF3B82F6) else Color(0xFFF59E0B)
+                                }
+                                val statusText = run.conclusion ?: run.status
+
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    border = BorderStroke(1.dp, if (isInspected) MaterialTheme.colorScheme.primary else Color.Transparent),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            if (isInspected) {
+                                                viewModel.inspectRun(selectedRepo.fullName, -1L)
+                                            } else {
+                                                viewModel.inspectRun(selectedRepo.fullName, run.id)
+                                            }
+                                        },
+                                ) {
+                                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                modifier = Modifier.weight(1f),
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(8.dp)
+                                                        .clip(CircleShape)
+                                                        .background(statusColor),
+                                                )
+                                                Text(
+                                                    text = "#${run.runNumber} ${run.displayTitle}",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    color = statusColor.copy(alpha = 0.15f),
+                                                ) {
+                                                    Text(
+                                                        text = statusText,
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = statusColor,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                    )
+                                                }
+                                                Icon(
+                                                    imageVector = if (isInspected) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
+                                        }
+
+                                        // Branch & Event
+                                        Text(
+                                            text = "Branch: ${run.headBranch} • Event: ${run.event}",
+                                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+
+                                        // Inspected Job Steps
+                                        AnimatedVisibility(visible = isInspected) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(top = 6.dp)
+                                                    .background(
+                                                        MaterialTheme.colorScheme.surfaceContainerLowest,
+                                                        RoundedCornerShape(8.dp),
+                                                    )
+                                                    .padding(8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                if (state.selectedRunJobs.isEmpty()) {
+                                                    Text(
+                                                        "Loading run steps...",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                } else {
+                                                    state.selectedRunJobs.forEach { job ->
+                                                        Text(
+                                                            "Job: ${job.name} (${job.conclusion ?: job.status})",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = MaterialTheme.colorScheme.onSurface,
+                                                        )
+                                                        job.steps.forEach { step ->
+                                                            val stepColor = if (step.conclusion == "success") Color(0xFF10B981) else if (step.conclusion == "failure") Color(0xFFEF4444) else MaterialTheme.colorScheme.onSurfaceVariant
+                                                            Row(
+                                                                modifier = Modifier.fillMaxWidth().padding(start = 8.dp),
+                                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                            ) {
+                                                                Text(
+                                                                    text = "${step.number}. ${step.name}",
+                                                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp),
+                                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis,
+                                                                    modifier = Modifier.weight(1f),
+                                                                )
+                                                                Text(
+                                                                    text = step.conclusion ?: step.status,
+                                                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp),
+                                                                    fontWeight = FontWeight.Bold,
+                                                                    color = stepColor,
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+
+                                                Spacer(Modifier.height(4.dp))
+                                                Surface(
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clip(RoundedCornerShape(6.dp))
+                                                        .clickable {
+                                                            try {
+                                                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(run.htmlUrl))
+                                                                context.startActivity(intent)
+                                                            } catch (_: Exception) {
+                                                                Toast.makeText(context, "No browser found", Toast.LENGTH_SHORT).show()
+                                                            }
+                                                        },
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(vertical = 6.dp),
+                                                        horizontalArrangement = Arrangement.Center,
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                    ) {
+                                                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(12.dp))
+                                                        Spacer(Modifier.width(4.dp))
+                                                        Text("View Full Build Logs on GitHub", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp))
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // --- 4. GitHub Authentication (1-Tap OAuth Device Flow + Token) ---
         item {
             Surface(
                 shape = RoundedCornerShape(18.dp),
@@ -264,14 +656,14 @@ fun GitHubSettingsScreen(
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                             Text(
-                                "Personal Access Token (repo + workflow scopes)",
+                                "OAuth Device Flow or Personal Access Token",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }
 
-                    // --- 1-Tap OAuth Sign-in with GitHub ---
+                    // --- 1-Tap OAuth Device Flow ---
                     val deviceAuth = state.deviceAuth
                     if (deviceAuth != null && state.isPollingDeviceAuth) {
                         Surface(
@@ -298,7 +690,7 @@ fun GitHubSettingsScreen(
                                     letterSpacing = 4.sp,
                                 )
                                 Text(
-                                    text = "Code copied to clipboard! Paste it on github.com/login/device to grant access to your account & organizations.",
+                                    text = "Code copied to clipboard! Paste it on github.com/login/device to grant access without manual tokens.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(horizontal = 8.dp),
@@ -344,7 +736,7 @@ fun GitHubSettingsScreen(
                                 }
                             }
                         }
-                    } else if (!state.hasToken) {
+                    } else {
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = Color(0xFF24292F),
@@ -372,20 +764,21 @@ fun GitHubSettingsScreen(
                                 Icon(Icons.Default.Code, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
                                 Spacer(Modifier.width(10.dp))
                                 Text(
-                                    text = "Sign in with GitHub (Recommended)",
+                                    text = if (state.hasToken) "Re-authenticate with GitHub OAuth" else "1-Tap Sign in with GitHub (No Token Required)",
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
                                     color = Color.White,
                                 )
                             }
                         }
-                        Text(
-                            text = "— OR PASTE PERSONAL ACCESS TOKEN —",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                            modifier = Modifier.padding(vertical = 2.dp),
-                        )
                     }
+
+                    Text(
+                        text = "— OR OPTIONAL DIRECT TOKEN INPUT —",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                        modifier = Modifier.padding(vertical = 2.dp),
+                    )
 
                     OutlinedTextField(
                         value = tokenDraft,
@@ -504,7 +897,7 @@ fun GitHubSettingsScreen(
             }
         }
 
-        // --- 3. Repositories List ---
+        // --- 5. Repositories List with Zero-Clone & Codespaces ---
         if (state.repositories.isNotEmpty()) {
             item {
                 Row(
@@ -522,10 +915,14 @@ fun GitHubSettingsScreen(
             }
 
             items(state.repositories, key = { it.fullName }) { repo ->
+                val isSelected = repo.fullName == state.selectedRepo?.fullName
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    color = if (isSelected) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(
+                        1.dp,
+                        if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                    ),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
@@ -540,7 +937,7 @@ fun GitHubSettingsScreen(
                             Icon(
                                 imageVector = Icons.Default.Folder,
                                 contentDescription = null,
-                                tint = Color(0xFF6366F1),
+                                tint = if (isSelected) MaterialTheme.colorScheme.primary else Color(0xFF6366F1),
                                 modifier = Modifier.size(20.dp),
                             )
                             Column(modifier = Modifier.weight(1f)) {
@@ -564,6 +961,30 @@ fun GitHubSettingsScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        viewModel.selectRepository(repo)
+                                    },
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(vertical = 8.dp),
+                                ) {
+                                    Text(
+                                        if (isSelected) "✓ Active CI/CD Target" else "Select Target",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                            }
+
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -609,7 +1030,7 @@ fun GitHubSettingsScreen(
                                     modifier = Modifier.padding(vertical = 8.dp),
                                 ) {
                                     Text(
-                                        "Launch Codespaces",
+                                        "Codespaces",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.primary,

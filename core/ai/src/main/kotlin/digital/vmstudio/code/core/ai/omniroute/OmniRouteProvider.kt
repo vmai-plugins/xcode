@@ -231,16 +231,17 @@ class OmniRouteProvider @Inject constructor(
             if (event is AgentEvent.Failed) {
                 failureEvent = event
             } else {
-                if (event !is AgentEvent.SessionStarted) emittedAny = true
+                if (event is AgentEvent.AssistantDelta || event is AgentEvent.ToolFinished) emittedAny = true
                 emit(event)
             }
         }
         failureEvent?.let { failure ->
             val status = (failure.error as? VmError.Network)?.statusCode
-            if (isRecoverableFailure(status, failure.error) && !emittedAny && fallbackModel != null) {
+            val effectiveFallback = fallbackModel ?: if (model != "mistral/codestral-latest") "mistral/codestral-latest" else "auto/pro-coding"
+            if (isRecoverableFailure(status, failure.error) && !emittedAny && model != effectiveFallback) {
                 emit(
                     AgentEvent.AssistantDelta(
-                        "\n[Model $model unavailable; routing via fallback $fallbackModel...]\n\n",
+                        "\n[Model $model unavailable; routing via fallback $effectiveFallback...]\n\n",
                     ),
                 )
                 emitAll(
@@ -248,7 +249,7 @@ class OmniRouteProvider @Inject constructor(
                         baseUrl,
                         key,
                         dialect,
-                        fallbackModel,
+                        effectiveFallback,
                         config,
                         autonomyLevel,
                         fallbackModel = null,

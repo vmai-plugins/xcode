@@ -4,8 +4,12 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.os.Build
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -54,6 +58,7 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -158,9 +163,21 @@ internal fun ModernComposer(
         } else null
     }
 
+    val context = LocalContext.current
+
     val speechLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
     ) { result ->
+        try {
+            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                audioManager?.clearCommunicationDevice()
+            }
+            @Suppress("DEPRECATION")
+            audioManager?.isBluetoothScoOn = false
+            audioManager?.mode = AudioManager.MODE_NORMAL
+        } catch (_: Exception) {}
+
         if (result.resultCode == android.app.Activity.RESULT_OK) {
             val spokenText = result.data
                 ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
@@ -171,16 +188,40 @@ internal fun ModernComposer(
             }
         }
     }
-    val context = LocalContext.current
 
     val launchSpeech: () -> Unit = {
         try {
+            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val hasBtPerm = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.BLUETOOTH_CONNECT,
+                ) == PackageManager.PERMISSION_GRANTED
+                if (hasBtPerm) {
+                    val btDevice = audioManager?.availableCommunicationDevices?.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                            it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+                    }
+                    if (btDevice != null) {
+                        audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+                        audioManager.setCommunicationDevice(btDevice)
+                    }
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager?.mode = AudioManager.MODE_IN_COMMUNICATION
+                @Suppress("DEPRECATION")
+                audioManager?.startBluetoothSco()
+                @Suppress("DEPRECATION")
+                audioManager?.isBluetoothScoOn = true
+            }
+
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(
                     RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                     RecognizerIntent.LANGUAGE_MODEL_FREE_FORM,
                 )
-                putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak instructions for AI…")
+                putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak instructions for AI (Bluetooth enabled)…")
             }
             speechLauncher.launch(intent)
         } catch (_: Exception) {
@@ -188,12 +229,16 @@ internal fun ModernComposer(
         }
     }
 
+    var showMicPermissionDialog by remember { mutableStateOf(false) }
+
     val audioPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        if (granted) {
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) { permissions ->
+        val audioGranted = permissions[Manifest.permission.RECORD_AUDIO] == true
+        if (audioGranted) {
             launchSpeech()
         } else {
+            showMicPermissionDialog = true
             Toast.makeText(context, "Microphone permission is required for voice prompts", Toast.LENGTH_SHORT).show()
         }
     }
@@ -925,10 +970,15 @@ internal fun ModernComposer(
                             .clip(CircleShape)
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                    arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.BLUETOOTH_CONNECT)
+                                } else {
+                                    arrayOf(Manifest.permission.RECORD_AUDIO)
+                                }
                                 if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                                     launchSpeech()
                                 } else {
-                                    audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    audioPermissionLauncher.launch(perms)
                                 }
                             },
                     ) {
@@ -1018,6 +1068,47 @@ internal fun ModernComposer(
                 showPromptLibrary = false
             },
             onDismiss = { showPromptLibrary = false },
+        )
+    }
+
+    if (showMicPermissionDialog) {
+        AlertDialog(
+            onDismissRequest = { showMicPermissionDialog = false },
+            title = {
+                Text(
+                    text = "Microphone Permission Required",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+            },
+            text = {
+                Text(
+                    text = "X-Codes needs microphone permission to record and transcribe your voice prompts. Please tap 'Open Settings' and enable Microphone under Permissions.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showMicPermissionDialog = false
+                        try {
+                            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                data = Uri.fromParts("package", context.packageName, null)
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            context.startActivity(intent)
+                        } catch (_: Exception) {
+                            Toast.makeText(context, "Please open Android Settings > Apps > X-Codes > Permissions to enable Microphone", Toast.LENGTH_LONG).show()
+                        }
+                    },
+                ) {
+                    Text("Open Settings")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showMicPermissionDialog = false }) {
+                    Text("Cancel")
+                }
+            },
         )
     }
 }

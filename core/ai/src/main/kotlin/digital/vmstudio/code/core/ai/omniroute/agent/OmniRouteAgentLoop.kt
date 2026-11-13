@@ -175,7 +175,7 @@ class OmniRouteAgentLoop @Inject constructor(
                 }.ifBlank { null }
                 var nextTurnResult = nextTurn(target, workingDirectory, allowedTools, history, effectivePrompt)
 
-                val shouldFailover = when {
+                var shouldFailover = when {
                     nextTurnResult is VmResult.Failure -> isFailoverCandidate(nextTurnResult.error)
                     nextTurnResult is VmResult.Success && nextTurnResult.value.first is OmniRouteTurn.GatewayError -> {
                         val gw = nextTurnResult.value.first as OmniRouteTurn.GatewayError
@@ -185,7 +185,18 @@ class OmniRouteAgentLoop @Inject constructor(
                     else -> false
                 }
 
-                if (shouldFailover && fallbackModel != null && currentModel != fallbackModel) {
+                var failoverAttempts = 0
+                val failoverCandidates = listOfNotNull(
+                    fallbackModel,
+                    if (currentModel != "mistral/codestral-latest") "mistral/codestral-latest" else null,
+                    if (currentModel != "auto/pro-coding") "auto/pro-coding" else null,
+                    if (currentModel != "deepseek/deepseek-chat") "deepseek/deepseek-chat" else null,
+                    if (currentModel != "laptop2/qwen2.5-coder:7b") "laptop2/qwen2.5-coder:7b" else null,
+                ).distinct().filter { it != currentModel }
+
+                while (shouldFailover && failoverAttempts < failoverCandidates.size) {
+                    val nextCandidate = failoverCandidates[failoverAttempts]
+                    failoverAttempts++
                     val errMsg = when (nextTurnResult) {
                         is VmResult.Failure -> nextTurnResult.error.summary
                         is VmResult.Success -> when (val t = nextTurnResult.value.first) {
@@ -194,16 +205,26 @@ class OmniRouteAgentLoop @Inject constructor(
                             else -> ""
                         }
                     }
-                    VmLog.i(LogCategory.AI, TAG, "Turn failed on $currentModel ($errMsg). Failing over to $fallbackModel")
+                    VmLog.i(LogCategory.AI, TAG, "Turn failed on $currentModel ($errMsg). Failing over to $nextCandidate")
                     emit(
                         AgentEvent.Diagnostic(
-                            line = "[Model $currentModel unavailable ($errMsg); routing via fallback $fallbackModel...]",
+                            line = "[Model $currentModel unavailable ($errMsg); routing via fallback $nextCandidate...]",
                             isStderr = false,
                         ),
                     )
-                    currentModel = fallbackModel
+                    currentModel = nextCandidate
                     target = GatewayTarget(baseUrl, key, dialect, currentModel, budget)
                     nextTurnResult = nextTurn(target, workingDirectory, allowedTools, history, effectivePrompt)
+
+                    shouldFailover = when {
+                        nextTurnResult is VmResult.Failure -> isFailoverCandidate(nextTurnResult.error)
+                        nextTurnResult is VmResult.Success && nextTurnResult.value.first is OmniRouteTurn.GatewayError -> {
+                            val gw = nextTurnResult.value.first as OmniRouteTurn.GatewayError
+                            gw.retryable || isFailoverCandidate(gw.failure())
+                        }
+                        nextTurnResult is VmResult.Success && nextTurnResult.value.first is OmniRouteTurn.ParseFailed -> true
+                        else -> false
+                    }
                 }
 
                 val (turn, streamedText) =
@@ -242,14 +263,17 @@ class OmniRouteAgentLoop @Inject constructor(
                             return@flow
                         }
                         // Antigravity action loop guard:
-                        // If on the initial turn the model generates text outlining an actionable plan (e.g. "I will start by...")
-                        // instead of immediately calling tools, do not terminate the loop! Steer the model forward.
-                        // Do not trigger for conversational queries, informational questions, or when in PLAN mode.
+                        // If the model generates text outlining an actionable plan (e.g. "I will start by...")
+                        // or describing next steps instead of immediately calling tools, do not terminate the loop!
+                        // Steer the model forward. Do not trigger for conversational queries, informational questions, or in PLAN mode.
                         val hasActionTools = allowedTools.any {
                             it == OmniRouteTool.EDIT_FILE ||
                             it == OmniRouteTool.WRITE_FILE ||
                             it == OmniRouteTool.RUN_COMMAND ||
-                            it == OmniRouteTool.INVOKE_SUBAGENT
+                            it == OmniRouteTool.INVOKE_SUBAGENT ||
+                            it == OmniRouteTool.WORDPRESS_FILE_WRITE ||
+                            it == OmniRouteTool.MCP_CALL ||
+                            it == OmniRouteTool.ASK_USER
                         }
                         val trimmedPrompt = config.prompt.trim()
                         val isQuestionPrompt = trimmedPrompt.endsWith("?") ||
@@ -257,17 +281,27 @@ class OmniRouteAgentLoop @Inject constructor(
                             trimmedPrompt.startsWith("why", ignoreCase = true) ||
                             trimmedPrompt.startsWith("how", ignoreCase = true) ||
                             trimmedPrompt.startsWith("can you explain", ignoreCase = true) ||
-                            trimmedPrompt.startsWith("tell me", ignoreCase = true)
+                            trimmedPrompt.startsWith("tell me", ignoreCase = true) ||
+                            trimmedPrompt.startsWith("explain", ignoreCase = true)
 
-                        val isPlanningResponse = currentIteration == 1 &&
+                        val isPlanningResponse = currentIteration <= 3 &&
                             hasActionTools &&
                             config.permissionMode != digital.vmstudio.code.core.ai.model.AgentPermissionMode.PLAN &&
                             !isQuestionPrompt && (
-                                turn.text.contains("I will now", ignoreCase = true) ||
-                                turn.text.contains("I will start by", ignoreCase = true) ||
-                                turn.text.contains("Let me start by", ignoreCase = true) ||
-                                turn.text.contains("Here is the plan before I proceed:", ignoreCase = true) ||
-                                (turn.text.contains("Plan:", ignoreCase = true) && turn.text.contains("Step 1", ignoreCase = true))
+                                turn.text.contains("I will", ignoreCase = true) ||
+                                turn.text.contains("Let me", ignoreCase = true) ||
+                                turn.text.contains("Let's", ignoreCase = true) ||
+                                turn.text.contains("First", ignoreCase = true) ||
+                                turn.text.contains("Step 1", ignoreCase = true) ||
+                                turn.text.contains("To fix", ignoreCase = true) ||
+                                turn.text.contains("To solve", ignoreCase = true) ||
+                                turn.text.contains("To connect", ignoreCase = true) ||
+                                turn.text.contains("Plan:", ignoreCase = true) ||
+                                turn.text.contains("I can inspect", ignoreCase = true) ||
+                                turn.text.contains("I'll start", ignoreCase = true) ||
+                                turn.text.contains("start by", ignoreCase = true) ||
+                                turn.text.contains("proceed to", ignoreCase = true) ||
+                                turn.text.contains("Here is the plan", ignoreCase = true)
                             )
 
                         if (isPlanningResponse) {
@@ -277,7 +311,7 @@ class OmniRouteAgentLoop @Inject constructor(
                                 toolCalls = emptyList(),
                             )
                             history += OmniRouteMessage.User(
-                                "Proceed with the first step immediately using the available tools. Do not wait for confirmation."
+                                "You are in an autonomous execution loop. Do not stop at the description. Immediately take the next action using your available tools (inspect files, run commands, ask_user for credentials, or edit files)."
                             )
                             continue
                         }
@@ -386,6 +420,7 @@ class OmniRouteAgentLoop @Inject constructor(
         val isGitHubWorkspace = config.workingDirectory.startsWith("/github/")
         add(OmniRouteTool.GREP_SEARCH)
         add(OmniRouteTool.INVOKE_SUBAGENT)
+        add(OmniRouteTool.ASK_USER)
         // Read-only, but it sends a model-chosen URL off the device, so a
         // restricted run or web access disabled does not get it.
         if (!config.restricted && config.webAccessEnabled) {
@@ -410,6 +445,11 @@ class OmniRouteAgentLoop @Inject constructor(
             add(OmniRouteTool.EDIT_FILE)
             add(OmniRouteTool.WORDPRESS_FILE_WRITE)
             add(OmniRouteTool.KAGGLE_DISPATCH)
+            add(OmniRouteTool.GITHUB_DISPATCH_ACTION)
+            add(OmniRouteTool.GITHUB_LIST_WORKFLOWS)
+            add(OmniRouteTool.GITHUB_LIST_RUNS)
+            add(OmniRouteTool.GITHUB_GET_RUN_JOBS)
+            add(OmniRouteTool.GITHUB_CREATE_WORKFLOW)
             add(OmniRouteTool.MCP_CALL)
             if (!config.restricted) {
                 add(OmniRouteTool.RUN_COMMAND)
@@ -551,6 +591,7 @@ class OmniRouteAgentLoop @Inject constructor(
         val path = filePathArgument(argsObj)
         val targetArg = path
             ?: argument(argsObj, "url")
+            ?: argument(argsObj, "question")
             ?: argument(argsObj, "directory")
             ?: argument(argsObj, "tasks")
             ?: argument(argsObj, "role")
@@ -588,6 +629,25 @@ class OmniRouteAgentLoop @Inject constructor(
                         commandCount = commandCount,
                         maxCommands = maxCommands,
                         projectRules = projectRules,
+                    )
+                }
+                OmniRouteTool.ASK_USER -> {
+                    val question = argument(argsObj, "question") ?: "Input or configuration required to proceed."
+                    val setupType = argument(argsObj, "setup_type")
+                    val recAction = argument(argsObj, "recommended_action")
+                    val promptText = buildString {
+                        append("❓ **Setup / User Input Required**:\n").append(question)
+                        if (!recAction.isNullOrBlank()) {
+                            append("\n\n💡 *Recommended*: ").append(recAction)
+                        }
+                        if (!setupType.isNullOrBlank()) {
+                            append("\n*(Type: ").append(setupType).append(")*")
+                        }
+                    }
+                    emit(AgentEvent.AssistantMessage(promptText))
+                    ToolOutcome(
+                        output = "Prompted user: \"$question\". Awaiting user response in the next turn.",
+                        isError = false,
                     )
                 }
                 OmniRouteTool.RUN_COMMAND, OmniRouteTool.RUN_BUILD -> {
@@ -640,10 +700,15 @@ class OmniRouteAgentLoop @Inject constructor(
                 output = outcome.output,
             ),
         )
+        val toolContent = if (outcome.isError) {
+            "${outcome.output}\n[System guidance: The tool returned an error. Inspect what failed, self-correct, and try an alternative approach or syntax.]"
+        } else {
+            outcome.output
+        }
         return OmniRouteMessage.ToolResult(
             toolCallId = call.id,
             toolName = call.name,
-            content = capToolOutput(outcome.output),
+            content = capToolOutput(toolContent),
             isError = outcome.isError,
         )
     }
@@ -860,10 +925,16 @@ class OmniRouteAgentLoop @Inject constructor(
             OmniRouteTool.KAGGLE_STATUS -> kaggleStatus(call)
             OmniRouteTool.KAGGLE_DISPATCH -> kaggleDispatch(call)
             OmniRouteTool.HUB_SYSTEM_STATUS -> hubSystemStatus(call)
+            OmniRouteTool.GITHUB_DISPATCH_ACTION -> githubDispatchAction(call, workingDirectory)
+            OmniRouteTool.GITHUB_LIST_WORKFLOWS -> githubListWorkflows(call, workingDirectory)
+            OmniRouteTool.GITHUB_LIST_RUNS -> githubListRuns(call, workingDirectory)
+            OmniRouteTool.GITHUB_GET_RUN_JOBS -> githubGetRunJobs(call, workingDirectory)
+            OmniRouteTool.GITHUB_CREATE_WORKFLOW -> githubCreateWorkflow(call, workingDirectory)
             OmniRouteTool.MCP_CALL -> mcpCall(call, workingDirectory)
             OmniRouteTool.MCP_LIST_TOOLS -> mcpListTools(call, workingDirectory)
             OmniRouteTool.MCP_RESOURCE_READ -> mcpResourceRead(call, workingDirectory)
             OmniRouteTool.INVOKE_SUBAGENT -> ToolOutcome("invoke_subagent is executed directly by the agent loop.", isError = false)
+            OmniRouteTool.ASK_USER -> ToolOutcome("ask_user is executed directly by the agent loop.", isError = false)
         }
     }
 
@@ -1318,6 +1389,136 @@ class OmniRouteAgentLoop @Inject constructor(
         return when (val result = httpClient.execute(request)) {
             is VmResult.Success -> ToolOutcome(result.value, isError = false)
             is VmResult.Failure -> ToolOutcome("Hub system status failed: ${result.error.summaryWithReason()}", isError = true)
+        }
+    }
+
+    private suspend fun githubDispatchAction(call: OmniRouteToolCall, workingDirectory: String): ToolOutcome {
+        val workflowId = argument(call.argumentsJson, "workflow_id")
+            ?: return ToolOutcome("Missing required argument 'workflow_id'.", isError = true)
+        val explicitRepo = argument(call.argumentsJson, "repo")
+        val ref = argument(call.argumentsJson, "ref")?.ifBlank { null } ?: "main"
+
+        val repoFullName = explicitRepo?.takeIf { it.isNotBlank() }
+            ?: parseGitHubPath(workingDirectory)?.first
+            ?: return ToolOutcome("Could not determine GitHub repository. Please specify 'repo' (e.g. 'owner/repo').", isError = true)
+
+        return when (val result = gitHubRepositoryClient.dispatchWorkflow(repoFullName, workflowId, ref)) {
+            is VmResult.Success -> ToolOutcome("Successfully triggered GitHub Actions workflow '$workflowId' on $repoFullName (ref: $ref).", isError = false)
+            is VmResult.Failure -> ToolOutcome("Failed to trigger GitHub Action: ${result.error.summaryWithReason()}", isError = true)
+        }
+    }
+
+    private suspend fun githubListWorkflows(call: OmniRouteToolCall, workingDirectory: String): ToolOutcome {
+        val explicitRepo = argument(call.argumentsJson, "repo")
+        val repoFullName = explicitRepo?.takeIf { it.isNotBlank() }
+            ?: parseGitHubPath(workingDirectory)?.first
+            ?: return ToolOutcome("Could not determine GitHub repository. Please specify 'repo' (e.g. 'owner/repo').", isError = true)
+
+        return when (val result = gitHubRepositoryClient.listWorkflows(repoFullName)) {
+            is VmResult.Failure -> ToolOutcome("Failed to list workflows for $repoFullName: ${result.error.summaryWithReason()}", isError = true)
+            is VmResult.Success -> {
+                val list = result.value
+                if (list.isEmpty()) {
+                    ToolOutcome("No GitHub Actions workflows found in $repoFullName. You can use github_create_workflow to add an Android CI/CD workflow.", isError = false)
+                } else {
+                    val sb = StringBuilder("Found ${list.size} GitHub Actions workflow(s) in $repoFullName:\n")
+                    for (wf in list) {
+                        sb.append("- [ID: ${wf.id}] **${wf.name}** (`${wf.path}`) - State: ${wf.state}\n")
+                    }
+                    ToolOutcome(sb.toString().trimEnd(), isError = false)
+                }
+            }
+        }
+    }
+
+    private suspend fun githubListRuns(call: OmniRouteToolCall, workingDirectory: String): ToolOutcome {
+        val explicitRepo = argument(call.argumentsJson, "repo")
+        val workflowId = argument(call.argumentsJson, "workflow_id")?.ifBlank { null }
+        val repoFullName = explicitRepo?.takeIf { it.isNotBlank() }
+            ?: parseGitHubPath(workingDirectory)?.first
+            ?: return ToolOutcome("Could not determine GitHub repository. Please specify 'repo' (e.g. 'owner/repo').", isError = true)
+
+        return when (val result = gitHubRepositoryClient.listWorkflowRuns(repoFullName, workflowId)) {
+            is VmResult.Failure -> ToolOutcome("Failed to list workflow runs for $repoFullName: ${result.error.summaryWithReason()}", isError = true)
+            is VmResult.Success -> {
+                val runs = result.value
+                if (runs.isEmpty()) {
+                    ToolOutcome("No workflow runs found for $repoFullName.", isError = false)
+                } else {
+                    val sb = StringBuilder("Recent GitHub Actions runs for $repoFullName:\n")
+                    for (run in runs) {
+                        val icon = when {
+                            run.conclusion == "success" -> "✅"
+                            run.conclusion == "failure" -> "❌"
+                            run.status == "in_progress" -> "🔄"
+                            run.status == "queued" -> "⏳"
+                            else -> "⚪"
+                        }
+                        val statusStr = run.conclusion ?: run.status
+                        sb.append("$icon **Run #${run.runNumber}** (ID: ${run.id}): \"${run.displayTitle}\" | Branch: `${run.headBranch}` | Status: $statusStr | Event: ${run.event}\n")
+                    }
+                    ToolOutcome(sb.toString().trimEnd(), isError = false)
+                }
+            }
+        }
+    }
+
+    private suspend fun githubGetRunJobs(call: OmniRouteToolCall, workingDirectory: String): ToolOutcome {
+        val explicitRepo = argument(call.argumentsJson, "repo")
+        val runIdStr = argument(call.argumentsJson, "run_id")
+            ?: return ToolOutcome("Missing required argument 'run_id'.", isError = true)
+        val runId = runIdStr.toLongOrNull()
+            ?: return ToolOutcome("Invalid 'run_id' '$runIdStr'. Must be a numerical integer.", isError = true)
+        val repoFullName = explicitRepo?.takeIf { it.isNotBlank() }
+            ?: parseGitHubPath(workingDirectory)?.first
+            ?: return ToolOutcome("Could not determine GitHub repository. Please specify 'repo' (e.g. 'owner/repo').", isError = true)
+
+        return when (val result = gitHubRepositoryClient.getWorkflowRunJobs(repoFullName, runId)) {
+            is VmResult.Failure -> ToolOutcome("Failed to get jobs for run #$runId: ${result.error.summaryWithReason()}", isError = true)
+            is VmResult.Success -> {
+                val jobs = result.value
+                if (jobs.isEmpty()) {
+                    ToolOutcome("No jobs found for workflow run #$runId.", isError = false)
+                } else {
+                    val sb = StringBuilder("Jobs for GitHub Actions run #$runId ($repoFullName):\n")
+                    for (job in jobs) {
+                        val jobIcon = if (job.conclusion == "success") "✅" else if (job.conclusion == "failure") "❌" else "🔄"
+                        sb.append("$jobIcon **Job: ${job.name}** (Status: ${job.conclusion ?: job.status})\n")
+                        for (step in job.steps) {
+                            val stepIcon = if (step.conclusion == "success") "  ✓" else if (step.conclusion == "failure") "  ✗" else "  •"
+                            sb.append("$stepIcon Step ${step.number}: ${step.name} (${step.conclusion ?: step.status})\n")
+                        }
+                    }
+                    ToolOutcome(sb.toString().trimEnd(), isError = false)
+                }
+            }
+        }
+    }
+
+    private suspend fun githubCreateWorkflow(call: OmniRouteToolCall, workingDirectory: String): ToolOutcome {
+        val explicitRepo = argument(call.argumentsJson, "repo")
+        val fileName = argument(call.argumentsJson, "file_name")
+            ?: return ToolOutcome("Missing required argument 'file_name' (e.g. 'android.yml').", isError = true)
+        val content = argument(call.argumentsJson, "yaml_content")
+            ?: return ToolOutcome("Missing required argument 'yaml_content'.", isError = true)
+        val branch = argument(call.argumentsJson, "branch")?.ifBlank { null } ?: "main"
+
+        val repoFullName = explicitRepo?.takeIf { it.isNotBlank() }
+            ?: parseGitHubPath(workingDirectory)?.first
+            ?: return ToolOutcome("Could not determine GitHub repository. Please specify 'repo' (e.g. 'owner/repo').", isError = true)
+
+        val cleanName = fileName.removePrefix(".github/workflows/").removePrefix("/")
+        val targetPath = ".github/workflows/$cleanName"
+
+        return when (val result = gitHubRepositoryClient.putFileContent(
+            repoFullName = repoFullName,
+            path = targetPath,
+            content = content,
+            commitMessage = "ci: create GitHub Actions workflow $cleanName",
+            branch = branch,
+        )) {
+            is VmResult.Success -> ToolOutcome("Successfully created GitHub Actions workflow '$targetPath' on $repoFullName ($branch).", isError = false)
+            is VmResult.Failure -> ToolOutcome("Failed to create workflow file: ${result.error.summaryWithReason()}", isError = true)
         }
     }
 
@@ -2102,9 +2303,15 @@ class OmniRouteAgentLoop @Inject constructor(
         OmniRouteTool.KAGGLE_STATUS -> "Check Kaggle status"
         OmniRouteTool.KAGGLE_DISPATCH -> "Dispatch Kaggle GPU job"
         OmniRouteTool.HUB_SYSTEM_STATUS -> "Check Hub system status"
+        OmniRouteTool.GITHUB_DISPATCH_ACTION -> "Trigger GitHub Action ${path ?: ""}"
+        OmniRouteTool.GITHUB_LIST_WORKFLOWS -> "List GitHub Actions workflows"
+        OmniRouteTool.GITHUB_LIST_RUNS -> "List GitHub workflow runs"
+        OmniRouteTool.GITHUB_GET_RUN_JOBS -> "Inspect GitHub run jobs"
+        OmniRouteTool.GITHUB_CREATE_WORKFLOW -> "Create GitHub Actions workflow"
         OmniRouteTool.MCP_CALL -> "MCP execute ${path ?: "tool"}"
         OmniRouteTool.MCP_LIST_TOOLS -> "MCP list tools"
         OmniRouteTool.MCP_RESOURCE_READ -> "MCP read resource ${path ?: "?"}"
+        OmniRouteTool.ASK_USER -> "Ask user ${path ?: ""}"
         null -> toolName
     }
     private suspend fun runBuild(
@@ -2365,11 +2572,19 @@ class OmniRouteAgentLoop @Inject constructor(
                     "commands, so describe what you would do instead of attempting it. ",
             )
         }
+        if (OmniRouteTool.ASK_USER in allowedTools) {
+            append("Use ask_user to ask the user clarifying questions, prompt for setup credentials (e.g. WordPress Application Password, MCP credentials, API keys, tokens), or confirm decisions. Always provide a recommended default when asking. ")
+        }
         if (gitHubRepositoryClient.hasToken()) {
             append(" GitHub Integration: CONNECTED. You have zero-clone access to read, search, and edit GitHub repositories via '/github/<owner>/<repo>/<path>' using list_directory, read_file, grep_search, and edit_file. ")
         }
         append(
-            "Prefer relative paths under $workingDirectory. Do not stop until all necessary actions and validations are complete. When done, reply with a clear, concise summary of changes.",
+            "Antigravity Execution Contract: " +
+            "1. You operate in an autonomous execution loop: do not stop until the user's objective is fully accomplished or an explicit blocker is reached. " +
+            "2. Never give up on the first failure. When a tool or command returns an error, analyze the output and self-correct with an alternative path, syntax, or tool. " +
+            "3. If an action requires external setup or credentials (e.g. connecting WordPress sites saketdhamashram.org or mathnotes.courses via MCP or REST), proactively ask the user for the Application Password or credentials using ask_user rather than saying you cannot do it. " +
+            "4. Never terminate an actionable task with just a conversational plan. Execute tools immediately. " +
+            "Prefer relative paths under $workingDirectory. When done, reply with a clear, concise summary of changes.",
         )
         if (!extraSystemPrompt.isNullOrBlank()) {
             append("\n\n").append(extraSystemPrompt.trim())

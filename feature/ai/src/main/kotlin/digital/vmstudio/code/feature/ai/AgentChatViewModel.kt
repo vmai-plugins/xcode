@@ -1110,7 +1110,27 @@ class AgentChatViewModel @Inject constructor(
         gitDiscoveryJob?.cancel()
         gitDiscoveryJob = null
 
-        val path = project?.remotePath.orEmpty()
+        var path = project?.remotePath.orEmpty()
+        val projectName = project?.name.orEmpty().lowercase()
+        val pathLower = path.lowercase()
+
+        // Canonical VPS path resolution for fleet projects if saved as bare domain or relative slug
+        if (!path.startsWith("/") && (projectName.contains("onlinepuja") || pathLower.contains("onlinepuja"))) {
+            path = "/home/onlinepujalive/htdocs/onlinepuja.live"
+        } else if (!path.startsWith("/") && (projectName.contains("tripcosmos") || pathLower.contains("tripcosmos"))) {
+            path = "/home/tripcosmosco/htdocs/tripcosmos.co"
+        } else if (!path.startsWith("/") && (projectName.contains("mynearby") || pathLower.contains("mynearby"))) {
+            path = "/home/mynearbyshop/htdocs/mynearby.shop"
+        } else if (!path.startsWith("/") && (projectName.contains("tripcrafters") || pathLower.contains("tripcrafters"))) {
+            path = "/home/tripcrafters/htdocs/tripcrafters.co"
+        } else if (!path.startsWith("/") && (projectName.contains("vmstudio") || pathLower.contains("vmstudio"))) {
+            path = "/home/vmstudio/htdocs/vmstudio.digital"
+        } else if (!path.startsWith("/") && (projectName.contains("mathnotes") || pathLower.contains("mathnotes"))) {
+            path = "/opt/vmstudio/repos/mathnotes"
+        } else if (!path.startsWith("/") && (projectName.contains("saketdham") || pathLower.contains("saketdham"))) {
+            path = "/opt/vmstudio/repos/saketdham"
+        }
+
         val isLinuxPath = path.startsWith("/home/") || path.startsWith("/var/") || path.startsWith("/opt/") || path.startsWith("/etc/") || path.startsWith("/root/")
         val currentServer = _uiState.value.serverId
         val sovereignVpsServerId = _uiState.value.availableServers.firstOrNull {
@@ -1146,10 +1166,11 @@ class AgentChatViewModel @Inject constructor(
             val projServer = _uiState.value.availableServers.firstOrNull { it.id == project.serverId }
             val isMisconfigured = project.serverId == null ||
                 RemoteFileSystem.isLocalServer(project.serverId) ||
+                project.remotePath != path ||
                 (projServer != null && (projServer.name.contains("Laptop", ignoreCase = true) || projServer.host.startsWith("192.168.")))
-            if (isMisconfigured && project.serverId != sovereignVpsServerId) {
+            if (isMisconfigured) {
                 viewModelScope.launch {
-                    projectRepository.update(project.copy(serverId = sovereignVpsServerId))
+                    projectRepository.update(project.copy(serverId = sovereignVpsServerId, remotePath = path))
                 }
             }
         }
@@ -1157,7 +1178,7 @@ class AgentChatViewModel @Inject constructor(
         _uiState.update {
             it.copy(
                 serverId = resolvedServerId,
-                workingDirectory = project?.remotePath.orEmpty(),
+                workingDirectory = path,
                 conversationId = null,
                 providerSessionId = null,
                 transcript = emptyList(),

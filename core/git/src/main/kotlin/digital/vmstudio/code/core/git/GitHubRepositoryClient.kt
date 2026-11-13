@@ -58,6 +58,44 @@ sealed interface GitHubDevicePollResult {
     data class Error(val message: String) : GitHubDevicePollResult
 }
 
+data class GitHubWorkflow(
+    val id: Long,
+    val name: String,
+    val path: String,
+    val state: String,
+    val badgeUrl: String? = null,
+)
+
+data class GitHubWorkflowRun(
+    val id: Long,
+    val name: String,
+    val displayTitle: String,
+    val headBranch: String,
+    val status: String,
+    val conclusion: String?,
+    val runNumber: Int,
+    val event: String,
+    val htmlUrl: String,
+    val createdAt: String,
+    val updatedAt: String,
+)
+
+data class GitHubWorkflowJob(
+    val id: Long,
+    val runId: Long,
+    val name: String,
+    val status: String,
+    val conclusion: String?,
+    val steps: List<GitHubWorkflowStep> = emptyList(),
+)
+
+data class GitHubWorkflowStep(
+    val name: String,
+    val status: String,
+    val conclusion: String?,
+    val number: Int,
+)
+
 
 fun GitHubRepository.codespacesUrl(): String {
     require(fullName.matches(Regex("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"))) {
@@ -595,6 +633,224 @@ class GitHubRepositoryClient @Inject constructor(
         } finally {
             secret.wipe()
         }
+    }
+
+    /** Lists configured GitHub Actions workflows for a repository. */
+    suspend fun listWorkflows(repoFullName: String): VmResult<List<GitHubWorkflow>> {
+        val secret = when (val result = readToken()) {
+            is VmResult.Success -> result.value
+            is VmResult.Failure -> return result
+        }
+        return try {
+            val token = secret.useAsString { it.trim() }
+            val url = "https://api.github.com/repos/$repoFullName/actions/workflows"
+            val request = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $token")
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .build()
+
+            when (val response = httpClient.execute(request, RetryPolicy.NONE)) {
+                is VmResult.Failure -> response
+                is VmResult.Success -> {
+                    try {
+                        val json = org.json.JSONObject(response.value)
+                        val workflowsArray = json.optJSONArray("workflows") ?: JSONArray()
+                        val list = mutableListOf<GitHubWorkflow>()
+                        for (i in 0 until workflowsArray.length()) {
+                            val item = workflowsArray.getJSONObject(i)
+                            list.add(
+                                GitHubWorkflow(
+                                    id = item.getLong("id"),
+                                    name = item.optString("name", "Workflow"),
+                                    path = item.optString("path", ""),
+                                    state = item.optString("state", "active"),
+                                    badgeUrl = item.optString("badge_url").takeIf { it.isNotBlank() },
+                                ),
+                            )
+                        }
+                        VmResult.Success(list)
+                    } catch (e: Exception) {
+                        VmResult.Failure(VmError.Unexpected(summary = "Failed to parse GitHub workflows: ${e.message}"))
+                    }
+                }
+            }
+        } finally {
+            secret.wipe()
+        }
+    }
+
+    /** Lists recent workflow execution runs for a repository. */
+    suspend fun listWorkflowRuns(
+        repoFullName: String,
+        workflowId: String? = null,
+        perPage: Int = 15,
+    ): VmResult<List<GitHubWorkflowRun>> {
+        val secret = when (val result = readToken()) {
+            is VmResult.Success -> result.value
+            is VmResult.Failure -> return result
+        }
+        return try {
+            val token = secret.useAsString { it.trim() }
+            val url = if (!workflowId.isNullOrBlank()) {
+                "https://api.github.com/repos/$repoFullName/actions/workflows/$workflowId/runs?per_page=$perPage"
+            } else {
+                "https://api.github.com/repos/$repoFullName/actions/runs?per_page=$perPage"
+            }
+            val request = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $token")
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .build()
+
+            when (val response = httpClient.execute(request, RetryPolicy.NONE)) {
+                is VmResult.Failure -> response
+                is VmResult.Success -> {
+                    try {
+                        val json = org.json.JSONObject(response.value)
+                        val runsArray = json.optJSONArray("workflow_runs") ?: JSONArray()
+                        val list = mutableListOf<GitHubWorkflowRun>()
+                        for (i in 0 until runsArray.length()) {
+                            val item = runsArray.getJSONObject(i)
+                            list.add(
+                                GitHubWorkflowRun(
+                                    id = item.getLong("id"),
+                                    name = item.optString("name", "Workflow Run"),
+                                    displayTitle = item.optString("display_title", item.optString("name", "Run #${item.optInt("run_number")}")),
+                                    headBranch = item.optString("head_branch", "main"),
+                                    status = item.optString("status", "unknown"),
+                                    conclusion = item.optString("conclusion").takeIf { it.isNotBlank() && it != "null" },
+                                    runNumber = item.optInt("run_number", 0),
+                                    event = item.optString("event", "workflow_dispatch"),
+                                    htmlUrl = item.optString("html_url", ""),
+                                    createdAt = item.optString("created_at", ""),
+                                    updatedAt = item.optString("updated_at", ""),
+                                ),
+                            )
+                        }
+                        VmResult.Success(list)
+                    } catch (e: Exception) {
+                        VmResult.Failure(VmError.Unexpected(summary = "Failed to parse GitHub workflow runs: ${e.message}"))
+                    }
+                }
+            }
+        } finally {
+            secret.wipe()
+        }
+    }
+
+    /** Lists jobs and steps for a specific workflow execution run. */
+    suspend fun getWorkflowRunJobs(repoFullName: String, runId: Long): VmResult<List<GitHubWorkflowJob>> {
+        val secret = when (val result = readToken()) {
+            is VmResult.Success -> result.value
+            is VmResult.Failure -> return result
+        }
+        return try {
+            val token = secret.useAsString { it.trim() }
+            val url = "https://api.github.com/repos/$repoFullName/actions/runs/$runId/jobs"
+            val request = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $token")
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .build()
+
+            when (val response = httpClient.execute(request, RetryPolicy.NONE)) {
+                is VmResult.Failure -> response
+                is VmResult.Success -> {
+                    try {
+                        val json = org.json.JSONObject(response.value)
+                        val jobsArray = json.optJSONArray("jobs") ?: JSONArray()
+                        val list = mutableListOf<GitHubWorkflowJob>()
+                        for (i in 0 until jobsArray.length()) {
+                            val jobObj = jobsArray.getJSONObject(i)
+                            val stepsArray = jobObj.optJSONArray("steps") ?: JSONArray()
+                            val stepsList = mutableListOf<GitHubWorkflowStep>()
+                            for (s in 0 until stepsArray.length()) {
+                                val stepObj = stepsArray.getJSONObject(s)
+                                stepsList.add(
+                                    GitHubWorkflowStep(
+                                        name = stepObj.optString("name", "Step $s"),
+                                        status = stepObj.optString("status", ""),
+                                        conclusion = stepObj.optString("conclusion").takeIf { it.isNotBlank() && it != "null" },
+                                        number = stepObj.optInt("number", s + 1),
+                                    ),
+                                )
+                            }
+                            list.add(
+                                GitHubWorkflowJob(
+                                    id = jobObj.getLong("id"),
+                                    runId = runId,
+                                    name = jobObj.optString("name", "Job"),
+                                    status = jobObj.optString("status", ""),
+                                    conclusion = jobObj.optString("conclusion").takeIf { it.isNotBlank() && it != "null" },
+                                    steps = stepsList,
+                                ),
+                            )
+                        }
+                        VmResult.Success(list)
+                    } catch (e: Exception) {
+                        VmResult.Failure(VmError.Unexpected(summary = "Failed to parse GitHub workflow jobs: ${e.message}"))
+                    }
+                }
+            }
+        } finally {
+            secret.wipe()
+        }
+    }
+
+    /** Commits a production-ready Android CI/CD workflow YAML to .github/workflows/android.yml. */
+    suspend fun createDefaultAndroidWorkflow(repoFullName: String, branch: String = "main"): VmResult<Unit> {
+        val workflowYaml = """
+            name: Android CI / CD Build
+
+            on:
+              push:
+                branches: [ $branch ]
+              pull_request:
+                branches: [ $branch ]
+              workflow_dispatch:
+
+            jobs:
+              build:
+                name: Assemble APK
+                runs-on: ubuntu-latest
+                steps:
+                  - name: Checkout Repository
+                    uses: actions/checkout@v4
+
+                  - name: Set up JDK 17
+                    uses: actions/setup-java@v4
+                    with:
+                      distribution: 'temurin'
+                      java-version: '17'
+
+                  - name: Setup Gradle
+                    uses: gradle/actions/setup-gradle@v3
+
+                  - name: Make gradlew executable
+                    run: chmod +x ./gradlew
+
+                  - name: Build Debug APK
+                    run: ./gradlew assembleDebug --no-daemon --stacktrace
+
+                  - name: Upload Build Artifacts
+                    uses: actions/upload-artifact@v4
+                    with:
+                      name: app-debug-apk
+                      path: '**/build/outputs/apk/debug/*.apk'
+                      retention-days: 7
+        """.trimIndent()
+
+        return putFileContent(
+            repoFullName = repoFullName,
+            path = ".github/workflows/android.yml",
+            content = workflowYaml,
+            commitMessage = "ci: add GitHub Actions Android CI/CD pipeline",
+            branch = branch,
+        )
     }
 
     suspend fun requestDeviceCode(clientId: String = DEFAULT_DEVICE_CLIENT_ID): VmResult<GitHubDeviceAuth> {

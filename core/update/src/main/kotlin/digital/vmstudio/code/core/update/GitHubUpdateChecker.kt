@@ -16,6 +16,8 @@ import digital.vmstudio.code.core.update.model.GitHubRelease
 import digital.vmstudio.code.core.update.model.UpdateInfo
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Request
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -65,7 +67,7 @@ class GitHubUpdateChecker @Inject constructor(
 
         val request = requestBuilder.build()
 
-        return httpClient.execute(request, RetryPolicy.NONE)
+        val githubResult = httpClient.execute(request, RetryPolicy.NONE)
             .flatMap { body ->
                 if (isPreRelease) {
                     parseReleases(body).map { releases ->
@@ -77,6 +79,39 @@ class GitHubUpdateChecker @Inject constructor(
                     }
                 }
             }
+
+        return when (githubResult) {
+            is VmResult.Success -> {
+                if (githubResult.value != null) githubResult
+                else checkVpsAppHub()
+            }
+            is VmResult.Failure -> checkVpsAppHub()
+        }
+    }
+
+    private suspend fun checkVpsAppHub(): VmResult<UpdateInfo?> {
+        val request = Request.Builder()
+            .url("https://apps.vmstudio.digital/x-codes-version.json")
+            .build()
+        return httpClient.execute(request, RetryPolicy.NONE).map { body ->
+            try {
+                val element = json.parseToJsonElement(body).jsonObject
+                val remoteVersion = element["versionName"]?.jsonPrimitive?.content ?: return@map null
+                val apkUrl = element["apkUrl"]?.jsonPrimitive?.content ?: return@map null
+                val notes = element["releaseNotes"]?.jsonPrimitive?.content
+                if (remoteVersion.isNewerThan(appVersionProvider.versionName)) {
+                    UpdateInfo(
+                        versionName = remoteVersion,
+                        releaseNotes = notes,
+                        htmlUrl = "https://apps.vmstudio.digital",
+                        apkDownloadUrl = apkUrl,
+                        apkAssetName = "x-codes-v$remoteVersion.apk",
+                    )
+                } else null
+            } catch (_: Exception) {
+                null
+            }
+        }
     }
 
     private fun parseRelease(body: String): VmResult<GitHubRelease> = vmCatching(

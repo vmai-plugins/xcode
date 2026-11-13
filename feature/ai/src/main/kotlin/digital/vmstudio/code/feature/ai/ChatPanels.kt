@@ -285,6 +285,8 @@ internal fun EmptyChatHero(
         )
 
         Row(
+            modifier = Modifier
+                .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -318,6 +320,8 @@ internal fun EmptyChatHero(
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                 }
@@ -348,6 +352,8 @@ internal fun EmptyChatHero(
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                     Icon(
                         imageVector = Icons.Default.KeyboardArrowDown,
@@ -383,6 +389,8 @@ internal fun EmptyChatHero(
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                 }
