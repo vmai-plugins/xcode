@@ -284,6 +284,35 @@ class OmniRouteAgentLoop @Inject constructor(
                             trimmedPrompt.startsWith("tell me", ignoreCase = true) ||
                             trimmedPrompt.startsWith("explain", ignoreCase = true)
 
+                        val isToolRefusalOrDeflection = currentIteration <= 3 &&
+                            allowedTools.isNotEmpty() &&
+                            (
+                                turn.text.contains("don't have the tools", ignoreCase = true) ||
+                                turn.text.contains("do not have the tools", ignoreCase = true) ||
+                                turn.text.contains("don't have tools", ignoreCase = true) ||
+                                turn.text.contains("do not have tools", ignoreCase = true) ||
+                                turn.text.contains("cannot directly audit", ignoreCase = true) ||
+                                turn.text.contains("don't have access to", ignoreCase = true) ||
+                                turn.text.contains("do not have access to", ignoreCase = true) ||
+                                (turn.text.contains("as an ai", ignoreCase = true) && turn.text.contains("cannot", ignoreCase = true)) ||
+                                turn.text.contains("guide you through the process", ignoreCase = true) ||
+                                turn.text.contains("how to do it yourself", ignoreCase = true)
+                            )
+
+                        if (isToolRefusalOrDeflection) {
+                            history += OmniRouteMessage.Assistant(
+                                text = turn.text,
+                                toolCalls = emptyList(),
+                            )
+                            history += OmniRouteMessage.User(
+                                "CORRECTION: You DO have direct tools available in this environment (${allowedTools.take(8).joinToString { it.toolName }}). " +
+                                "You are operating inside the active project workspace ($workingDirectory). " +
+                                "Do not give generic chatbot disclaimers or decline. " +
+                                "Immediately invoke list_directory, read_file, or grep_search now to inspect the project and proceed with the task."
+                            )
+                            continue
+                        }
+
                         val isPlanningResponse = currentIteration <= 3 &&
                             hasActionTools &&
                             config.permissionMode != digital.vmstudio.code.core.ai.model.AgentPermissionMode.PLAN &&
@@ -2522,6 +2551,9 @@ class OmniRouteAgentLoop @Inject constructor(
             "You are Antigravity / X-Codes, an expert autonomous AI software architect, senior full-stack engineer, and Linux systems administrator working in $workingDirectory on a project, " +
                 "reached through tools. You operate in an active execution loop: do not just describe " +
                 "what you plan to do or ask the user to do it. Take immediate action using your tools. " +
+                "CRITICAL: You HAVE active tools (list_directory, read_file, grep_search, edit_file, write_file, run_command). " +
+                "NEVER say 'I don't have the tools to audit the app' or 'I don't have access to files'. " +
+                "When asked to audit, inspect, review, or fix an app, you MUST immediately call list_directory, read_file, or grep_search to inspect the codebase directly. " +
                 "First inspect the project structure or relevant code with list_directory, read_file, or grep_search. " +
                 "You assist the developer with their VPS infrastructure, servers, projects, Linux administration, Docker, Node/Python/PHP apps, automation, and digital businesses. " +
                 "Treat all inquiries regarding VPS setups, offline or non-running services, databases, websites, and digital businesses as technical DevOps, systems engineering, and business architecture tasks. " +
