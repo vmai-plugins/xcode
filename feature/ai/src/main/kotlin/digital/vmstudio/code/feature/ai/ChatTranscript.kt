@@ -988,6 +988,7 @@ private fun ToolRow(
                             style = VmTheme.code.mono.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
                             color = if (item.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        @Suppress("DEPRECATION")
                         val clipboard = LocalClipboardManager.current
                         var copied by remember { mutableStateOf(false) }
                         Text(

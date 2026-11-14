@@ -144,12 +144,15 @@ class ProjectDetailViewModel @Inject constructor(
 
     private fun loadProject() {
         viewModelScope.launch {
-            val proj = projectRepository.get(projectId)
+            val proj = projectRepository.get(projectId) ?: run {
+                project.value = null
+                return@launch
+            }
             project.value = proj
-            val srvId = proj?.serverId
-            val isLinux = proj?.remotePath?.let {
+            val srvId = proj.serverId
+            val isLinux = proj.remotePath.let {
                 it.startsWith("/home/") || it.startsWith("/var/") || it.startsWith("/opt/") || it.startsWith("/etc/")
-            } ?: false
+            }
 
             if (srvId != null && proj.isRemote) {
                 when (val result = serverRepository.get(srvId)) {
@@ -157,7 +160,7 @@ class ProjectDetailViewModel @Inject constructor(
                     is VmResult.Failure -> server.value = null
                 }
                 loadGitStatus(srvId, proj.remotePath)
-            } else if (isLinux && proj != null) {
+            } else if (isLinux) {
                 val activeServers = serverRepository.servers.first()
                 val vps = activeServers.firstOrNull { it.host == "200.234.41.231" || it.host.contains("vmstudio", ignoreCase = true) }
                     ?: activeServers.firstOrNull { !RemoteFileSystem.isLocalServer(it.id) }
@@ -166,7 +169,7 @@ class ProjectDetailViewModel @Inject constructor(
                     projectRepository.update(proj.copy(serverId = vps.id))
                     loadGitStatus(vps.id, proj.remotePath)
                 }
-            } else if (proj != null && proj.isLocal) {
+            } else if (proj.isLocal) {
                 server.value = Server(
                     id = RemoteFileSystem.LOCAL_SERVER_ID,
                     name = "This Device (Local Storage)",
@@ -176,9 +179,7 @@ class ProjectDetailViewModel @Inject constructor(
                     authMethod = SshAuthMethod.PASSWORD,
                 )
             }
-            if (proj != null) {
-                checkIfAndroidAndScan(proj)
-            }
+            checkIfAndroidAndScan(proj)
         }
     }
 

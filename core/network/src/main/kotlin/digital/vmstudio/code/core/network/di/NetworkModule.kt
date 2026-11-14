@@ -40,7 +40,7 @@ object NetworkModule {
             val original = chain.request()
             val requestWithUserAgent = if (original.header("User-Agent") == null) {
                 original.newBuilder()
-                    .header("User-Agent", "X-Codes-Android/0.16.2 (Linux; Android; Mobile IDE)")
+                    .header("User-Agent", "X-Codes-Android/0.20.0 (Linux; Android; Mobile IDE)")
                     .build()
             } else {
                 original

@@ -38,11 +38,24 @@ internal class LocalFileSystemDelegate(
         if (path == "~" || path == "~/") {
             return projectsDir
         }
+        val canonicalProjects = projectsDir.canonicalFile
+        val canonicalProjectsPrefix = canonicalProjects.path.trimEnd(File.separatorChar) + File.separatorChar
+
         if (path.startsWith("~/")) {
-            return File(projectsDir, path.removePrefix("~/"))
+            val target = File(projectsDir, path.removePrefix("~/"))
+            val canonicalTarget = target.canonicalFile
+            if (canonicalTarget.path != canonicalProjects.path && !canonicalTarget.path.startsWith(canonicalProjectsPrefix)) {
+                return projectsDir
+            }
+            return target
         }
         if (path.startsWith("/vmhub/") || path.startsWith("/github/")) {
-            return File(base, "projects$path")
+            val target = File(base, "projects$path")
+            val canonicalTarget = target.canonicalFile
+            if (canonicalTarget.path != canonicalProjects.path && !canonicalTarget.path.startsWith(canonicalProjectsPrefix)) {
+                return projectsDir
+            }
+            return target
         }
         return File(path)
     }
@@ -217,9 +230,17 @@ internal class LocalFileSystemDelegate(
                 storageFailure("Failed to delete document", path)
             }
         }
+        val base = context.getExternalFilesDir(null) ?: context.filesDir
+        val projectsDir = File(base, "projects")
         val f = resolveLocalFile(path)
-        if (f.parentFile == null || f.canonicalPath == "/" || f.canonicalPath == File("/").canonicalPath) {
-            return@withContext storageFailure("Refusing to delete root directory", path)
+        val canonicalF = f.canonicalPath
+        if (f.parentFile == null ||
+            canonicalF == "/" ||
+            canonicalF == File("/").canonicalPath ||
+            canonicalF == base.canonicalPath ||
+            canonicalF == projectsDir.canonicalPath
+        ) {
+            return@withContext storageFailure("Refusing to delete root or base project directory", path)
         }
         val ok = if (recursive) f.deleteRecursively() else f.delete()
         if (ok || !f.exists()) {

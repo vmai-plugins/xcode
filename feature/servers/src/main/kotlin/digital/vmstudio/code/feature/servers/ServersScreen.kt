@@ -402,6 +402,7 @@ private fun RadarScanDialog(
     onQuickAdd: (DiscoveredHost, DiscoveredPort) -> Unit,
     onGetConnectCode: (DiscoveredHost, DiscoveredPort) -> String
 ) {
+    @Suppress("DEPRECATION")
     val clipboardManager = LocalClipboardManager.current
     val context = LocalContext.current
 
