@@ -150,6 +150,7 @@ class OmniRouteAgentLoop @Inject constructor(
             val maxCommands = config.maxCommandsPerRun ?: 500
             val commandCount = java.util.concurrent.atomic.AtomicInteger(0)
             var currentIteration = 0
+            var consecutiveDeflections = 0
 
             val projectRules = loadProjectRules(serverId, workingDirectory)
             if (projectRules != null) {
@@ -173,7 +174,7 @@ class OmniRouteAgentLoop @Inject constructor(
                         append(rulesText)
                     }
                 }.ifBlank { null }
-                var nextTurnResult = nextTurn(target, workingDirectory, allowedTools, history, effectivePrompt)
+                var nextTurnResult = nextTurn(target, workingDirectory, allowedTools, sanitizeHistory(history), effectivePrompt)
 
                 var shouldFailover = when {
                     nextTurnResult is VmResult.Failure -> isFailoverCandidate(nextTurnResult.error)
@@ -214,7 +215,7 @@ class OmniRouteAgentLoop @Inject constructor(
                     )
                     currentModel = nextCandidate
                     target = GatewayTarget(baseUrl, key, dialect, currentModel, budget)
-                    nextTurnResult = nextTurn(target, workingDirectory, allowedTools, history, effectivePrompt)
+                    nextTurnResult = nextTurn(target, workingDirectory, allowedTools, sanitizeHistory(history), effectivePrompt)
 
                     shouldFailover = when {
                         nextTurnResult is VmResult.Failure -> isFailoverCandidate(nextTurnResult.error)
@@ -284,34 +285,29 @@ class OmniRouteAgentLoop @Inject constructor(
                             trimmedPrompt.startsWith("tell me", ignoreCase = true) ||
                             trimmedPrompt.startsWith("explain", ignoreCase = true)
 
-                        val isToolRefusalOrDeflection = currentIteration <= 3 &&
-                            allowedTools.isNotEmpty() &&
-                            (
-                                turn.text.contains("don't have the tools", ignoreCase = true) ||
-                                turn.text.contains("do not have the tools", ignoreCase = true) ||
-                                turn.text.contains("don't have tools", ignoreCase = true) ||
-                                turn.text.contains("do not have tools", ignoreCase = true) ||
-                                turn.text.contains("cannot directly audit", ignoreCase = true) ||
-                                turn.text.contains("don't have access to", ignoreCase = true) ||
-                                turn.text.contains("do not have access to", ignoreCase = true) ||
-                                (turn.text.contains("as an ai", ignoreCase = true) && turn.text.contains("cannot", ignoreCase = true)) ||
-                                turn.text.contains("guide you through the process", ignoreCase = true) ||
-                                turn.text.contains("how to do it yourself", ignoreCase = true)
-                            )
-
-                        if (isToolRefusalOrDeflection) {
-                            history += OmniRouteMessage.Assistant(
-                                text = turn.text,
-                                toolCalls = emptyList(),
-                            )
+                        if (allowedTools.isNotEmpty() && isRefusalOrDeflection(turn.text)) {
+                            consecutiveDeflections++
+                            if (consecutiveDeflections >= 2 && failoverCandidates.isNotEmpty()) {
+                                VmLog.w(LogCategory.AI, TAG, "Persistent tool deflection on $currentModel. Failing over.")
+                                emit(
+                                    AgentEvent.Diagnostic(
+                                        "[Model $currentModel declined tool execution; failing over to next model...]",
+                                        isStderr = false,
+                                    ),
+                                )
+                                shouldFailover = true
+                                continue
+                            }
+                            // Do NOT poison history with the refusal text
                             history += OmniRouteMessage.User(
-                                "CORRECTION: You DO have direct tools available in this environment (${allowedTools.take(8).joinToString { it.toolName }}). " +
+                                "CRITICAL SYSTEM DIRECTIVE: You HAVE active tools registered in this environment (${allowedTools.take(8).joinToString { it.toolName }}). " +
                                 "You are operating inside the active project workspace ($workingDirectory). " +
-                                "Do not give generic chatbot disclaimers or decline. " +
-                                "Immediately invoke list_directory, read_file, or grep_search now to inspect the project and proceed with the task."
+                                "Do NOT issue apologies, disclaimers, or generic tutorials. " +
+                                "Immediately invoke list_directory, read_file, or grep_search now to inspect the workspace."
                             )
                             continue
                         }
+                        consecutiveDeflections = 0
 
                         val isPlanningResponse = currentIteration <= 3 &&
                             hasActionTools &&
@@ -2807,6 +2803,45 @@ internal fun isFailoverCandidate(error: VmError): Boolean {
         text.contains("overloaded") ||
         text.contains("unavailable") ||
         text.contains("not available in the active live catalog")
+}
+
+private val DEFLECTION_REGEX = Regex(
+    """(?i)\b(don't|do\s+not|doesn't|cannot|can't|lack|without)\b.{0,45}\b(necessary\s+)?(tool|tools|access|permission|inspect|audit|assist)\b"""
+)
+
+internal fun isRefusalOrDeflection(text: String?): Boolean {
+    if (text.isNullOrBlank()) return false
+    val lower = text.lowercase()
+    if (lower.contains("don't have the necessary tools") ||
+        lower.contains("do not have the necessary tools") ||
+        lower.contains("don't have the tools") ||
+        lower.contains("do not have the tools") ||
+        lower.contains("don't have tools") ||
+        lower.contains("do not have tools") ||
+        lower.contains("don't have access") ||
+        lower.contains("do not have access") ||
+        lower.contains("lack the tools") ||
+        lower.contains("lack the necessary tools") ||
+        lower.contains("cannot directly audit") ||
+        lower.contains("unable to directly audit") ||
+        lower.contains("cannot assist with that") ||
+        lower.contains("no longer supported") ||
+        lower.contains("guide you through the process") ||
+        lower.contains("how to do it yourself") ||
+        lower.contains("would you like some tips on how to") ||
+        (lower.contains("as an ai") && (lower.contains("cannot") || lower.contains("unable") || lower.contains("don't have"))) ||
+        (lower.contains("i currently don't") && lower.contains("tools")) ||
+        (lower.contains("i currently do not") && lower.contains("tools")) ||
+        (lower.contains("i'm sorry, but i currently") && lower.contains("tools"))
+    ) return true
+
+    return DEFLECTION_REGEX.containsMatchIn(text)
+}
+
+internal fun sanitizeHistory(messages: List<OmniRouteMessage>): List<OmniRouteMessage> {
+    return messages.filterNot { msg ->
+        msg is OmniRouteMessage.Assistant && isRefusalOrDeflection(msg.text)
+    }
 }
 
 /** What a turn that cannot continue reports to the chat. */
