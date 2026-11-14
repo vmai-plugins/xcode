@@ -15,6 +15,10 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.util.zip.ZipInputStream
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import javax.inject.Inject
@@ -944,6 +948,109 @@ class GitHubRepositoryClient @Inject constructor(
             commitMessage = "ci: add GitHub Actions Android CI/CD pipeline",
             branch = branch,
         )
+    }
+
+    /**
+     * Downloads and unpacks a GitHub repository archive directly into local phone storage.
+     * Strips the outer archive directory so the project files sit cleanly in [destinationDirectory].
+     */
+    suspend fun cloneRepositoryToPhone(
+        repoFullName: String,
+        destinationDirectory: File,
+        ref: String? = null,
+        onProgress: (String) -> Unit = {},
+    ): VmResult<File> {
+        val secret = when (val result = readToken()) {
+            is VmResult.Success -> result.value
+            is VmResult.Failure -> return result
+        }
+
+        val parentDir = destinationDirectory.parentFile ?: destinationDirectory
+        if (!parentDir.exists()) parentDir.mkdirs()
+        val tempZip = File(parentDir, "${destinationDirectory.name}_${System.currentTimeMillis()}.zip")
+
+        return try {
+            val token = secret.useAsString { it.trim() }
+            val cleanRef = ref?.trim()?.takeIf { it.isNotEmpty() }
+            val url = if (cleanRef != null) {
+                "https://api.github.com/repos/$repoFullName/zipball/$cleanRef"
+            } else {
+                "https://api.github.com/repos/$repoFullName/zipball"
+            }
+
+            onProgress("Downloading repository archive from GitHub...")
+            val request = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $token")
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .build()
+
+            when (val downloadResult = httpClient.download(request, tempZip)) {
+                is VmResult.Failure -> downloadResult
+                is VmResult.Success -> {
+                    onProgress("Unpacking files into phone storage...")
+                    if (destinationDirectory.exists()) {
+                        destinationDirectory.deleteRecursively()
+                    }
+                    destinationDirectory.mkdirs()
+
+                    var fileCount = 0
+                    val destCanonical = destinationDirectory.canonicalPath
+                    ZipInputStream(FileInputStream(tempZip)).use { zipIn ->
+                        var entry = zipIn.nextEntry
+                        while (entry != null) {
+                            val segments = entry.name.split('/', limit = 2)
+                            if (segments.size > 1 && segments[1].isNotBlank()) {
+                                val relativePath = segments[1]
+                                val targetFile = File(destinationDirectory, relativePath)
+                                if (targetFile.canonicalPath.startsWith(destCanonical)) {
+                                    if (entry.isDirectory) {
+                                        targetFile.mkdirs()
+                                    } else {
+                                        targetFile.parentFile?.mkdirs()
+                                        FileOutputStream(targetFile).use { out ->
+                                            zipIn.copyTo(out)
+                                        }
+                                        fileCount++
+                                    }
+                                }
+                            }
+                            zipIn.closeEntry()
+                            entry = zipIn.nextEntry
+                        }
+                    }
+
+                    val markerFile = File(destinationDirectory, ".github_workspace.json")
+                    markerFile.writeText(
+                        """
+                        {
+                            "repoFullName": "$repoFullName",
+                            "branch": "${cleanRef ?: "main"}",
+                            "clonedAtMillis": ${System.currentTimeMillis()},
+                            "fileCount": $fileCount
+                        }
+                        """.trimIndent(),
+                    )
+
+                    onProgress("Unpacked $fileCount files to phone memory.")
+                    VmResult.Success(destinationDirectory)
+                }
+            }
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (exception: Exception) {
+            VmResult.Failure(
+                VmError.FileSystem(
+                    summary = "Failed to unpack repository to phone memory",
+                    path = destinationDirectory.absolutePath,
+                    reason = exception.message,
+                ),
+            )
+        } finally {
+            if (tempZip.exists()) tempZip.delete()
+            secret.wipe()
+        }
     }
 
     suspend fun requestDeviceCode(clientId: String = DEFAULT_DEVICE_CLIENT_ID): VmResult<GitHubDeviceAuth> {

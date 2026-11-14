@@ -1,5 +1,6 @@
 package digital.vmstudio.code.feature.settings
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -11,6 +12,8 @@ import digital.vmstudio.code.core.git.GitHubRepositoryClient
 import digital.vmstudio.code.core.git.GitHubWorkflow
 import digital.vmstudio.code.core.git.GitHubWorkflowJob
 import digital.vmstudio.code.core.git.GitHubWorkflowRun
+import digital.vmstudio.code.core.project.ProjectRepository
+import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,11 +39,14 @@ data class GitHubSettingsUiState(
     val selectedRunId: Long? = null,
     val isLoadingActions: Boolean = false,
     val actionsMessage: String? = null,
+    val cloningRepoName: String? = null,
+    val cloneProgressMessage: String? = null,
 )
 
 @HiltViewModel
 class GitHubSettingsViewModel @Inject constructor(
     private val github: GitHubRepositoryClient,
+    private val projectRepository: ProjectRepository,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(GitHubSettingsUiState())
@@ -337,6 +343,66 @@ class GitHubSettingsViewModel @Inject constructor(
                 _uiState.update {
                     it.copy(isLoading = false, error = exception.message ?: "Could not load GitHub repositories")
                 }
+            }
+        }
+    }
+
+    /**
+     * Clones a repository archive into internal phone storage and registers it
+     * as a first-class local project for instant offline AI and editing.
+     */
+    fun cloneToPhone(
+        repo: GitHubRepo,
+        context: Context,
+        onComplete: (Boolean, String) -> Unit,
+    ) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    cloningRepoName = repo.fullName,
+                    cloneProgressMessage = "Preparing phone storage...",
+                )
+            }
+            try {
+                val base = context.getExternalFilesDir(null) ?: context.filesDir
+                val projectsDir = File(base, "projects")
+                val repoFolderName = repo.fullName.substringAfter("/").ifBlank { "repo" }
+                val destDir = File(projectsDir, repoFolderName)
+
+                val result = github.cloneRepositoryToPhone(
+                    repoFullName = repo.fullName,
+                    destinationDirectory = destDir,
+                    ref = repo.defaultBranch,
+                    onProgress = { progress ->
+                        _uiState.update { it.copy(cloneProgressMessage = progress) }
+                    },
+                )
+
+                when (result) {
+                    is VmResult.Failure -> {
+                        _uiState.update { it.copy(cloningRepoName = null, cloneProgressMessage = null) }
+                        onComplete(false, result.error.summary)
+                    }
+                    is VmResult.Success -> {
+                        val created = projectRepository.create(
+                            name = repo.fullName.substringAfter("/"),
+                            serverId = "local",
+                            remotePath = destDir.absolutePath,
+                            description = repo.description ?: "GitHub: ${repo.fullName}",
+                            branch = repo.defaultBranch,
+                        )
+                        _uiState.update { it.copy(cloningRepoName = null, cloneProgressMessage = null) }
+                        when (created) {
+                            is VmResult.Failure -> onComplete(false, "Downloaded files, but failed to register project: ${created.error.summary}")
+                            is VmResult.Success -> onComplete(true, "Cloned to phone memory! Available under Projects → Local.")
+                        }
+                    }
+                }
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (e: Exception) {
+                _uiState.update { it.copy(cloningRepoName = null, cloneProgressMessage = null) }
+                onComplete(false, e.message ?: "Failed to clone repository")
             }
         }
     }
