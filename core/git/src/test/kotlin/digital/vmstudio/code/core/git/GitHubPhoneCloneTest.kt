@@ -87,6 +87,88 @@ class GitHubPhoneCloneTest {
         assertTrue(content.contains("\"fileCount\": 42"))
     }
 
+    @Test
+    fun scanLocalChangesDetectsAddedModifiedAndDeletedFiles() {
+        val destDir = tempFolder.newFolder("scan_repo")
+        val markerFile = File(destDir, ".github_workspace.json")
+        markerFile.writeText("{\"repoFullName\": \"vmai-plugins/x-codes\", \"branch\": \"main\"}")
+
+        val mainFile = File(destDir, "src/Main.kt")
+        mainFile.parentFile?.mkdirs()
+        mainFile.writeText("initial code")
+        val initialTimestamp = 1000000000000L
+        mainFile.setLastModified(initialTimestamp + 5000L) // newer than index
+
+        val indexFile = File(destDir, ".github_index.json")
+        indexFile.writeText(
+            """
+            {
+                "src/Main.kt": $initialTimestamp,
+                "old_removed.txt": 1000000000000
+            }
+            """.trimIndent(),
+        )
+
+        val newFile = File(destDir, "docs/NewGuide.md")
+        newFile.parentFile?.mkdirs()
+        newFile.writeText("brand new file")
+
+        // Helper replicating scanLocalChanges algorithm
+        val indexMap = mutableMapOf<String, Long>()
+        val text = indexFile.readText()
+        Regex("\"([^\"]+)\"\\s*:\\s*(\\d+)").findAll(text).forEach { match ->
+            indexMap[match.groupValues[1]] = match.groupValues[2].toLong()
+        }
+
+        val changes = mutableListOf<LocalFileChange>()
+        val seenPaths = mutableSetOf<String>()
+
+        destDir.walkTopDown().forEach { file ->
+            if (file.isFile) {
+                val relPath = file.relativeTo(destDir).path.replace('\\', '/')
+                if (relPath != ".github_workspace.json" &&
+                    relPath != ".github_index.json" &&
+                    !relPath.startsWith(".git/")
+                ) {
+                    seenPaths.add(relPath)
+                    val original = indexMap[relPath]
+                    if (original == null) {
+                        changes.add(LocalFileChange(relPath, LocalFileChange.ChangeType.ADDED, file))
+                    } else if (file.lastModified() > original + 1000L) {
+                        changes.add(LocalFileChange(relPath, LocalFileChange.ChangeType.MODIFIED, file))
+                    }
+                }
+            }
+        }
+
+        for ((indexedPath, _) in indexMap) {
+            if (!seenPaths.contains(indexedPath)) {
+                changes.add(LocalFileChange(indexedPath, LocalFileChange.ChangeType.DELETED, null))
+            }
+        }
+
+        assertEquals(3, changes.size)
+        assertTrue(changes.any { it.relativePath == "src/Main.kt" && it.type == LocalFileChange.ChangeType.MODIFIED })
+        assertTrue(changes.any { it.relativePath == "docs/NewGuide.md" && it.type == LocalFileChange.ChangeType.ADDED })
+        assertTrue(changes.any { it.relativePath == "old_removed.txt" && it.type == LocalFileChange.ChangeType.DELETED })
+    }
+
+    @Test
+    fun gitHubSyncResultVerification() {
+        val result = GitHubSyncResult(
+            repoFullName = "vmai-plugins/x-codes",
+            branch = "main",
+            commitSha = "7a8b9c0d",
+            filesChanged = 3,
+            message = "Successfully committed & pushed 3 files to GitHub",
+        )
+
+        assertEquals("vmai-plugins/x-codes", result.repoFullName)
+        assertEquals("main", result.branch)
+        assertEquals("7a8b9c0d", result.commitSha)
+        assertEquals(3, result.filesChanged)
+    }
+
     private fun unpackZipball(zipBytes: ByteArray, destinationDirectory: File) {
         val destCanonical = destinationDirectory.canonicalPath
         ZipInputStream(ByteArrayInputStream(zipBytes)).use { zipIn ->

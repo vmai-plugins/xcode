@@ -145,6 +145,10 @@ enum class OmniRouteTool(val toolName: String, val description: String) {
         "github_create_workflow",
         "Create or update a GitHub Actions CI/CD workflow YAML file under .github/workflows/. Requires repo (owner/repo), file_name (e.g. 'android.yml'), and yaml_content.",
     ),
+    GITHUB_SYNC_LOCAL(
+        "github_sync_local",
+        "Scan local file modifications in a phone-cloned GitHub repository and commit + push them directly to GitHub without requiring a VPS or Git CLI.",
+    ),
     ASK_USER(
         "ask_user",
         "Ask the user a question, prompt for setup credentials (e.g. WordPress Application Password, MCP server configuration, API keys), or request explicit user decisions during execution.",
@@ -590,6 +594,27 @@ private fun OmniRouteTool.parametersSchema(): JsonObject = when (this) {
         putJsonArray("required") {
             add("file_name")
             add("yaml_content")
+        }
+    }
+
+    OmniRouteTool.GITHUB_SYNC_LOCAL -> buildJsonObject {
+        put("type", "object")
+        putJsonObject("properties") {
+            putJsonObject("message") {
+                put("type", "string")
+                put("description", "Git commit message describing the changes.")
+            }
+            putJsonObject("path") {
+                put("type", "string")
+                put("description", "Optional local phone directory path, defaults to the current working directory.")
+            }
+            putJsonObject("branch") {
+                put("type", "string")
+                put("description", "Optional branch to push to, defaults to workspace branch or 'main'.")
+            }
+        }
+        putJsonArray("required") {
+            add("message")
         }
     }
 

@@ -476,6 +476,7 @@ class OmniRouteAgentLoop @Inject constructor(
             add(OmniRouteTool.GITHUB_GET_RUN_JOBS)
             add(OmniRouteTool.GITHUB_GET_JOB_LOGS)
             add(OmniRouteTool.GITHUB_CREATE_WORKFLOW)
+            add(OmniRouteTool.GITHUB_SYNC_LOCAL)
             add(OmniRouteTool.MCP_CALL)
             if (!config.restricted) {
                 add(OmniRouteTool.RUN_COMMAND)
@@ -966,6 +967,7 @@ class OmniRouteAgentLoop @Inject constructor(
             OmniRouteTool.GITHUB_GET_RUN_JOBS -> githubGetRunJobs(call, workingDirectory)
             OmniRouteTool.GITHUB_GET_JOB_LOGS -> githubGetJobLogs(call, workingDirectory)
             OmniRouteTool.GITHUB_CREATE_WORKFLOW -> githubCreateWorkflow(call, workingDirectory)
+            OmniRouteTool.GITHUB_SYNC_LOCAL -> githubSyncLocal(call, workingDirectory)
             OmniRouteTool.MCP_CALL -> mcpCall(call, workingDirectory)
             OmniRouteTool.MCP_LIST_TOOLS -> mcpListTools(call, workingDirectory)
             OmniRouteTool.MCP_RESOURCE_READ -> mcpResourceRead(call, workingDirectory)
@@ -1574,6 +1576,40 @@ class OmniRouteAgentLoop @Inject constructor(
         )) {
             is VmResult.Success -> ToolOutcome("Successfully created GitHub Actions workflow '$targetPath' on $repoFullName ($branch).", isError = false)
             is VmResult.Failure -> ToolOutcome("Failed to create workflow file: ${result.error.summaryWithReason()}", isError = true)
+        }
+    }
+
+    private suspend fun githubSyncLocal(call: OmniRouteToolCall, workingDirectory: String): ToolOutcome {
+        val message = argument(call.argumentsJson, "message")
+            ?: "Update files via X-Codes on phone"
+        val explicitPath = argument(call.argumentsJson, "path")
+        val branch = argument(call.argumentsJson, "branch")?.ifBlank { null }
+
+        val targetDir = if (!explicitPath.isNullOrBlank()) {
+            java.io.File(explicitPath)
+        } else {
+            java.io.File(workingDirectory)
+        }
+
+        if (!targetDir.exists() || !targetDir.isDirectory) {
+            return ToolOutcome("Target directory '${targetDir.path}' does not exist on phone storage.", isError = true)
+        }
+
+        return when (val result = gitHubRepositoryClient.syncPhoneRepositoryToGitHub(
+            repoDirectory = targetDir,
+            commitMessage = message,
+            branch = branch,
+        )) {
+            is VmResult.Success -> {
+                val res = result.value
+                val details = if (res.filesChanged > 0) {
+                    "Synced ${res.filesChanged} file(s) to ${res.repoFullName} on branch '${res.branch}' (Commit: ${res.commitSha?.take(7) ?: "success"})."
+                } else {
+                    res.message
+                }
+                ToolOutcome(details, isError = false)
+            }
+            is VmResult.Failure -> ToolOutcome("Failed to sync phone repository to GitHub: ${result.error.summaryWithReason()}", isError = true)
         }
     }
 
@@ -2364,6 +2400,7 @@ class OmniRouteAgentLoop @Inject constructor(
         OmniRouteTool.GITHUB_GET_RUN_JOBS -> "Inspect GitHub run jobs"
         OmniRouteTool.GITHUB_GET_JOB_LOGS -> "Inspect GitHub build logs"
         OmniRouteTool.GITHUB_CREATE_WORKFLOW -> "Create GitHub Actions workflow"
+        OmniRouteTool.GITHUB_SYNC_LOCAL -> "Sync changes to GitHub (${path ?: ""})"
         OmniRouteTool.MCP_CALL -> "MCP execute ${path ?: "tool"}"
         OmniRouteTool.MCP_LIST_TOOLS -> "MCP list tools"
         OmniRouteTool.MCP_RESOURCE_READ -> "MCP read resource ${path ?: "?"}"

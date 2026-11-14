@@ -156,3 +156,26 @@ sealed class GitError {
     data class AuthenticationError(val message: String) : GitError()
     data class Unknown(val message: String) : GitError()
 }
+
+/**
+ * A local file modification in a phone-cloned repository.
+ */
+data class LocalFileChange(
+    val relativePath: String,
+    val type: ChangeType,
+    val file: java.io.File?,
+) {
+    enum class ChangeType { ADDED, MODIFIED, DELETED }
+}
+
+/**
+ * Result of syncing phone memory repository changes to GitHub.
+ */
+data class GitHubSyncResult(
+    val repoFullName: String,
+    val branch: String,
+    val commitSha: String?,
+    val filesChanged: Int,
+    val message: String,
+)
+

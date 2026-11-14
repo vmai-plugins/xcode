@@ -25,6 +25,15 @@ import javax.inject.Inject
 
 typealias GitHubRepo = GitHubRepository
 
+data class PhoneClonedProject(
+    val repoFullName: String,
+    val folderName: String,
+    val directory: File,
+    val branch: String,
+    val pendingChangesCount: Int,
+    val lastSyncedMillis: Long,
+)
+
 data class GitHubSettingsUiState(
     val isLoading: Boolean = false,
     val hasToken: Boolean = false,
@@ -41,6 +50,9 @@ data class GitHubSettingsUiState(
     val actionsMessage: String? = null,
     val cloningRepoName: String? = null,
     val cloneProgressMessage: String? = null,
+    val phoneProjects: List<PhoneClonedProject> = emptyList(),
+    val isSyncingPhoneProject: Boolean = false,
+    val phoneSyncProgressMessage: String? = null,
 )
 
 @HiltViewModel
@@ -394,7 +406,10 @@ class GitHubSettingsViewModel @Inject constructor(
                         _uiState.update { it.copy(cloningRepoName = null, cloneProgressMessage = null) }
                         when (created) {
                             is VmResult.Failure -> onComplete(false, "Downloaded files, but failed to register project: ${created.error.summary}")
-                            is VmResult.Success -> onComplete(true, "Cloned to phone memory! Available under Projects → Local.")
+                            is VmResult.Success -> {
+                                loadPhoneProjects(context)
+                                onComplete(true, "Cloned to phone memory! Available under Projects → Local.")
+                            }
                         }
                     }
                 }
@@ -403,6 +418,80 @@ class GitHubSettingsViewModel @Inject constructor(
             } catch (e: Exception) {
                 _uiState.update { it.copy(cloningRepoName = null, cloneProgressMessage = null) }
                 onComplete(false, e.message ?: "Failed to clone repository")
+            }
+        }
+    }
+
+    /**
+     * Scans phone storage for cloned GitHub repositories and calculates pending changes.
+     */
+    fun loadPhoneProjects(context: Context) {
+        viewModelScope.launch {
+            try {
+                val base = context.getExternalFilesDir(null) ?: context.filesDir
+                val projectsDir = File(base, "projects")
+                val dirs = github.listClonedRepositories(projectsDir)
+                val projects = dirs.mapNotNull { dir ->
+                    val marker = File(dir, ".github_workspace.json")
+                    if (!marker.exists()) return@mapNotNull null
+                    runCatching {
+                        val json = org.json.JSONObject(marker.readText())
+                        val changes = github.scanLocalChanges(dir)
+                        PhoneClonedProject(
+                            repoFullName = json.optString("repoFullName", dir.name),
+                            folderName = dir.name,
+                            directory = dir,
+                            branch = json.optString("branch", "main"),
+                            pendingChangesCount = changes.size,
+                            lastSyncedMillis = json.optLong("lastSyncedAtMillis", json.optLong("clonedAtMillis", 0L)),
+                        )
+                    }.getOrNull()
+                }
+                _uiState.update { it.copy(phoneProjects = projects) }
+            } catch (e: Exception) {
+                // Non-critical scan failure
+            }
+        }
+    }
+
+    /**
+     * Commits and pushes pending local changes from phone memory directly to GitHub.
+     */
+    fun syncPhoneProject(
+        project: PhoneClonedProject,
+        commitMessage: String,
+        context: Context,
+        onComplete: (Boolean, String) -> Unit,
+    ) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isSyncingPhoneProject = true,
+                    phoneSyncProgressMessage = "Scanning changes...",
+                )
+            }
+            try {
+                val result = github.syncPhoneRepositoryToGitHub(
+                    repoDirectory = project.directory,
+                    commitMessage = commitMessage.ifBlank { "Update files from X-Codes phone memory" },
+                    branch = project.branch,
+                    onProgress = { msg ->
+                        _uiState.update { it.copy(phoneSyncProgressMessage = msg) }
+                    },
+                )
+                _uiState.update { it.copy(isSyncingPhoneProject = false, phoneSyncProgressMessage = null) }
+                when (result) {
+                    is VmResult.Failure -> onComplete(false, result.error.summary)
+                    is VmResult.Success -> {
+                        loadPhoneProjects(context)
+                        onComplete(true, result.value.message)
+                    }
+                }
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (e: Exception) {
+                _uiState.update { it.copy(isSyncingPhoneProject = false, phoneSyncProgressMessage = null) }
+                onComplete(false, e.message ?: "Sync failed")
             }
         }
     }
