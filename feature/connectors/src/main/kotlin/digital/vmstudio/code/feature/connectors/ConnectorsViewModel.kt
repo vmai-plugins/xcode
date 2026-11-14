@@ -306,7 +306,7 @@ class ConnectorsViewModel @Inject constructor(
             } else {
                 extraState.update {
                     it.copy(
-                        hubStatusMessage = "Device not paired. Enter your Hub Key below to sync projects, tasks, and credentials securely."
+                        hubStatusMessage = "Sovereign companion auto-pairing ready. Tap 1-Tap Sync to connect."
                     )
                 }
             }

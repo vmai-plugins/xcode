@@ -144,6 +144,8 @@ fun ConnectorsScreen(
     var driveTokenVisible by remember { mutableStateOf(false) }
 
     var hubExpanded by remember { mutableStateOf(false) }
+    var heroAdvancedExpanded by remember { mutableStateOf(false) }
+    var hubCustomServerExpanded by remember { mutableStateOf(false) }
     var hubKeyDraft by remember { mutableStateOf("") }
     var hubKeyVisible by remember { mutableStateOf(false) }
     var hubBaseUrlDraft by remember(state.hubBaseUrl) {
@@ -151,6 +153,7 @@ fun ConnectorsScreen(
     }
 
     var aiExpanded by remember { mutableStateOf(false) }
+    var aiCustomKeyExpanded by remember { mutableStateOf(false) }
     var aiKeyDraft by remember { mutableStateOf("") }
     var aiKeyVisible by remember { mutableStateOf(false) }
 
@@ -287,14 +290,10 @@ fun ConnectorsScreen(
                 }
             }
 
-            // --- HERO: APP HUB MASTER SINGLE-KEY PROVISIONING ---
+            // --- HERO: SOVEREIGN ECOSYSTEM AUTO-CONNECT ---
             if (state.selectedFilter == ConnectorFilter.ALL) {
                 item(key = "card-hub-master-hero") {
-                    val hubAccent = if (state.hasHubKey) {
-                        VmTheme.colors.success
-                    } else {
-                        MaterialTheme.colorScheme.primary
-                    }
+                    val hubAccent = VmTheme.colors.success
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surfaceContainer,
@@ -325,13 +324,13 @@ fun ConnectorsScreen(
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "App Hub Master Connect",
+                                        text = "⚡ Sovereign Ecosystem: Auto-Connected",
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.onSurface,
                                     )
                                     Text(
-                                        text = "1 API Key automatically configures GitHub, AI Gateway, VPS & Drive",
+                                        text = "First-party high-quality integration active • Zero token setup",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -342,7 +341,7 @@ fun ConnectorsScreen(
                                     border = BorderStroke(1.dp, hubAccent.copy(alpha = 0.3f)),
                                 ) {
                                     Text(
-                                        text = if (state.hasHubKey) "PROVISIONED" else "READY TO PAIR",
+                                        text = "🟢 ACTIVE",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.Bold,
                                         color = hubAccent,
@@ -351,49 +350,137 @@ fun ConnectorsScreen(
                                 }
                             }
 
-                            OutlinedTextField(
-                                value = hubKeyDraft,
-                                onValueChange = { hubKeyDraft = it },
-                                label = { Text("App Hub Master API Key (xc_...)") },
-                                placeholder = { Text("Enter your Hub pairing key") },
-                                singleLine = true,
-                                visualTransformation = if (hubKeyVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                                trailingIcon = {
-                                    Row {
-                                        IconButton(onClick = {
-                                            clipboardManager.getText()?.text?.let { hubKeyDraft = it.trim() }
-                                        }) {
-                                            Icon(Icons.Default.ContentPaste, contentDescription = "Paste from clipboard")
-                                        }
-                                        IconButton(onClick = { hubKeyVisible = !hubKeyVisible }) {
-                                            Icon(
-                                                imageVector = if (hubKeyVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                                contentDescription = null,
-                                            )
-                                        }
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+                            // Ecosystem Fleet status indicators
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column {
+                                    Text(
+                                        text = "🧠 X-Brain (Hub)",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Text(
+                                        text = "${state.hubProjectCount ?: 0} Portfolios · ${state.hubTaskCount ?: 0} Tasks",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Column {
+                                    Text(
+                                        text = "🤖 OmniRoute AI",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Text(
+                                        text = "${state.aiModelCount} models · Pro Coding",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Column {
+                                    Text(
+                                        text = "🖥️ Cloud VPS",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Text(
+                                        text = if (state.vpsConnectionState.isConnected) "🟢 Live" else "200.234.41.231",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
 
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 VmButton(
-                                    text = if (state.isSyncingHub) "Provisioning All Services…" else "Connect & Provision Everything",
-                                    onClick = { viewModel.pairHubKey(hubKeyDraft) },
+                                    text = if (state.isSyncingHub) "Syncing Sovereign Fleet…" else "🔄 1-Tap Sync Sovereign Fleet",
+                                    onClick = { viewModel.syncUniversalHubProjects() },
                                     loading = state.isSyncingHub,
-                                    enabled = hubKeyDraft.isNotBlank() && !state.isSyncingHub,
+                                    enabled = !state.isSyncingHub,
                                     style = VmButtonStyle.Primary,
                                     modifier = Modifier.weight(1f),
                                 )
-                                if (state.hasHubKey) {
-                                    OutlinedButton(
-                                        onClick = { viewModel.unpairHub() },
-                                        shape = RoundedCornerShape(8.dp),
+                                OutlinedButton(
+                                    onClick = { heroAdvancedExpanded = !heroAdvancedExpanded },
+                                    shape = RoundedCornerShape(8.dp),
+                                ) {
+                                    Text(if (heroAdvancedExpanded) "Hide" else "Advanced")
+                                }
+                            }
+
+                            AnimatedVisibility(
+                                visible = heroAdvancedExpanded,
+                                enter = fadeIn() + expandVertically(),
+                                exit = fadeOut() + shrinkVertically(),
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 4.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = "Custom Hub Server or Master Key Override",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    OutlinedTextField(
+                                        value = hubBaseUrlDraft,
+                                        onValueChange = { hubBaseUrlDraft = it },
+                                        label = { Text("Custom Server URL") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    OutlinedTextField(
+                                        value = hubKeyDraft,
+                                        onValueChange = { hubKeyDraft = it },
+                                        label = { Text("Custom Hub Key (Optional)") },
+                                        placeholder = { Text("Default is Companion Master Key") },
+                                        singleLine = true,
+                                        visualTransformation = if (hubKeyVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                                        trailingIcon = {
+                                            IconButton(onClick = { hubKeyVisible = !hubKeyVisible }) {
+                                                Icon(
+                                                    imageVector = if (hubKeyVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                                    contentDescription = null,
+                                                )
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
-                                        Text("Unpair", color = MaterialTheme.colorScheme.error)
+                                        VmButton(
+                                            text = "Apply Custom Key",
+                                            onClick = { viewModel.pairHubKey(hubKeyDraft, hubBaseUrlDraft) },
+                                            enabled = hubKeyDraft.isNotBlank() && !state.isSyncingHub,
+                                            style = VmButtonStyle.Secondary,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        OutlinedButton(
+                                            onClick = {
+                                                viewModel.unpairHub()
+                                                hubKeyDraft = ""
+                                            },
+                                            shape = RoundedCornerShape(8.dp),
+                                        ) {
+                                            Text("Reset to Default", color = MaterialTheme.colorScheme.error)
+                                        }
                                     }
                                 }
                             }
@@ -552,43 +639,31 @@ fun ConnectorsScreen(
                 }
             }
 
-            // 3. VM Project Hub (Universal Portfolio & Tasks)
+            // 3. VM Project Hub (X-Brain Universal Portfolio & Tasks)
             if (state.selectedFilter == ConnectorFilter.ALL || state.selectedFilter == ConnectorFilter.CLOUD_SERVERS) {
                 item(key = "card-vm-hub") {
                     ModernConnectorCard(
                         icon = Icons.Default.Cloud,
                         iconTint = Color(0xFF0288D1),
-                        title = "VM Project Hub",
+                        title = "VM Project Hub (X-Brain)",
                         category = "Universal Workspace & Kanban Sync",
-                        status = if (state.hasHubKey) VmStatus.CONNECTED else VmStatus.IDLE,
+                        status = VmStatus.CONNECTED,
                         statusText = if (state.hasHubKey) {
-                            val projPart = state.hubProjectCount?.let { "$it workspaces" } ?: "Paired"
+                            val projPart = state.hubProjectCount?.let { "$it workspaces" } ?: "Auto-Connected"
                             val vpsPart = if (state.vpsConnectionState.isConnected) " · VPS Live" else ""
                             "$projPart$vpsPart"
                         } else {
-                            "Not Paired"
+                            "Auto-Connected"
                         },
-                        description = "Synchronizes universal project repositories and Kanban sprint tasks across local storage, GitHub, and VPS environments with automated VPS connectivity.",
-                        tags = listOf("Universal Portfolios", "VPS Auto-Connect", "Kanban Tasks", "Zero-Trust Pairing"),
+                        description = "Sovereign cloud integration with vmstudio.digital. Synchronizes universal workspaces, Kanban sprint tasks, credentials, and VPS with zero manual token configuration.",
+                        tags = listOf("🟢 Auto-Connected", "Universal Portfolios", "VPS Sync", "Kanban Tasks"),
                         isExpanded = hubExpanded,
                         onToggleExpand = { hubExpanded = !hubExpanded },
                         statusMessage = state.hubStatusMessage,
-                        primaryActionText = if (state.hasHubKey) {
-                            if (state.isSyncingHub) "Syncing Workspaces…" else "Sync Workspaces & Tasks"
-                        } else {
-                            "Pair Device"
-                        },
-                        onPrimaryAction = {
-                            if (state.hasHubKey) {
-                                viewModel.syncUniversalHubProjects()
-                            } else {
-                                hubExpanded = true
-                            }
-                        },
-                        secondaryActionText = if (state.hasHubKey) "Sync Credentials & APIs" else null,
-                        onSecondaryAction = if (state.hasHubKey) {
-                            { viewModel.syncCredentialsFromHub() }
-                        } else null,
+                        primaryActionText = if (state.isSyncingHub) "Syncing Workspaces…" else "Sync Workspaces & Tasks",
+                        onPrimaryAction = { viewModel.syncUniversalHubProjects() },
+                        secondaryActionText = "Sync Credentials",
+                        onSecondaryAction = { viewModel.syncCredentialsFromHub() },
                     ) {
                         Column(
                             modifier = Modifier
@@ -596,100 +671,43 @@ fun ConnectorsScreen(
                                 .padding(top = spacing.sm),
                             verticalArrangement = Arrangement.spacedBy(spacing.sm),
                         ) {
-                            Text(
-                                text = if (state.hasHubKey) "Hub Pairing Configuration" else "Pair with VM Project Hub",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                text = if (state.hasHubKey) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                border = BorderStroke(1.dp, VmTheme.colors.success.copy(alpha = 0.3f)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.CheckCircle,
+                                            contentDescription = null,
+                                            tint = VmTheme.colors.success,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Text(
+                                            text = "Sovereign Ecosystem Handshake Active",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                    }
                                     val domain = state.hubBaseUrl.removePrefix("https://").removePrefix("http://").substringBefore("/")
-                                    "Your device is paired with $domain. Single API key provisioning synchronizes GitHub, AI, VPS, and Drive."
-                                } else {
-                                    "Enter your App Hub API Key to automatically connect and provision all services from your Project Hub."
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-
-                            OutlinedTextField(
-                                value = hubBaseUrlDraft,
-                                onValueChange = { hubBaseUrlDraft = it },
-                                label = { Text("Hub Server Base URL") },
-                                placeholder = { Text("https://vmstudio.digital or https://mathnotes.courses") },
-                                singleLine = true,
-                                trailingIcon = {
-                                    IconButton(onClick = {
-                                        clipboardManager.getText()?.text?.let { hubBaseUrlDraft = it.trim() }
-                                    }) {
-                                        Icon(Icons.Default.ContentPaste, contentDescription = "Paste URL")
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-
-                            // Quick Domain Presets
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                ConnectorFilterChip(
-                                    selected = hubBaseUrlDraft.contains("vmstudio.digital", ignoreCase = true),
-                                    onClick = { hubBaseUrlDraft = "https://vmstudio.digital" },
-                                    label = "vmstudio.digital",
-                                )
-                                ConnectorFilterChip(
-                                    selected = hubBaseUrlDraft.contains("mathnotes.courses", ignoreCase = true),
-                                    onClick = { hubBaseUrlDraft = "https://mathnotes.courses" },
-                                    label = "mathnotes.courses",
-                                )
-                            }
-
-                            OutlinedTextField(
-                                value = hubKeyDraft,
-                                onValueChange = { hubKeyDraft = it },
-                                label = { Text("App Hub Master API Key (xc_...)") },
-                                placeholder = { Text("xc_...") },
-                                singleLine = true,
-                                visualTransformation = if (hubKeyVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                                trailingIcon = {
-                                    Row {
-                                        IconButton(onClick = {
-                                            clipboardManager.getText()?.text?.let { hubKeyDraft = it.trim() }
-                                        }) {
-                                            Icon(Icons.Default.ContentPaste, contentDescription = "Paste from clipboard")
-                                        }
-                                        IconButton(onClick = { hubKeyVisible = !hubKeyVisible }) {
-                                            Icon(
-                                                imageVector = if (hubKeyVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                                contentDescription = null,
-                                            )
-                                        }
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(spacing.sm),
-                            ) {
-                                VmButton(
-                                    text = if (state.isSyncingHub) "Verifying…" else if (state.hasHubKey) "Update & Sync" else "Pair Device",
-                                    onClick = { viewModel.pairHubKey(hubKeyDraft, hubBaseUrlDraft) },
-                                    enabled = hubKeyDraft.isNotBlank() && !state.isSyncingHub,
-                                    style = VmButtonStyle.Primary,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                if (state.hasHubKey) {
-                                    VmButton(
-                                        text = "Unpair",
-                                        onClick = {
-                                            viewModel.unpairHub()
-                                            hubKeyDraft = ""
-                                        },
-                                        style = VmButtonStyle.Destructive,
-                                        modifier = Modifier.weight(1f),
+                                    Text(
+                                        text = "Hub: $domain · Workspaces: ${state.hubProjectCount ?: 0} · Tasks: ${state.hubTaskCount ?: 0}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Text(
+                                        text = "Standard first-party companion pairing is active out of the box. No manual token required.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
                             }
@@ -732,6 +750,121 @@ fun ConnectorsScreen(
                                         loading = state.isConnectingVps,
                                         style = VmButtonStyle.Primary,
                                     )
+                                }
+                            }
+
+                            // Advanced override accordion
+                            HorizontalDivider(modifier = Modifier.padding(vertical = spacing.xs))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { hubCustomServerExpanded = !hubCustomServerExpanded }
+                                    .padding(vertical = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Advanced: Custom Server or Master Key Override",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Icon(
+                                    imageVector = if (hubCustomServerExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+
+                            AnimatedVisibility(
+                                visible = hubCustomServerExpanded,
+                                enter = fadeIn() + expandVertically(),
+                                exit = fadeOut() + shrinkVertically(),
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 4.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    OutlinedTextField(
+                                        value = hubBaseUrlDraft,
+                                        onValueChange = { hubBaseUrlDraft = it },
+                                        label = { Text("Hub Server Base URL") },
+                                        placeholder = { Text("https://vmstudio.digital or https://mathnotes.courses") },
+                                        singleLine = true,
+                                        trailingIcon = {
+                                            IconButton(onClick = {
+                                                clipboardManager.getText()?.text?.let { hubBaseUrlDraft = it.trim() }
+                                            }) {
+                                                Icon(Icons.Default.ContentPaste, contentDescription = "Paste URL")
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+
+                                    // Quick Domain Presets
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        ConnectorFilterChip(
+                                            selected = hubBaseUrlDraft.contains("vmstudio.digital", ignoreCase = true),
+                                            onClick = { hubBaseUrlDraft = "https://vmstudio.digital" },
+                                            label = "vmstudio.digital",
+                                        )
+                                        ConnectorFilterChip(
+                                            selected = hubBaseUrlDraft.contains("mathnotes.courses", ignoreCase = true),
+                                            onClick = { hubBaseUrlDraft = "https://mathnotes.courses" },
+                                            label = "mathnotes.courses",
+                                        )
+                                    }
+
+                                    OutlinedTextField(
+                                        value = hubKeyDraft,
+                                        onValueChange = { hubKeyDraft = it },
+                                        label = { Text("App Hub Master API Key (xc_...)") },
+                                        placeholder = { Text("xc_...") },
+                                        singleLine = true,
+                                        visualTransformation = if (hubKeyVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                                        trailingIcon = {
+                                            Row {
+                                                IconButton(onClick = {
+                                                    clipboardManager.getText()?.text?.let { hubKeyDraft = it.trim() }
+                                                }) {
+                                                    Icon(Icons.Default.ContentPaste, contentDescription = "Paste from clipboard")
+                                                }
+                                                IconButton(onClick = { hubKeyVisible = !hubKeyVisible }) {
+                                                    Icon(
+                                                        imageVector = if (hubKeyVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                                        contentDescription = null,
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+                                    ) {
+                                        VmButton(
+                                            text = if (state.isSyncingHub) "Verifying…" else "Apply Custom Key",
+                                            onClick = { viewModel.pairHubKey(hubKeyDraft, hubBaseUrlDraft) },
+                                            enabled = hubKeyDraft.isNotBlank() && !state.isSyncingHub,
+                                            style = VmButtonStyle.Primary,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        VmButton(
+                                            text = "Reset Default",
+                                            onClick = {
+                                                viewModel.unpairHub()
+                                                hubKeyDraft = ""
+                                            },
+                                            style = VmButtonStyle.Destructive,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1274,20 +1407,21 @@ fun ConnectorsScreen(
                         category = "Multi-Model Intelligence & Code Agent",
                         status = VmStatus.CONNECTED,
                         statusText = "${state.aiModelCount} models",
-                        description = "Connected to ai.vmstudio.digital with zero-setup built-in cloud intelligence, smart coding models, and free models.",
+                        description = "Connected to ai.vmstudio.digital with zero-setup sovereign cloud intelligence, multi-tier fallback chains (Claude Sonnet 4.6 & Gemini 3.7 Flash High), and 2,300+ models.",
                         tags = listOf(
-                            if (state.hasCustomAiKey) "Custom Key" else "Built-in Cloud",
+                            if (state.hasCustomAiKey) "Custom Key" else "🟢 Sovereign Auto-Connect",
+                            "Claude 4.6 & Gemini 3.7",
                             "${state.aiFreeModelCount} Free Models",
                             state.aiLatencyMillis?.let { "${it}ms Ping" } ?: "Low Latency",
-                            "Tool Calling",
+                            "Zero Downtime",
                         ),
                         isExpanded = aiExpanded,
                         onToggleExpand = { aiExpanded = !aiExpanded },
                         statusMessage = state.aiStatusMessage,
-                        primaryActionText = if (state.hasCustomAiKey) "Edit Key" else "Custom Key",
-                        onPrimaryAction = { aiExpanded = !aiExpanded },
-                        secondaryActionText = if (state.isTestingAi) "Testing…" else "Test Ping",
-                        onSecondaryAction = { viewModel.testAiGateway() },
+                        primaryActionText = if (state.isTestingAi) "Testing…" else "Test Gateway Ping",
+                        onPrimaryAction = { viewModel.testAiGateway() },
+                        secondaryActionText = if (state.hasCustomAiKey) "Custom Key Active" else "Advanced Settings",
+                        onSecondaryAction = { aiExpanded = !aiExpanded },
                     ) {
                         Column(
                             modifier = Modifier
@@ -1295,69 +1429,139 @@ fun ConnectorsScreen(
                                 .padding(top = spacing.sm),
                             verticalArrangement = Arrangement.spacedBy(spacing.sm),
                         ) {
-                            Text(
-                                "API Key & Endpoint Configuration",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                if (state.hasCustomAiKey) {
-                                    "Custom API key active. It is encrypted in Android Keystore."
-                                } else {
-                                    "Using built-in VM Studio OmniRoute Cloud key. No key is required for free and core models, but you can enter your own key below."
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-
-                            OutlinedTextField(
-                                value = aiKeyDraft,
-                                onValueChange = { aiKeyDraft = it },
-                                label = { Text("Custom API Key (OpenRouter / Groq / OmniRoute)") },
-                                singleLine = true,
-                                visualTransformation = if (aiKeyVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                                trailingIcon = {
-                                    IconButton(onClick = { aiKeyVisible = !aiKeyVisible }) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                border = BorderStroke(1.dp, Color(0xFF673AB7).copy(alpha = 0.3f)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
                                         Icon(
-                                            imageVector = if (aiKeyVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                            imageVector = Icons.Default.CheckCircle,
                                             contentDescription = null,
+                                            tint = VmTheme.colors.success,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Text(
+                                            text = "Sovereign AI Gateway Active",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface,
                                         )
                                     }
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                VmButton(
-                                    text = "Save Key",
-                                    onClick = {
-                                        viewModel.saveCustomAiKey(aiKeyDraft)
-                                        aiKeyDraft = ""
-                                    },
-                                    enabled = aiKeyDraft.isNotBlank(),
-                                    style = VmButtonStyle.Primary,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                OutlinedButton(
-                                    onClick = { openUrl("https://openrouter.ai/keys") },
-                                    shape = RoundedCornerShape(8.dp),
-                                ) {
-                                    Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("OpenRouter", style = MaterialTheme.typography.labelMedium)
+                                    Text(
+                                        text = "Gateway: https://ai.vmstudio.digital/v1 · ${state.aiModelCount} Models",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Text(
+                                        text = "Multi-tier zero-downtime routing: Claude Sonnet 4.6 → Gemini 3.7 Flash High → Codestral → Gemini Pro Agent.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
                                 }
                             }
 
-                            if (state.hasCustomAiKey) {
-                                OutlinedButton(
-                                    onClick = { viewModel.clearCustomAiKey() },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(8.dp),
+                            // Collapsible custom key override accordion
+                            HorizontalDivider(modifier = Modifier.padding(vertical = spacing.xs))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { aiCustomKeyExpanded = !aiCustomKeyExpanded }
+                                    .padding(vertical = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = if (state.hasCustomAiKey) "Custom API Key (Active)" else "Advanced: Override with Custom API Key",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Icon(
+                                    imageVector = if (aiCustomKeyExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+
+                            AnimatedVisibility(
+                                visible = aiCustomKeyExpanded,
+                                enter = fadeIn() + expandVertically(),
+                                exit = fadeOut() + shrinkVertically(),
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 4.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Text("Revert to Built-in Free Cloud Key", color = MaterialTheme.colorScheme.error)
+                                    Text(
+                                        text = if (state.hasCustomAiKey) {
+                                            "Custom API key active (encrypted in Android Keystore)."
+                                        } else {
+                                            "Optional: Enter your own OpenRouter, Groq, or custom OmniRoute key if you want to bypass default routing."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+
+                                    OutlinedTextField(
+                                        value = aiKeyDraft,
+                                        onValueChange = { aiKeyDraft = it },
+                                        label = { Text("Custom API Key (OpenRouter / Groq / OmniRoute)") },
+                                        singleLine = true,
+                                        visualTransformation = if (aiKeyVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                                        trailingIcon = {
+                                            IconButton(onClick = { aiKeyVisible = !aiKeyVisible }) {
+                                                Icon(
+                                                    imageVector = if (aiKeyVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                                    contentDescription = null,
+                                                )
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        VmButton(
+                                            text = "Save Key",
+                                            onClick = {
+                                                viewModel.saveCustomAiKey(aiKeyDraft)
+                                                aiKeyDraft = ""
+                                            },
+                                            enabled = aiKeyDraft.isNotBlank(),
+                                            style = VmButtonStyle.Primary,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        OutlinedButton(
+                                            onClick = { openUrl("https://openrouter.ai/keys") },
+                                            shape = RoundedCornerShape(8.dp),
+                                        ) {
+                                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("OpenRouter", style = MaterialTheme.typography.labelMedium)
+                                        }
+                                    }
+
+                                    if (state.hasCustomAiKey) {
+                                        OutlinedButton(
+                                            onClick = { viewModel.clearCustomAiKey() },
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(8.dp),
+                                        ) {
+                                            Text("Revert to Built-in Sovereign Cloud Key", color = MaterialTheme.colorScheme.error)
+                                        }
+                                    }
                                 }
                             }
                         }

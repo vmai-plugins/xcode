@@ -16,8 +16,8 @@ object BuildConfig {
     const val MIN_SDK = 26
 
     const val APPLICATION_ID = "digital.vmstudio.code"
-    const val VERSION_CODE = 97
-    const val VERSION_NAME = "0.19.6"
+    const val VERSION_CODE = 98
+    const val VERSION_NAME = "0.19.7"
 
     val JAVA_VERSION = JavaVersion.VERSION_17
     const val JVM_TARGET = "17"
