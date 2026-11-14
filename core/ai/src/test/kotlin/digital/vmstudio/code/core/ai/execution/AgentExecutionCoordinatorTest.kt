@@ -74,6 +74,27 @@ class AgentExecutionCoordinatorTest {
         assertFalse(coordinator.isRunning("conversation"))
     }
 
+    @Test
+    fun `hundreds of uncollected events do not suspend or block execution`() = runBlocking {
+        val wakeLockManager = mockk<AgentWakeLockManager>(relaxed = true)
+        val finished = CompletableDeferred<Unit>()
+        every { wakeLockManager.release() } answers { finished.complete(Unit) }
+        val coordinator = coordinator(wakeLockManager)
+
+        // Submit run with 600 events and NO subscribers (simulating navigated away)
+        coordinator.submitRun("conversation", null, "stream") { emit ->
+            repeat(600) { i ->
+                emit(AgentEvent.AssistantDelta("chunk-$i "))
+            }
+            emit(AgentEvent.AssistantMessage("done"))
+        }
+
+        withTimeout(5_000) {
+            finished.await()
+        }
+        assertFalse(coordinator.isRunning("conversation"))
+    }
+
     private fun coordinator(
         wakeLockManager: AgentWakeLockManager,
     ) = AgentExecutionCoordinator(

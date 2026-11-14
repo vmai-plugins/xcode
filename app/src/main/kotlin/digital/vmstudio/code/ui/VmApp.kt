@@ -152,7 +152,12 @@ fun VmApp(
                                 onSelectChat = { id ->
                                     if (id != currentConversationId) {
                                         navController.navigate(VmDestination.AgentConversation.routeFor(id)) {
-                                            popUpTo(VmDestination.AgentConversation.ROUTE_PATTERN) {
+                                            val activeChat = currentRoute?.takeIf {
+                                                it == VmDestination.GeneralChat.route ||
+                                                    it.startsWith("agent-conversation") ||
+                                                    it.startsWith("server-agent")
+                                            } ?: VmDestination.AgentConversation.ROUTE_PATTERN
+                                            popUpTo(activeChat) {
                                                 inclusive = true
                                             }
                                         }
@@ -192,7 +197,12 @@ fun VmApp(
                                     closeDrawerThen {
                                         if (id != currentConversationId) {
                                             navController.navigate(VmDestination.AgentConversation.routeFor(id)) {
-                                                popUpTo(VmDestination.AgentConversation.ROUTE_PATTERN) {
+                                                val activeChat = currentRoute?.takeIf {
+                                                    it == VmDestination.GeneralChat.route ||
+                                                        it.startsWith("agent-conversation") ||
+                                                        it.startsWith("server-agent")
+                                                } ?: VmDestination.AgentConversation.ROUTE_PATTERN
+                                                popUpTo(activeChat) {
                                                     inclusive = true
                                                 }
                                             }

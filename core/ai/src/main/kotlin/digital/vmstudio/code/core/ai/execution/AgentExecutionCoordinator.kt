@@ -73,9 +73,9 @@ class AgentExecutionCoordinator @Inject constructor(
         VmLog.d(LogCategory.AI, TAG, "Starting execution in conversation $conversationId: ${prompt.take(60)}")
 
         val eventFlow = MutableSharedFlow<AgentEvent>(
-            replay = 50,
-            extraBufferCapacity = 500,
-            onBufferOverflow = BufferOverflow.SUSPEND,
+            replay = 0,
+            extraBufferCapacity = 1000,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
         )
         val lastEvent = AtomicReference<AgentEvent?>(null)
 
@@ -85,7 +85,7 @@ class AgentExecutionCoordinator @Inject constructor(
             try {
                 runner { event ->
                     lastEvent.set(event)
-                    eventFlow.emit(event)
+                    eventFlow.tryEmit(event)
                     conversations.record(conversationId, event)
                     taskId?.let { applyTaskEvent(it, event) }
                 }
@@ -105,7 +105,8 @@ class AgentExecutionCoordinator @Inject constructor(
                     ),
                 )
                 lastEvent.set(errorEvent)
-                eventFlow.emit(errorEvent)
+                eventFlow.tryEmit(errorEvent)
+                conversations.record(conversationId, errorEvent)
             } finally {
                 val wasActiveRun = activeRuns.remove(conversationId, activeRun)
                 if (wasActiveRun) {
