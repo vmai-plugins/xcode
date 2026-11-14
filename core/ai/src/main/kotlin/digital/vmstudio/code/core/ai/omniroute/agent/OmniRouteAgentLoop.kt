@@ -285,6 +285,20 @@ class OmniRouteAgentLoop @Inject constructor(
                             trimmedPrompt.startsWith("tell me", ignoreCase = true) ||
                             trimmedPrompt.startsWith("explain", ignoreCase = true)
 
+                        if (turn.text.contains("antigravity is no longer supported", ignoreCase = true) ||
+                            turn.text.contains("antigravity.google/download", ignoreCase = true)
+                        ) {
+                            VmLog.w(LogCategory.AI, TAG, "Upstream Antigravity version check rejected client on $currentModel. Failing over.")
+                            emit(
+                                AgentEvent.Diagnostic(
+                                    "⚠️ [Provider Notice]: Upstream Google Antigravity client version deprecation on $currentModel. Failing over to alternative high-intelligence provider...",
+                                    isStderr = false,
+                                ),
+                            )
+                            shouldFailover = true
+                            continue
+                        }
+
                         if (allowedTools.isNotEmpty() && isRefusalOrDeflection(turn.text)) {
                             consecutiveDeflections++
                             if (consecutiveDeflections >= 2 && failoverCandidates.isNotEmpty()) {
