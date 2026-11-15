@@ -95,6 +95,52 @@ class AgentExecutionCoordinatorTest {
         assertFalse(coordinator.isRunning("conversation"))
     }
 
+    @Test
+    fun `snapshot captures active in-flight text, reasoning, and tools`() = runBlocking {
+        val wakeLockManager = mockk<AgentWakeLockManager>(relaxed = true)
+        val coordinator = coordinator(wakeLockManager)
+        val readyForCheck = CompletableDeferred<Unit>()
+        val finishRun = CompletableDeferred<Unit>()
+
+        coordinator.submitRun("conv-123", "task-1", "test prompt") { emit ->
+            emit(AgentEvent.Reasoning("Thinking about solution"))
+            emit(AgentEvent.AssistantDelta("Hello "))
+            emit(AgentEvent.AssistantDelta("world!"))
+            emit(AgentEvent.ToolStarted("tool-1", "edit_file", "Editing file", "Main.kt", "{}"))
+            readyForCheck.complete(Unit)
+            finishRun.await()
+            emit(AgentEvent.ToolFinished("tool-1", false, "done"))
+            emit(AgentEvent.AssistantMessage("Hello world! Complete."))
+            emit(
+                AgentEvent.Completed(
+                    sessionId = "sess-1",
+                    resultText = "done",
+                    durationMillis = 100L,
+                    costUsd = 0.0,
+                    inputTokens = 200L,
+                    outputTokens = 50L,
+                    isError = false,
+                ),
+            )
+        }
+
+        readyForCheck.await()
+        assertTrue(coordinator.isRunning("conv-123"))
+
+        val snapshot = coordinator.getActiveRunSnapshot("conv-123")
+        org.junit.Assert.assertNotNull(snapshot)
+        org.junit.Assert.assertEquals("Hello world!", snapshot?.streamingText)
+        org.junit.Assert.assertEquals("Thinking about solution", snapshot?.reasoningText)
+        org.junit.Assert.assertEquals(1, snapshot?.runningTools?.size)
+        org.junit.Assert.assertEquals("tool-1", snapshot?.runningTools?.first()?.toolUseId)
+
+        finishRun.complete(Unit)
+        withTimeout(5_000) {
+            while (coordinator.isRunning("conv-123")) delay(10)
+        }
+        assertFalse(coordinator.isRunning("conv-123"))
+    }
+
     private fun coordinator(
         wakeLockManager: AgentWakeLockManager,
     ) = AgentExecutionCoordinator(

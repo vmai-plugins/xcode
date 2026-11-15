@@ -51,18 +51,45 @@ class AgentExecutionCoordinator @Inject constructor(
     private val _runningConversations = MutableStateFlow<Set<String>>(emptySet())
     val runningConversations: StateFlow<Set<String>> = _runningConversations.asStateFlow()
 
+    data class ActiveRunSnapshot(
+        val conversationId: String,
+        val taskId: String?,
+        val prompt: String,
+        val streamingText: String,
+        val reasoningText: String?,
+        val runningTools: List<AgentEvent.ToolStarted>,
+    )
+
     data class ActiveRun(
         val conversationId: String,
         val taskId: String?,
+        val prompt: String,
         val job: Job,
         val events: MutableSharedFlow<AgentEvent>,
         val lastEvent: AtomicReference<AgentEvent?>,
-    )
+        val accumulatedText: java.lang.StringBuilder = java.lang.StringBuilder(),
+        val accumulatedReasoning: java.lang.StringBuilder = java.lang.StringBuilder(),
+        val runningTools: ConcurrentHashMap<String, AgentEvent.ToolStarted> = ConcurrentHashMap(),
+    ) {
+        fun snapshot(): ActiveRunSnapshot = synchronized(this) {
+            ActiveRunSnapshot(
+                conversationId = conversationId,
+                taskId = taskId,
+                prompt = prompt,
+                streamingText = accumulatedText.toString(),
+                reasoningText = accumulatedReasoning.toString().takeIf { it.isNotBlank() },
+                runningTools = runningTools.values.toList(),
+            )
+        }
+    }
 
     fun isRunning(conversationId: String): Boolean = activeRuns.containsKey(conversationId)
 
     fun observeEvents(conversationId: String): SharedFlow<AgentEvent>? =
         activeRuns[conversationId]?.events?.asSharedFlow()
+
+    fun getActiveRunSnapshot(conversationId: String): ActiveRunSnapshot? =
+        activeRuns[conversationId]?.snapshot()
 
     fun submitRun(
         conversationId: String,
@@ -84,6 +111,25 @@ class AgentExecutionCoordinator @Inject constructor(
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 runner { event ->
+                    synchronized(activeRun) {
+                        when (event) {
+                            is AgentEvent.AssistantDelta -> activeRun.accumulatedText.append(event.text)
+                            is AgentEvent.Reasoning -> {
+                                if (activeRun.accumulatedReasoning.isNotEmpty()) activeRun.accumulatedReasoning.append("\n")
+                                activeRun.accumulatedReasoning.append(event.text)
+                            }
+                            is AgentEvent.ToolStarted -> activeRun.runningTools[event.toolUseId] = event
+                            is AgentEvent.ToolFinished -> activeRun.runningTools.remove(event.toolUseId)
+                            is AgentEvent.AssistantMessage -> {
+                                activeRun.accumulatedText.setLength(0)
+                                activeRun.accumulatedText.append(event.text)
+                            }
+                            is AgentEvent.Completed, is AgentEvent.Failed -> {
+                                activeRun.runningTools.clear()
+                            }
+                            else -> Unit
+                        }
+                    }
                     lastEvent.set(event)
                     eventFlow.tryEmit(event)
                     conversations.record(conversationId, event)
@@ -117,7 +163,7 @@ class AgentExecutionCoordinator @Inject constructor(
             }
         }
 
-        activeRun = ActiveRun(conversationId, taskId, job, eventFlow, lastEvent)
+        activeRun = ActiveRun(conversationId, taskId, prompt, job, eventFlow, lastEvent)
         synchronized(activeRuns) {
             activeRuns[conversationId]?.job?.cancel()
             activeRuns[conversationId] = activeRun

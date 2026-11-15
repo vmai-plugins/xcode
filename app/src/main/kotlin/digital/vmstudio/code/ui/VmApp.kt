@@ -158,8 +158,10 @@ fun VmApp(
                                                     it.startsWith("server-agent")
                                             } ?: VmDestination.AgentConversation.ROUTE_PATTERN
                                             popUpTo(activeChat) {
-                                                inclusive = true
+                                                saveState = true
                                             }
+                                            launchSingleTop = true
+                                            restoreState = true
                                         }
                                     }
                                 },
@@ -203,8 +205,10 @@ fun VmApp(
                                                         it.startsWith("server-agent")
                                                 } ?: VmDestination.AgentConversation.ROUTE_PATTERN
                                                 popUpTo(activeChat) {
-                                                    inclusive = true
+                                                    saveState = true
                                                 }
+                                                launchSingleTop = true
+                                                restoreState = true
                                             }
                                         }
                                     }

@@ -553,6 +553,33 @@ class AgentChatViewModel @Inject constructor(
                 conversations.updateEnvironment(conversationId, effectiveServerId, workingDir)
             }
 
+            val snapshot = executionCoordinator.getActiveRunSnapshot(conversationId)
+            val initialTranscript = if (snapshot != null) {
+                var updated = restored
+                val reasoning = snapshot.reasoningText
+                if (reasoning != null && updated.none { it is TranscriptItem.Reasoning && it.text == reasoning }) {
+                    updated = updated + TranscriptItem.Reasoning(nextId(), reasoning)
+                }
+                for (tool in snapshot.runningTools) {
+                    val toolId = toolItemId(tool.toolUseId).takeIf { id -> updated.none { it.id == id } } ?: nextId()
+                    if (updated.none { it is TranscriptItem.ToolCall && it.id == toolId }) {
+                        updated = updated + TranscriptItem.ToolCall(
+                            id = toolId,
+                            name = tool.name,
+                            summary = tool.summary,
+                            affectedPath = tool.affectedPath,
+                            isRunning = true,
+                        )
+                    }
+                }
+                if (snapshot.streamingText.isNotEmpty()) {
+                    updated = updated.dropStreamingDraft() + TranscriptItem.StreamingText(STREAMING_ID, snapshot.streamingText)
+                }
+                updated
+            } else {
+                restored
+            }
+
             _uiState.update {
                 it.copy(
                     conversationId = conversationId,
@@ -560,22 +587,24 @@ class AgentChatViewModel @Inject constructor(
                         it.startsWith(GATEWAY_SESSION_PREFIX)
                     },
                     workingDirectory = workingDir,
-                    transcript = restored,
+                    transcript = initialTranscript,
                     serverId = effectiveServerId,
                     selectedModel = modelToRestore ?: it.selectedModel,
+                    isRunning = executionCoordinator.isRunning(conversationId),
                 )
             }
             checkHealth()
             refreshBackgroundRuns()
             if (executionCoordinator.isRunning(conversationId)) {
-                _uiState.update { it.copy(isRunning = true) }
                 runJob?.cancel()
                 runJob = viewModelScope.launch {
                     executionCoordinator.observeEvents(conversationId)?.collect { event ->
-                        applyEvent(event)
-                        if (event is AgentEvent.Completed || event is AgentEvent.Failed) {
-                            _uiState.update { it.copy(isRunning = false) }
-                            processNextQueuedMessage()
+                        if (_uiState.value.conversationId == conversationId) {
+                            applyEvent(event)
+                            if (event is AgentEvent.Completed || event is AgentEvent.Failed) {
+                                _uiState.update { it.copy(isRunning = false) }
+                                processNextQueuedMessage()
+                            }
                         }
                     }
                 }
@@ -1806,9 +1835,11 @@ class AgentChatViewModel @Inject constructor(
                     }
 
                     eventFlow.collect { event ->
-                        applyEvent(event)
-                        if (event is AgentEvent.Completed || event is AgentEvent.Failed) {
-                            _uiState.update { it.copy(isRunning = false) }
+                        if (_uiState.value.conversationId == conversationId) {
+                            applyEvent(event)
+                            if (event is AgentEvent.Completed || event is AgentEvent.Failed) {
+                                _uiState.update { it.copy(isRunning = false) }
+                            }
                         }
                     }
                 } catch (cancelled: CancellationException) {
@@ -1857,7 +1888,7 @@ class AgentChatViewModel @Inject constructor(
         val current = runJob ?: return
         if (!_uiState.value.isRunning) return
         deltas.flush()
-        detachedJobs.add(current)
+        current.cancel()
         runJob = null
         _uiState.update { state ->
             state.copy(
