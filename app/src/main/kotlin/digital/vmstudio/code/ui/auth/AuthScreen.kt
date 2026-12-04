@@ -211,7 +211,7 @@ fun AuthScreen(
                         modifier = Modifier.size(20.dp),
                     )
                     Text(
-                        text = uiState.error!!,
+                        text = uiState.error.orEmpty(),
                         color = MaterialTheme.colorScheme.onErrorContainer,
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
                     )

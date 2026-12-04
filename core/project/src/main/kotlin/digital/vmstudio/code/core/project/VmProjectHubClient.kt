@@ -30,6 +30,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.RequestBody.Companion.toRequestBody
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -183,7 +184,13 @@ class VmProjectHubClient @Inject constructor(
                 is VmResult.Failure -> Unit
             }
         }
-        return configuredKey ?: digital.vmstudio.code.core.common.preferences.UserPreferences.COMPANION_MASTER_KEY
+        if (configuredKey != null) return configuredKey
+        val configuredBase = preferencesRepository.preferences.first().hubBaseUrl.trim()
+        // The built-in companion credential is only valid for the first-party hub.
+        // Never transmit it to a user-supplied endpoint.
+        return if (configuredBase.isBlank() || isFirstPartyHub(configuredBase)) {
+            digital.vmstudio.code.core.common.preferences.UserPreferences.COMPANION_MASTER_KEY
+        } else null
     }
 
     suspend fun getEffectiveHubBaseUrl(): String {
@@ -331,16 +338,11 @@ class VmProjectHubClient @Inject constructor(
             ?: return@withContext VmResult.Failure(VmError.Authentication("Device is not paired with VM Project Hub. Enter your Hub Pairing Key in Connectors."))
 
         val baseUrl = getEffectiveHubBaseUrl()
-        val masterKey = digital.vmstudio.code.core.common.preferences.UserPreferences.COMPANION_MASTER_KEY
-        val encKey = java.net.URLEncoder.encode(hubKey, "UTF-8")
-        val encMaster = java.net.URLEncoder.encode(masterKey, "UTF-8")
-        val sep = if (baseUrl.contains("?")) "&" else "?"
-        val authenticatedUrl = "$baseUrl/projects${sep}key=$encKey&companion_key=$encMaster"
+        val endpoint = "projects"
 
         val request = Request.Builder()
-            .url(authenticatedUrl)
+            .url("$baseUrl/$endpoint")
             .header("X-VMPJ-Key", hubKey)
-            .header("X-VMPJ-Companion-Key", masterKey)
             .header("X-Hub-Key", hubKey)
             .header("Authorization", "Bearer $hubKey")
             .header("Accept", "application/json")
@@ -348,25 +350,7 @@ class VmProjectHubClient @Inject constructor(
             .build()
 
         when (val result = httpClient.execute(request, RetryPolicy(maxAttempts = 2))) {
-            is VmResult.Failure -> {
-                if (hubKey != masterKey) {
-                    val fallbackReq = Request.Builder()
-                        .url("$baseUrl/projects${sep}key=$encMaster&companion_key=$encMaster")
-                        .header("X-VMPJ-Key", masterKey)
-                        .header("X-VMPJ-Companion-Key", masterKey)
-                        .header("X-Hub-Key", masterKey)
-                        .header("Authorization", "Bearer $masterKey")
-                        .header("Accept", "application/json")
-                        .get()
-                        .build()
-                    when (val fallbackRes = httpClient.execute(fallbackReq, RetryPolicy(maxAttempts = 1))) {
-                        is VmResult.Failure -> fallbackRes
-                        is VmResult.Success -> VmResult.Success(parseProjects(fallbackRes.value))
-                    }
-                } else {
-                    result
-                }
-            }
+            is VmResult.Failure -> result
             is VmResult.Success -> VmResult.Success(parseProjects(result.value))
         }
     }
@@ -381,16 +365,11 @@ class VmProjectHubClient @Inject constructor(
                 .orEmpty()
 
         val baseUrl = getEffectiveHubBaseUrl()
-        val masterKey = digital.vmstudio.code.core.common.preferences.UserPreferences.COMPANION_MASTER_KEY
-        val encKey = java.net.URLEncoder.encode(hubKey, "UTF-8")
-        val encMaster = java.net.URLEncoder.encode(masterKey, "UTF-8")
-        val sep = if (baseUrl.contains("?")) "&" else "?"
-        val authenticatedUrl = "$baseUrl/tasks${sep}key=$encKey&companion_key=$encMaster"
+        val endpoint = "tasks"
 
         val request = Request.Builder()
-            .url(authenticatedUrl)
+            .url("$baseUrl/$endpoint")
             .header("X-VMPJ-Key", hubKey)
-            .header("X-VMPJ-Companion-Key", masterKey)
             .header("X-Hub-Key", hubKey)
             .header("Authorization", "Bearer $hubKey")
             .header("Accept", "application/json")
@@ -398,25 +377,7 @@ class VmProjectHubClient @Inject constructor(
             .build()
 
         when (val result = httpClient.execute(request, RetryPolicy(maxAttempts = 2))) {
-            is VmResult.Failure -> {
-                if (hubKey != masterKey) {
-                    val fallbackReq = Request.Builder()
-                        .url("$baseUrl/tasks${sep}key=$encMaster&companion_key=$encMaster")
-                        .header("X-VMPJ-Key", masterKey)
-                        .header("X-VMPJ-Companion-Key", masterKey)
-                        .header("X-Hub-Key", masterKey)
-                        .header("Authorization", "Bearer $masterKey")
-                        .header("Accept", "application/json")
-                        .get()
-                        .build()
-                    when (val fallbackRes = httpClient.execute(fallbackReq, RetryPolicy(maxAttempts = 1))) {
-                        is VmResult.Failure -> fallbackRes
-                        is VmResult.Success -> VmResult.Success(parseTasks(fallbackRes.value, projectsById))
-                    }
-                } else {
-                    result
-                }
-            }
+            is VmResult.Failure -> result
             is VmResult.Success -> VmResult.Success(parseTasks(result.value, projectsById))
         }
     }
@@ -426,16 +387,11 @@ class VmProjectHubClient @Inject constructor(
             ?: return@withContext VmResult.Failure(VmError.Authentication("Device is not paired with VM Project Hub. Enter your Hub Pairing Key in Connectors."))
 
         val baseUrl = getEffectiveHubBaseUrl()
-        val masterKey = digital.vmstudio.code.core.common.preferences.UserPreferences.COMPANION_MASTER_KEY
-        val encKey = java.net.URLEncoder.encode(hubKey, "UTF-8")
-        val encMaster = java.net.URLEncoder.encode(masterKey, "UTF-8")
-        val sep = if (baseUrl.contains("?")) "&" else "?"
-        val authenticatedUrl = "$baseUrl/credentials${sep}key=$encKey&companion_key=$encMaster"
+        val endpoint = "credentials"
 
         val request = Request.Builder()
-            .url(authenticatedUrl)
+            .url("$baseUrl/$endpoint")
             .header("X-VMPJ-Key", hubKey)
-            .header("X-VMPJ-Companion-Key", masterKey)
             .header("X-Hub-Key", hubKey)
             .header("Authorization", "Bearer $hubKey")
             .header("Accept", "application/json")
@@ -443,25 +399,7 @@ class VmProjectHubClient @Inject constructor(
             .build()
 
         when (val result = httpClient.execute(request, RetryPolicy(maxAttempts = 2))) {
-            is VmResult.Failure -> {
-                if (hubKey != masterKey) {
-                    val fallbackRequest = Request.Builder()
-                        .url("$baseUrl/credentials${sep}key=$encMaster&companion_key=$encMaster")
-                        .header("X-VMPJ-Key", masterKey)
-                        .header("X-VMPJ-Companion-Key", masterKey)
-                        .header("X-Hub-Key", masterKey)
-                        .header("Authorization", "Bearer $masterKey")
-                        .header("Accept", "application/json")
-                        .get()
-                        .build()
-                    when (val fallbackRes = httpClient.execute(fallbackRequest, RetryPolicy(maxAttempts = 1))) {
-                        is VmResult.Failure -> fallbackRes
-                        is VmResult.Success -> parseCredentialsJson(fallbackRes.value)
-                    }
-                } else {
-                    result
-                }
-            }
+            is VmResult.Failure -> result
             is VmResult.Success -> parseCredentialsJson(result.value)
         }
     }
@@ -1007,18 +945,12 @@ class VmProjectHubClient @Inject constructor(
     }
 
     suspend fun fetchClusterNodes(): VmResult<List<ClusterNode>> = withContext(ioDispatcher) {
-        val hubKey = getEffectiveHubKey() ?: digital.vmstudio.code.core.common.preferences.UserPreferences.COMPANION_MASTER_KEY
+        val hubKey = getEffectiveHubKey()
+            ?: return@withContext VmResult.Failure(VmError.Security("A credential is required for this custom hub"))
         val baseUrl = getEffectiveHubBaseUrl().replace("/xcodes/v1", "/vmpj/v1")
-        val masterKey = digital.vmstudio.code.core.common.preferences.UserPreferences.COMPANION_MASTER_KEY
-        val encKey = java.net.URLEncoder.encode(hubKey, "UTF-8")
-        val encMaster = java.net.URLEncoder.encode(masterKey, "UTF-8")
-        val sep = if (baseUrl.contains("?")) "&" else "?"
-        val authenticatedUrl = "$baseUrl/cluster/nodes${sep}key=$encKey&companion_key=$encMaster"
-
         val request = Request.Builder()
-            .url(authenticatedUrl)
+            .url("$baseUrl/cluster/nodes")
             .header("X-VMPJ-Key", hubKey)
-            .header("X-VMPJ-Companion-Key", masterKey)
             .header("Accept", "application/json")
             .get()
             .build()
@@ -1061,45 +993,9 @@ class VmProjectHubClient @Inject constructor(
             emptyMap()
         }
 
-        // If no nodes from network, fallback to sovereign cluster defaults
-        val effectiveNodes = if (nodes.isNotEmpty()) nodes else listOf(
-            ClusterNode(
-                id = "laptop-msi",
-                name = "Laptop 1 (MSI Orchestrator)",
-                specs = "8GB RAM",
-                ip = "192.168.29.248",
-                tailscaleIp = "100.107.28.68",
-                role = "Dev Agent & Monitoring",
-                status = "online",
-                ollamaReady = false,
-                latencyMs = 0L,
-                lastSeen = System.currentTimeMillis() / 1000,
-            ),
-            ClusterNode(
-                id = "laptop-gpu",
-                name = "Laptop 2 (High-Compute Node)",
-                specs = "24GB RAM + 6GB GPU",
-                ip = "192.168.29.145",
-                tailscaleIp = "",
-                role = "Local AI Inference & Build Acceleration",
-                status = "online",
-                ollamaReady = true,
-                latencyMs = 3L,
-                lastSeen = System.currentTimeMillis() / 1000,
-            ),
-            ClusterNode(
-                id = "vps-master",
-                name = "VPS Master (24/7 Backbone)",
-                specs = "8GB RAM (Always-On)",
-                ip = "200.234.41.231",
-                tailscaleIp = "",
-                role = "24/7 Autonomous Task Queue & Storage",
-                status = "online",
-                ollamaReady = false,
-                latencyMs = 65L,
-                lastSeen = System.currentTimeMillis() / 1000,
-            ),
-        )
+        // Never invent reachable infrastructure after discovery failure.
+        // An empty result is truthful; callers may retry discovery explicitly.
+        val effectiveNodes = nodes
 
         for (node in effectiveNodes) {
             if (node.id.isBlank() || node.id == "unknown") continue
@@ -1162,10 +1058,11 @@ class VmProjectHubClient @Inject constructor(
     suspend fun listWorkspace(path: String): VmResult<List<String>> = withContext(ioDispatcher) {
         val effectivePath = path.trim().ifBlank { "/home" }
         val encoded = java.net.URLEncoder.encode(effectivePath, "UTF-8")
-        val masterKey = digital.vmstudio.code.core.common.preferences.UserPreferences.COMPANION_MASTER_KEY
+        val hubKey = getEffectiveHubKey()
+            ?: return@withContext VmResult.Failure(VmError.Security("A credential is required for this hub"))
         val request = Request.Builder()
             .url("${getEffectiveHubBaseUrl()}/fs/list?path=$encoded")
-            .header("X-VMPJ-Companion-Key", masterKey)
+            .header("X-VMPJ-Key", hubKey)
             .header("Accept", "application/json")
             .get()
             .build()
@@ -1188,6 +1085,11 @@ class VmProjectHubClient @Inject constructor(
             }
         }
     }
+
+    private fun isFirstPartyHub(raw: String): Boolean = runCatching {
+        val host = raw.trim().toHttpUrlOrNull()?.host?.lowercase() ?: return@runCatching false
+        host == "vmstudio.digital" || host.endsWith(".vmstudio.digital")
+    }.getOrDefault(false)
 
     companion object {
         const val HUB_BASE_URL = "https://vmstudio.digital/wp-json/xcodes/v1"

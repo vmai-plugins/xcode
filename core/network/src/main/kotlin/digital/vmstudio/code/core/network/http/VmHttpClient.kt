@@ -72,7 +72,7 @@ class VmHttpClient @Inject constructor(
             try {
                 val response = runInterruptible { client.newCall(request).execute() }
                 response.use {
-                    val body = it.body?.string().orEmpty()
+                    val body = readBoundedBody(it, MAX_RESPONSE_BYTES)
                     if (it.isSuccessful) return@withContext VmResult.Success(body)
 
                     val error = mapHttpError(it, body, request)
@@ -166,6 +166,24 @@ class VmHttpClient @Inject constructor(
         }
 
         VmResult.Failure(lastError ?: VmError.Network(summary = "Download failed"))
+    }
+
+    private fun readBoundedBody(response: Response, maxBytes: Long): String {
+        val body = response.body ?: return ""
+        if (body.contentLength() > maxBytes) throw IOException("Response exceeds ${maxBytes} bytes")
+        val source = body.source()
+        val buffer = source.buffer
+        val chunks = java.io.ByteArrayOutputStream()
+        var total = 0L
+        while (true) {
+            val read = source.read(buffer, 8192)
+            if (read == -1L) break
+            total += read
+            if (total > maxBytes) throw IOException("Response exceeds ${maxBytes} bytes")
+            val bytes = buffer.readByteArray(read)
+            chunks.write(bytes)
+        }
+        return chunks.toString(Charsets.UTF_8.name())
     }
 
     /**

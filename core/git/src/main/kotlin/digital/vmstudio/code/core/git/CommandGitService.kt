@@ -2,7 +2,8 @@ package digital.vmstudio.code.core.git
 
 import digital.vmstudio.code.core.common.result.VmResult
 import digital.vmstudio.code.core.ssh.command.shellQuotePath
-import digital.vmstudio.code.core.ssh.connection.SshConnectionManager
+import digital.vmstudio.code.core.ssh.command.CommandGuard
+import digital.vmstudio.code.core.ssh.command.CommandLimits
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -11,7 +12,7 @@ import javax.inject.Singleton
  */
 @Singleton
 class CommandGitService @Inject constructor(
-    private val connectionManager: SshConnectionManager,
+    private val commandGuard: CommandGuard,
 ) : GitService {
 
     override suspend fun isRepository(serverId: String, path: String): GitResult<Boolean> {
@@ -97,7 +98,7 @@ class CommandGitService @Inject constructor(
                 GitError.CommandFailed("restoreFile", -1, "Invalid relative file path for restore: $filePath"),
             )
         }
-        return execute(serverId, repoPath, "git checkout HEAD -- ${normalized.shellQuoted()} 2>/dev/null || rm -f ${normalized.shellQuoted()}").map { }
+        return execute(serverId, repoPath, "git restore --source=HEAD -- ${normalized.shellQuoted()}").map { }
     }
 
     override suspend fun discoverRepositories(
@@ -105,13 +106,18 @@ class CommandGitService @Inject constructor(
         searchRoots: List<String>,
         maxDepth: Int,
     ): GitResult<List<DiscoveredGitRepo>> {
-        val validRoots = searchRoots.filter { it.isNotBlank() }
+        val validRoots = searchRoots.filter { it.isNotBlank() }.take(MAX_SEARCH_ROOTS)
         if (validRoots.isEmpty()) return GitResult.Success(emptyList())
+        val depth = maxDepth.coerceIn(1, MAX_SEARCH_DEPTH)
         val roots = validRoots.joinToString(" ") { shellQuotePath(it) }
-        val script = "for r in $roots; do if [ -d \"\$r\" ]; then find \"\$r\" -maxdepth $maxDepth -name .git -type d 2>/dev/null; fi; done"
-        return when (val outcome = connectionManager.withSession(serverId) { session ->
-            session.execute(script)
-        }) {
+        val script = "for r in $roots; do if [ -d \"\$r\" ]; then find \"\$r\" -maxdepth $depth -name .git -type d 2>/dev/null; fi; done"
+        return when (val outcome = commandGuard.run(
+            serverId = serverId,
+            command = script,
+            limits = CommandLimits.QUICK,
+            requestedByAgent = false,
+            projectRoot = validRoots.firstOrNull(),
+        )) {
             is VmResult.Success -> {
                 val lines = outcome.value.stdout.lines().map { it.trim() }.filter { it.isNotEmpty() }
                 val repos = lines.mapNotNull { gitPath ->
@@ -121,12 +127,18 @@ class CommandGitService @Inject constructor(
                         DiscoveredGitRepo(path = repoPath, name = name)
                     } else null
                 }.distinctBy { it.path }
-                GitResult.Success(repos)
+                GitResult.Success(repos.take(MAX_REPOSITORIES))
             }
             is VmResult.Failure -> GitResult.Failure(
                 GitError.CommandFailed("discoverRepositories", -1, outcome.error.summary),
             )
         }
+    }
+
+    private companion object {
+        const val MAX_SEARCH_ROOTS = 8
+        const val MAX_SEARCH_DEPTH = 12
+        const val MAX_REPOSITORIES = 500
     }
 
     private suspend fun execute(
@@ -142,22 +154,20 @@ class CommandGitService @Inject constructor(
         val fullCommand = "cd ${shellQuotePath(repoPath)} && export GIT_TERMINAL_PROMPT=0 && $command"
         // withSession's block returns VmResult by contract; the Git layer then maps
         // that outcome onto GitResult so callers see Git-specific error types.
-        return when (val outcome = connectionManager.withSession(serverId) { session ->
-            session.execute(fullCommand)
-        }) {
+        return when (val outcome = commandGuard.run(
+            serverId = serverId,
+            command = fullCommand,
+            limits = CommandLimits.QUICK,
+            requestedByAgent = false,
+            projectRoot = repoPath,
+        )) {
             is VmResult.Success -> {
                 val result = outcome.value
                 val exitCode = result.exitCode ?: -1
-                if (exitCode == 0) {
-                    GitResult.Success(SshCommandResult(exitCode, result.stdout, result.stderr))
-                } else {
-                    val err = result.stderr.ifBlank { result.stdout }.ifBlank { "Git command exited with code $exitCode" }
-                    GitResult.Failure(GitError.CommandFailed(command, exitCode, err))
-                }
+                if (exitCode == 0) GitResult.Success(SshCommandResult(exitCode, result.stdout, result.stderr))
+                else GitResult.Failure(GitError.CommandFailed(command, exitCode, result.stderr.ifBlank { result.stdout }.ifBlank { "Git command exited with code $exitCode" }))
             }
-            is VmResult.Failure -> GitResult.Failure(
-                GitError.CommandFailed(command, exitCode = -1, stderr = outcome.error.summary),
-            )
+            is VmResult.Failure -> GitResult.Failure(GitError.CommandFailed(command, -1, outcome.error.summary))
         }
     }
 }

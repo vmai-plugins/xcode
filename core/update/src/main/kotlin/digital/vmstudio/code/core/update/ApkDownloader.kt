@@ -60,6 +60,7 @@ class ApkDownloader @Inject constructor(
                         if (!it.isSuccessful) throw IOException("Download failed: HTTP ${it.code}")
                         val body = it.body ?: throw IOException("Empty download response")
                         val total = body.contentLength()
+                        if (total > MAX_APK_BYTES) throw IOException("Update APK exceeds size limit")
 
                         body.byteStream().use { input ->
                             partFile.outputStream().use { output ->
@@ -72,6 +73,7 @@ class ApkDownloader @Inject constructor(
                                     if (read == -1) break
                                     output.write(buffer, 0, read)
                                     downloaded += read
+                                    if (downloaded > MAX_APK_BYTES) throw IOException("Update APK exceeds size limit")
                                     if (total > 0) {
                                         val now = System.currentTimeMillis()
                                         val percent = (downloaded * 100 / total).toInt()
@@ -108,5 +110,6 @@ class ApkDownloader @Inject constructor(
     private companion object {
         const val UPDATES_DIR = "updates"
         const val BUFFER_SIZE = 64 * 1024
+        const val MAX_APK_BYTES = 250L * 1024L * 1024L
     }
 }

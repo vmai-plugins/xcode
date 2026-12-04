@@ -76,7 +76,7 @@ class AgentRunService : Service() {
         val action = intent?.action
         if (action == ACTION_START_EXECUTION) {
             val watchedCount = synchronized(watchedServersLock) {
-                activeChatExecutions++
+                activeChatExecutions = 1
                 watchedServers.size
             }
             notifications.ensureChannels()
@@ -239,7 +239,7 @@ class AgentRunService : Service() {
 
     internal fun handleStopExecution() {
         val shouldStop = synchronized(watchedServersLock) {
-            if (activeChatExecutions > 0) activeChatExecutions--
+            activeChatExecutions = 0
             activeChatExecutions == 0 && watchedServers.isEmpty()
         }
         if (shouldStop) {

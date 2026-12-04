@@ -1119,11 +1119,9 @@ class OmniRouteAgentLoop @Inject constructor(
         }
         val apiBase = normalizeWordPressApiBase(prefs.hubBaseUrl)
         val encodedPath = java.net.URLEncoder.encode(relPath.removePrefix("wp://"), "UTF-8")
-        val masterKey = digital.vmstudio.code.core.common.preferences.UserPreferences.COMPANION_MASTER_KEY
         val request = Request.Builder()
             .url("$apiBase/fs/list?path=$encodedPath")
             .header("X-VMPJ-Key", hubKey)
-            .header("X-VMPJ-Companion-Key", masterKey)
             .header("Authorization", "Bearer $hubKey")
             .header("Accept", "application/json")
             .get()
@@ -1162,11 +1160,9 @@ class OmniRouteAgentLoop @Inject constructor(
         }
         val apiBase = normalizeWordPressApiBase(prefs.hubBaseUrl)
         val encodedPath = java.net.URLEncoder.encode(relPath.removePrefix("wp://"), "UTF-8")
-        val masterKey = digital.vmstudio.code.core.common.preferences.UserPreferences.COMPANION_MASTER_KEY
         val request = Request.Builder()
             .url("$apiBase/fs/read?path=$encodedPath")
             .header("X-VMPJ-Key", hubKey)
-            .header("X-VMPJ-Companion-Key", masterKey)
             .header("Authorization", "Bearer $hubKey")
             .header("Accept", "application/json")
             .get()
@@ -1204,11 +1200,9 @@ class OmniRouteAgentLoop @Inject constructor(
             put("path", relPath.removePrefix("wp://"))
             put("content", content)
         }.toString()
-        val masterKey = digital.vmstudio.code.core.common.preferences.UserPreferences.COMPANION_MASTER_KEY
         val request = Request.Builder()
             .url("$apiBase/fs/write")
             .header("X-VMPJ-Key", hubKey)
-            .header("X-VMPJ-Companion-Key", masterKey)
             .header("Authorization", "Bearer $hubKey")
             .header("Content-Type", "application/json")
             .header("Accept", "application/json")
@@ -1229,11 +1223,9 @@ class OmniRouteAgentLoop @Inject constructor(
         val apiBase = normalizeWordPressApiBase(prefs.hubBaseUrl)
         val pkg = argument(call.argumentsJson, "package_name")?.takeIf { it.isNotBlank() }
         val url = if (pkg != null) "$apiBase/playstore/tracks?package=${java.net.URLEncoder.encode(pkg, "UTF-8")}" else "$apiBase/playstore/status"
-        val masterKey = digital.vmstudio.code.core.common.preferences.UserPreferences.COMPANION_MASTER_KEY
         val request = Request.Builder()
             .url(url)
             .header("X-VMPJ-Key", hubKey)
-            .header("X-VMPJ-Companion-Key", masterKey)
             .header("Authorization", "Bearer $hubKey")
             .header("Accept", "application/json")
             .get()
@@ -1251,11 +1243,9 @@ class OmniRouteAgentLoop @Inject constructor(
             is VmResult.Failure -> return ToolOutcome("Could not read the Hub API key: ${result.error.summary}", isError = true)
         } ?: return ToolOutcome("Kaggle integration requires Hub access.", isError = true)
         val apiBase = normalizeWordPressApiBase(prefs.hubBaseUrl)
-        val masterKey = digital.vmstudio.code.core.common.preferences.UserPreferences.COMPANION_MASTER_KEY
         val request = Request.Builder()
             .url("$apiBase/kaggle/status")
             .header("X-VMPJ-Key", hubKey)
-            .header("X-VMPJ-Companion-Key", masterKey)
             .header("Authorization", "Bearer $hubKey")
             .header("Accept", "application/json")
             .get()
@@ -1283,11 +1273,9 @@ class OmniRouteAgentLoop @Inject constructor(
             put("code", code)
             put("enable_gpu", enableGpu)
         }.toString()
-        val masterKey = digital.vmstudio.code.core.common.preferences.UserPreferences.COMPANION_MASTER_KEY
         val request = Request.Builder()
             .url("$apiBase/kaggle/dispatch")
             .header("X-VMPJ-Key", hubKey)
-            .header("X-VMPJ-Companion-Key", masterKey)
             .header("Authorization", "Bearer $hubKey")
             .header("Content-Type", "application/json")
             .header("Accept", "application/json")
@@ -1306,11 +1294,9 @@ class OmniRouteAgentLoop @Inject constructor(
             is VmResult.Failure -> return ToolOutcome("Could not read the Hub API key: ${result.error.summary}", isError = true)
         } ?: return ToolOutcome("Hub access requires companion configuration.", isError = true)
         val apiBase = normalizeWordPressApiBase(prefs.hubBaseUrl)
-        val masterKey = digital.vmstudio.code.core.common.preferences.UserPreferences.COMPANION_MASTER_KEY
         val request = Request.Builder()
             .url("$apiBase/system")
             .header("X-VMPJ-Key", hubKey)
-            .header("X-VMPJ-Companion-Key", masterKey)
             .header("Authorization", "Bearer $hubKey")
             .header("Accept", "application/json")
             .get()

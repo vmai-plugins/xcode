@@ -9,7 +9,7 @@ import digital.vmstudio.code.core.common.log.VmLog
 import digital.vmstudio.code.core.common.result.VmResult
 import digital.vmstudio.code.core.common.result.flatMap
 import digital.vmstudio.code.core.ssh.command.CommandLimits
-import digital.vmstudio.code.core.ssh.connection.SshConnectionManager
+import digital.vmstudio.code.core.ssh.command.CommandGuard
 import digital.vmstudio.code.core.terminal.emulator.TerminalEmulator
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
@@ -31,7 +31,7 @@ import javax.inject.Singleton
  */
 @Singleton
 class BackgroundAgentRunner @Inject constructor(
-    private val connectionManager: SshConnectionManager,
+    private val commandGuard: CommandGuard,
     private val serverSideRuns: OmniRouteBackgroundRunner,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
@@ -54,8 +54,8 @@ class BackgroundAgentRunner @Inject constructor(
             permissionMode = permissionMode,
         )
 
-        connectionManager.withSession(serverId) { session ->
-            when (val result = session.execute(command, CommandLimits.QUICK)) {
+        run {
+            when (val result = commandGuard.run(serverId, command, CommandLimits.QUICK, requestedByAgent = true)) {
                 is VmResult.Failure -> result
                 is VmResult.Success -> {
                     val output = result.value.combinedOutput()
@@ -82,8 +82,8 @@ class BackgroundAgentRunner @Inject constructor(
         workingDirectory: String? = null,
     ): VmResult<List<BackgroundRun>> = withContext(ioDispatcher) {
         val command = ClaudeCodeCommandBuilder.agentsJsonCommand(workingDirectory)
-        val claude = connectionManager.withSession(serverId) { session ->
-            when (val result = session.execute(command, CommandLimits.QUICK)) {
+        val claude = run {
+            when (val result = commandGuard.run(serverId, command, CommandLimits.QUICK, requestedByAgent = true)) {
                 is VmResult.Failure -> result
                 is VmResult.Success ->
                     VmResult.Success(BackgroundRunParser.parse(result.value.combinedOutput()))
@@ -119,8 +119,8 @@ class BackgroundAgentRunner @Inject constructor(
     suspend fun logs(serverId: String, runId: String): VmResult<String> =
         if (isServerSideRun(runId)) serverSideRuns.logs(serverId, runId) else withContext(ioDispatcher) {
             val command = ClaudeCodeCommandBuilder.logsCommand(runId)
-            connectionManager.withSession(serverId) { session ->
-                when (val result = session.execute(command, CommandLimits.QUICK)) {
+            run {
+                when (val result = commandGuard.run(serverId, command, CommandLimits.QUICK, requestedByAgent = true)) {
                     is VmResult.Failure -> result
                     is VmResult.Success -> VmResult.Success(render(result.value.combinedOutput()))
                 }
@@ -152,8 +152,8 @@ class BackgroundAgentRunner @Inject constructor(
     // --- internals -----------------------------------------------------------------
 
     private suspend fun issueCommand(serverId: String, command: String): VmResult<Unit> =
-        connectionManager.withSession(serverId) { session ->
-            when (val result = session.execute(command, CommandLimits.QUICK)) {
+        run {
+            when (val result = commandGuard.run(serverId, command, CommandLimits.QUICK, requestedByAgent = true)) {
                 is VmResult.Failure -> result
                 is VmResult.Success -> VmResult.Success(Unit)
             }

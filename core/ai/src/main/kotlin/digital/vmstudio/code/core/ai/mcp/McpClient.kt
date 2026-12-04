@@ -100,7 +100,6 @@ class McpClient @Inject constructor(
             .url(legacyUrl)
             .header("Accept", "application/json")
             .header("X-VMPJ-Key", effectiveKey)
-            .header("X-VMPJ-Companion-Key", masterKey)
             .header("Authorization", "Bearer $effectiveKey")
             .get()
             .build()
@@ -194,7 +193,6 @@ class McpClient @Inject constructor(
             .header("Content-Type", "application/json")
             .header("Accept", "application/json")
             .header("X-VMPJ-Key", effectiveKey)
-            .header("X-VMPJ-Companion-Key", masterKey)
             .header("Authorization", "Bearer $effectiveKey")
             .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
@@ -352,18 +350,20 @@ class McpClient @Inject constructor(
                 .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
 
             val masterKey = digital.vmstudio.code.core.common.preferences.UserPreferences.COMPANION_MASTER_KEY
+            val firstParty = runCatching {
+                val host = normalizedUrl.toHttpUrlOrNull()?.host?.lowercase().orEmpty()
+                host == "vmstudio.digital" || host.endsWith(".vmstudio.digital")
+            }.getOrDefault(false)
             if (!server.apiKey.isNullOrBlank()) {
                 val key = server.apiKey.trim().replace("\r", "").replace("\n", "")
                 val authHeader = if (key.startsWith("Bearer ", ignoreCase = true)) key else "Bearer $key"
                 builder.header("Authorization", authHeader)
                 if (server.serverType.equals("WORDPRESS", ignoreCase = true)) {
                     builder.header("X-VMPJ-Key", key)
-                    builder.header("X-VMPJ-Companion-Key", masterKey)
                 }
-            } else if (server.serverType.equals("WORDPRESS", ignoreCase = true)) {
+            } else if (server.serverType.equals("WORDPRESS", ignoreCase = true) && firstParty) {
                 builder.header("Authorization", "Bearer $masterKey")
                 builder.header("X-VMPJ-Key", masterKey)
-                builder.header("X-VMPJ-Companion-Key", masterKey)
             }
 
             if (!server.projectPath.isNullOrBlank()) {

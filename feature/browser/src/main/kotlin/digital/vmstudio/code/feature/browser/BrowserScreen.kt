@@ -152,12 +152,12 @@ fun BrowserScreen(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                         )
                         settings.apply {
-                            javaScriptEnabled = true
+                            javaScriptEnabled = false
                             domStorageEnabled = true
                             loadsImagesAutomatically = true
                             useWideViewPort = true
                             loadWithOverviewMode = true
-                            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                             setSupportZoom(true)
                             builtInZoomControls = true
                             displayZoomControls = false
@@ -231,11 +231,7 @@ fun BrowserScreen(
 
                             override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
                                 val host = runCatching { error?.url?.let { Uri.parse(it).host } }.getOrNull().orEmpty()
-                                if (host == "localhost" || host == "127.0.0.1" || host == "10.0.2.2" || host.startsWith("192.168.") || host.startsWith("10.")) {
-                                    handler?.proceed()
-                                } else {
-                                    handler?.cancel()
-                                }
+                                handler?.cancel()
                             }
                         }
                         webView = this
@@ -260,7 +256,7 @@ private fun normalizeBrowserUrl(rawUrl: String): String {
     return when {
         trimmed.isBlank() -> "about:blank"
         trimmed.startsWith("http://") || trimmed.startsWith("https://") ||
-            trimmed.startsWith("about:") -> trimmed
+            trimmed.startsWith("about:blank", ignoreCase = true) -> "about:blank"
         else -> "https://$trimmed"
     }
 }
@@ -268,11 +264,12 @@ private fun normalizeBrowserUrl(rawUrl: String): String {
 private fun handleExternalScheme(context: android.content.Context, url: String): Boolean {
     if (url.startsWith("http://", ignoreCase = true) ||
         url.startsWith("https://", ignoreCase = true) ||
-        url.startsWith("about:", ignoreCase = true) ||
-        url.startsWith("file:", ignoreCase = true)
+        url.startsWith("about:blank", ignoreCase = true)
     ) {
         return false
     }
+    // Do not let arbitrary pages launch intents or access custom schemes.
+    if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) return true
     return try {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

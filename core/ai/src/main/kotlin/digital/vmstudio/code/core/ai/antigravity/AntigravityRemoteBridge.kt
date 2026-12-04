@@ -5,7 +5,7 @@ import digital.vmstudio.code.core.common.log.LogCategory
 import digital.vmstudio.code.core.common.log.VmLog
 import digital.vmstudio.code.core.common.result.VmResult
 import digital.vmstudio.code.core.ssh.command.CommandLimits
-import digital.vmstudio.code.core.ssh.connection.SshConnectionManager
+import digital.vmstudio.code.core.ssh.command.CommandGuard
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -15,13 +15,13 @@ import javax.inject.Singleton
 
 @Singleton
 class AntigravityRemoteBridge @Inject constructor(
-    private val connectionManager: SshConnectionManager,
+    private val commandGuard: CommandGuard,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
     suspend fun listSessions(serverId: String): VmResult<List<AntigravitySessionSummary>> = withContext(ioDispatcher) {
         val command = AntigravityCommandBuilder.discoverSessionsCommand()
-        connectionManager.withSession(serverId) { session ->
-            when (val result = session.execute(command, CommandLimits.QUICK)) {
+        run {
+            when (val result = commandGuard.run(serverId, command, CommandLimits.QUICK, requestedByAgent = true)) {
                 is VmResult.Failure -> result
                 is VmResult.Success -> {
                     val rawOutput = result.value.combinedOutput().trim()
@@ -50,8 +50,8 @@ class AntigravityRemoteBridge @Inject constructor(
             AntigravityCommandBuilder.resumeCommand(conversationId, prompt, model)
         }
 
-        connectionManager.withSession(serverId) { session ->
-            when (val result = session.execute(command, CommandLimits.LONG_RUNNING)) {
+        run {
+            when (val result = commandGuard.run(serverId, command, CommandLimits.LONG_RUNNING, requestedByAgent = true)) {
                 is VmResult.Failure -> result
                 is VmResult.Success -> VmResult.Success(result.value.combinedOutput())
             }
