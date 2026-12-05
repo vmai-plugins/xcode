@@ -561,10 +561,16 @@ class AgentChatViewModel @Inject constructor(
                     updated = updated + TranscriptItem.Reasoning(nextId(), reasoning)
                 }
                 for (tool in snapshot.runningTools) {
-                    val toolId = toolItemId(tool.toolUseId).takeIf { id -> updated.none { it.id == id } } ?: nextId()
-                    if (updated.none { it is TranscriptItem.ToolCall && it.id == toolId }) {
+                    val stableId = toolItemId(tool.toolUseId)
+                    val existingIdx = updated.indexOfLast { it is TranscriptItem.ToolCall && it.id == stableId }
+                    if (existingIdx >= 0) {
+                        val list = updated.toMutableList()
+                        val existing = list[existingIdx] as TranscriptItem.ToolCall
+                        list[existingIdx] = existing.copy(isRunning = true)
+                        updated = list
+                    } else {
                         updated = updated + TranscriptItem.ToolCall(
-                            id = toolId,
+                            id = stableId.takeIf { id -> updated.none { it.id == id } } ?: nextId(),
                             name = tool.name,
                             summary = tool.summary,
                             affectedPath = tool.affectedPath,
@@ -1473,7 +1479,6 @@ class AgentChatViewModel @Inject constructor(
         _uiState.update { it.copy(isRunning = true, error = null) }
 
         runJob = viewModelScope.launch {
-            wakeLockManager.acquire()
             val selfJob = coroutineContext[Job]
             var activeConvId: String? = null
             try {
@@ -1485,23 +1490,28 @@ class AgentChatViewModel @Inject constructor(
                 }
 
                 if (!state.activeAntigravitySessionId.isNullOrBlank() && server.isNotBlank()) {
-                    append(TranscriptItem.StreamingText(STREAMING_ID, "Executing on Antigravity daemon on $server..."))
-                    val turnResult = antigravityRemoteBridge.executeTurn(
-                        serverId = server,
-                        conversationId = state.activeAntigravitySessionId,
-                        prompt = resolvedInput,
-                        model = state.selectedModel.takeIf { it.isNotBlank() },
-                    )
-                    _uiState.update { it.copy(transcript = it.transcript.dropStreamingDraft()) }
-                    when (turnResult) {
-                        is VmResult.Success -> {
-                            val output = turnResult.value.ifBlank { "Turn executed successfully on Antigravity daemon." }
-                            append(TranscriptItem.AssistantText(nextId(), output))
-                            conversations.record(conversationId, digital.vmstudio.code.core.ai.model.AgentEvent.AssistantMessage(output))
+                    wakeLockManager.acquire()
+                    try {
+                        append(TranscriptItem.StreamingText(STREAMING_ID, "Executing on Antigravity daemon on $server..."))
+                        val turnResult = antigravityRemoteBridge.executeTurn(
+                            serverId = server,
+                            conversationId = state.activeAntigravitySessionId,
+                            prompt = resolvedInput,
+                            model = state.selectedModel.takeIf { it.isNotBlank() },
+                        )
+                        _uiState.update { it.copy(transcript = it.transcript.dropStreamingDraft()) }
+                        when (turnResult) {
+                            is VmResult.Success -> {
+                                val output = turnResult.value.ifBlank { "Turn executed successfully on Antigravity daemon." }
+                                append(TranscriptItem.AssistantText(nextId(), output))
+                                conversations.record(conversationId, digital.vmstudio.code.core.ai.model.AgentEvent.AssistantMessage(output))
+                            }
+                            is VmResult.Failure -> {
+                                append(TranscriptItem.Failure(nextId(), turnResult.error))
+                            }
                         }
-                        is VmResult.Failure -> {
-                            append(TranscriptItem.Failure(nextId(), turnResult.error))
-                        }
+                    } finally {
+                        wakeLockManager.release()
                     }
                     _uiState.update { it.copy(isRunning = false) }
                     return@launch
@@ -1864,7 +1874,6 @@ class AgentChatViewModel @Inject constructor(
                 }
             } finally {
                 selfJob?.let { detachedJobs.remove(it) }
-                wakeLockManager.release()
                 if (runJob === selfJob) {
                     _uiState.update { it.copy(isRunning = false) }
                 }

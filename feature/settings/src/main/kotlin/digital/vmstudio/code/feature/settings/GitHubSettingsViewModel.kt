@@ -79,13 +79,20 @@ class GitHubSettingsViewModel @Inject constructor(
             val workflowsResult = github.listWorkflows(repoFullName)
             val runsResult = github.listWorkflowRuns(repoFullName)
 
+            val failures = mutableListOf<String>()
             val workflows = when (workflowsResult) {
                 is VmResult.Success -> workflowsResult.value
-                is VmResult.Failure -> emptyList()
+                is VmResult.Failure -> {
+                    failures += workflowsResult.error.summary
+                    emptyList()
+                }
             }
             val runs = when (runsResult) {
                 is VmResult.Success -> runsResult.value
-                is VmResult.Failure -> emptyList()
+                is VmResult.Failure -> {
+                    failures += runsResult.error.summary
+                    emptyList()
+                }
             }
 
             _uiState.update {
@@ -93,13 +100,14 @@ class GitHubSettingsViewModel @Inject constructor(
                     isLoadingActions = false,
                     workflows = workflows,
                     workflowRuns = runs,
+                    actionsMessage = failures.distinct().joinToString(" • ").takeIf { msg -> msg.isNotBlank() },
                 )
             }
         }
     }
 
     fun triggerBuild(
-        workflowFileName: String = "android.yml",
+        workflowFileName: String? = null,
         repo: String? = null,
         branch: String = "main",
         onTriggered: (Boolean, String) -> Unit = { _, _ -> },
@@ -109,14 +117,23 @@ class GitHubSettingsViewModel @Inject constructor(
             onTriggered(false, "No repository selected. Please choose a repository first.")
             return
         }
+        val effectiveWorkflow = workflowFileName?.takeIf { it.isNotBlank() } ?: run {
+            val activePaths = _uiState.value.workflows
+                .filter { it.state.equals("active", ignoreCase = true) }
+                .map { it.path.substringAfterLast('/') }
+            activePaths.firstOrNull { it.equals("build.yml", ignoreCase = true) }
+                ?: activePaths.firstOrNull { it.equals("android.yml", ignoreCase = true) }
+                ?: activePaths.firstOrNull { !it.contains("maintenance", ignoreCase = true) }
+                ?: "build.yml"
+        }
 
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, error = null) }
             try {
-                when (val result = github.dispatchWorkflow(targetRepo, workflowFileName, branch)) {
+                when (val result = github.dispatchWorkflow(targetRepo, effectiveWorkflow, branch)) {
                     is VmResult.Success -> {
                         _uiState.update { it.copy(isLoading = false) }
-                        onTriggered(true, "Cloud build '$workflowFileName' dispatched to $targetRepo! Checking runs...")
+                        onTriggered(true, "Cloud build '$effectiveWorkflow' dispatched to $targetRepo! Checking runs...")
                         delay(2500)
                         loadActionsForRepo(targetRepo)
                     }

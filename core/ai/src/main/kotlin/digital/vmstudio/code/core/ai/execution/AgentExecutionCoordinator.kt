@@ -121,8 +121,9 @@ class AgentExecutionCoordinator @Inject constructor(
                             is AgentEvent.ToolStarted -> activeRun.runningTools[event.toolUseId] = event
                             is AgentEvent.ToolFinished -> activeRun.runningTools.remove(event.toolUseId)
                             is AgentEvent.AssistantMessage -> {
+                                // Authoritative reply is persisted to Room immediately; clear streaming
+                                // buffer so a multi-turn tool loop doesn't duplicate previous turn text.
                                 activeRun.accumulatedText.setLength(0)
-                                activeRun.accumulatedText.append(event.text)
                             }
                             is AgentEvent.Completed, is AgentEvent.Failed -> {
                                 activeRun.runningTools.clear()

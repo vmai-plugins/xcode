@@ -324,7 +324,10 @@ fun VmNavHost(
                 onOpenConversation = { conversationId ->
                     navController.navigate(
                         VmDestination.AgentConversation.routeFor(conversationId),
-                    )
+                    ) {
+                        popUpTo(VmDestination.Chats.route) { inclusive = true }
+                        launchSingleTop = true
+                    }
                 },
                 onNewConversation = { navigateToNewChat(navController) },
                 onOpenTasks = { navController.navigate(VmDestination.Tasks.route) },
@@ -361,7 +364,10 @@ fun VmNavHost(
                 onOpenConversation = { conversationId ->
                     navController.navigate(
                         VmDestination.AgentConversation.routeFor(conversationId),
-                    )
+                    ) {
+                        popUpTo(VmDestination.AgentConversation.ROUTE_PATTERN) { inclusive = true }
+                        launchSingleTop = true
+                    }
                 },
                 onReviewChanges = { serverId, filePath ->
                     navController.navigate(

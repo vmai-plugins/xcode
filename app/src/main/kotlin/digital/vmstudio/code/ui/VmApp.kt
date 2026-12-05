@@ -121,6 +121,23 @@ fun VmApp(
         }
     }
 
+    fun switchToChat(conversationId: String) {
+        if (conversationId == currentConversationId) return
+        navController.navigate(VmDestination.AgentConversation.routeFor(conversationId)) {
+            val activeChat = currentRoute?.takeIf {
+                it == VmDestination.GeneralChat.route ||
+                    it == VmDestination.AgentConversation.ROUTE_PATTERN ||
+                    it.startsWith("agent/conversations") ||
+                    it == VmDestination.ServerAgent.ROUTE_PATTERN ||
+                    (it.startsWith("servers/") && it.contains("/agent"))
+            } ?: VmDestination.AgentConversation.ROUTE_PATTERN
+            popUpTo(activeChat) {
+                inclusive = true
+            }
+            launchSingleTop = true
+        }
+    }
+
     fun openTopLevel(destination: VmDestination) {
         closeDrawerThen {
             navController.navigate(destination.route) {
@@ -149,22 +166,7 @@ fun VmApp(
                                 onChatMenuDismiss = { chatMenuFor = null },
                                 onChatAction = { pendingChatAction = it },
                                 onNewChat = { navigateToNewChat(navController) },
-                                onSelectChat = { id ->
-                                    if (id != currentConversationId) {
-                                        navController.navigate(VmDestination.AgentConversation.routeFor(id)) {
-                                            val activeChat = currentRoute?.takeIf {
-                                                it == VmDestination.GeneralChat.route ||
-                                                    it.startsWith("agent-conversation") ||
-                                                    it.startsWith("server-agent")
-                                            } ?: VmDestination.AgentConversation.ROUTE_PATTERN
-                                            popUpTo(activeChat) {
-                                                saveState = true
-                                            }
-                                            launchSingleTop = true
-                                            restoreState = true
-                                        }
-                                    }
-                                },
+                                onSelectChat = { id -> switchToChat(id) },
                                 onNavigate = { openTopLevel(it) },
                             )
                         }
@@ -195,24 +197,7 @@ fun VmApp(
                                 onChatMenuDismiss = { chatMenuFor = null },
                                 onChatAction = { pendingChatAction = it },
                                 onNewChat = { closeDrawerThen { navigateToNewChat(navController) } },
-                                onSelectChat = { id ->
-                                    closeDrawerThen {
-                                        if (id != currentConversationId) {
-                                            navController.navigate(VmDestination.AgentConversation.routeFor(id)) {
-                                                val activeChat = currentRoute?.takeIf {
-                                                    it == VmDestination.GeneralChat.route ||
-                                                        it.startsWith("agent-conversation") ||
-                                                        it.startsWith("server-agent")
-                                                } ?: VmDestination.AgentConversation.ROUTE_PATTERN
-                                                popUpTo(activeChat) {
-                                                    saveState = true
-                                                }
-                                                launchSingleTop = true
-                                                restoreState = true
-                                            }
-                                        }
-                                    }
-                                },
+                                onSelectChat = { id -> closeDrawerThen { switchToChat(id) } },
                                 onNavigate = { openTopLevel(it) },
                             )
                         }
@@ -556,6 +541,8 @@ private fun ColumnScope.DrawerNavigationItems(
 private val DRAWER_ROUTES = setOf(
     VmDestination.NewChat.route,
     VmDestination.GeneralChat.route,
+    VmDestination.AgentConversation.ROUTE_PATTERN,
+    VmDestination.ServerAgent.ROUTE_PATTERN,
     VmDestination.Projects.route,
     VmDestination.Files.route,
     VmDestination.Servers.route,

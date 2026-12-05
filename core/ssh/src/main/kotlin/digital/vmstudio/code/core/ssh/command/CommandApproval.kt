@@ -2,6 +2,7 @@ package digital.vmstudio.code.core.ssh.command
 
 import digital.vmstudio.code.core.database.entity.ServerEnvironment
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -70,13 +71,20 @@ class DefaultCommandApprovalGate @Inject constructor() : CommandApprovalGate {
         outstanding = decision
         _pending.value = request
         try {
-            decision.await()
+            // Prevent background runs from holding the global mutex indefinitely if UI is not on this chat.
+            withTimeoutOrNull(APPROVAL_TIMEOUT_MS) {
+                decision.await()
+            } ?: false
         } finally {
             // Runs on cancellation too, so abandoning the caller always clears the
             // prompt rather than stranding it on screen.
             _pending.value = null
             outstanding = null
         }
+    }
+
+    private companion object {
+        const val APPROVAL_TIMEOUT_MS = 180_000L
     }
 
     override fun resolve(id: String, approved: Boolean) {

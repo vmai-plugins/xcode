@@ -141,6 +141,48 @@ class AgentExecutionCoordinatorTest {
         assertFalse(coordinator.isRunning("conv-123"))
     }
 
+    @Test
+    fun `multiple concurrent chats execute independently and assistant message clears streaming buffer`() = runBlocking {
+        val wakeLockManager = mockk<AgentWakeLockManager>(relaxed = true)
+        val coordinator = coordinator(wakeLockManager)
+        val aTurn1Done = CompletableDeferred<Unit>()
+        val finishA = CompletableDeferred<Unit>()
+        val bStarted = CompletableDeferred<Unit>()
+        val finishB = CompletableDeferred<Unit>()
+
+        coordinator.submitRun("conv-A", "task-a", "prompt A") { emit ->
+            emit(AgentEvent.AssistantDelta("Turn 1 draft"))
+            emit(AgentEvent.AssistantMessage("Turn 1 finalized"))
+            aTurn1Done.complete(Unit)
+            finishA.await()
+            emit(AgentEvent.AssistantDelta("Turn 2 fresh"))
+        }
+
+        coordinator.submitRun("conv-B", "task-b", "prompt B") { emit ->
+            bStarted.complete(Unit)
+            finishB.await()
+            emit(AgentEvent.AssistantMessage("B done"))
+        }
+
+        aTurn1Done.await()
+        bStarted.await()
+        assertTrue(coordinator.isRunning("conv-A"))
+        assertTrue(coordinator.isRunning("conv-B"))
+        org.junit.Assert.assertEquals("", coordinator.getActiveRunSnapshot("conv-A")?.streamingText)
+
+        finishB.complete(Unit)
+        withTimeout(5_000) {
+            while (coordinator.isRunning("conv-B")) delay(10)
+        }
+        assertTrue("conv-A must remain active after conv-B completes", coordinator.isRunning("conv-A"))
+
+        finishA.complete(Unit)
+        withTimeout(5_000) {
+            while (coordinator.isRunning("conv-A")) delay(10)
+        }
+        assertFalse(coordinator.isRunning("conv-A"))
+    }
+
     private fun coordinator(
         wakeLockManager: AgentWakeLockManager,
     ) = AgentExecutionCoordinator(
