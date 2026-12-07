@@ -282,7 +282,8 @@ class OmniRouteBackgroundRunner @Inject constructor(
         private const val RUN_ID_BYTES = 4
         private const val MAX_ERROR_CHARS = 300
 
-        /** Single-quotes for the shell; a quote inside becomes '\''. */
-        fun quote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
+        /** Single-quotes for the shell via shared common helper. */
+        fun quote(value: String): String =
+            digital.vmstudio.code.core.common.format.shellQuote(value)
     }
 }

@@ -193,10 +193,11 @@ class OmniRouteProvider @Inject constructor(
 
         // auto/best-free is a conversational combo where targets do not guarantee tool calling.
         // For tool-assisted workspace runs, use auto/coding:free (the 100% free tool-capable coding combo).
-        val effectiveModel = if (canUseTools && (model == "auto/best-free" || model == "best-free")) {
-            if (settings.aiAvailableModelIds.contains("auto/coding:free")) "auto/coding:free" else "auto/best-coding"
-        } else if (canUseTools && (model == "auto/best-reasoning" || model == "best-reasoning" || model.endsWith("reasoning"))) {
-            "auto/best-coding"
+        val effectiveModel = if (canUseTools) {
+            resolveToolCapableModel(
+                model = model,
+                availableModelIds = settings.aiAvailableModelIds,
+            )
         } else {
             model
         }

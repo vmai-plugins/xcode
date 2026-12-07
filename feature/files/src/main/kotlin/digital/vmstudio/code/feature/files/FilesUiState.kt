@@ -58,6 +58,19 @@ data class FilesUiState(
     val breadcrumbs: List<Pair<String, String>>
         get() {
             if (path.isEmpty()) return emptyList()
+            val treeSep = path.indexOf("!/")
+            if (path.startsWith("content://") && treeSep >= 0) {
+                val rootPrefix = path.substring(0, treeSep + 2)
+                val relative = path.substring(treeSep + 2).trim('/').split('/').filter { it.isNotEmpty() }
+                var accumulated = rootPrefix.removeSuffix("/")
+                return buildList {
+                    add("Phone" to rootPrefix)
+                    relative.forEach { segment ->
+                        accumulated = "$accumulated/$segment"
+                        add(android.net.Uri.decode(segment) to accumulated)
+                    }
+                }
+            }
             val segments = path.trim('/').split('/').filter { it.isNotEmpty() }
             var accumulated = ""
             return buildList {

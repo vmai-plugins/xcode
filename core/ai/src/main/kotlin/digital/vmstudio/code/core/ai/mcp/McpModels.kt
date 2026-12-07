@@ -285,3 +285,51 @@ object CuratedConnectorsCatalog {
         ),
     )
 }
+
+/** Single URL normalization helper shared across [McpClient] and [McpManager]. */
+object McpEndpointNormalizer {
+    fun isLocalHost(endpoint: String): Boolean {
+        val raw = endpoint.trim()
+        return raw.startsWith("localhost", ignoreCase = true) ||
+            raw.startsWith("127.0.0.1") ||
+            raw.startsWith("10.0.2.2") ||
+            raw.startsWith("192.168.") ||
+            raw.startsWith("10.")
+    }
+
+    fun withScheme(rawEndpoint: String): String {
+        val clean = rawEndpoint.trim().removeSuffix("/")
+        return when {
+            clean.startsWith("http://", ignoreCase = true) ||
+                clean.startsWith("https://", ignoreCase = true) -> clean
+            isLocalHost(clean) -> "http://$clean"
+            else -> "https://$clean"
+        }
+    }
+
+    fun cleanWordPressRoot(rawEndpoint: String): String =
+        withScheme(rawEndpoint)
+            .substringBefore("?")
+            .substringBefore("#")
+            .substringBefore("/wp-admin")
+            .substringBefore("/wp-json")
+            .removeSuffix("/")
+
+    fun normalizeRpcUrl(rawEndpoint: String, serverType: String): String {
+        val clean = rawEndpoint.trim().removeSuffix("/")
+        if (!serverType.equals("WORDPRESS", ignoreCase = true)) {
+            return withScheme(clean)
+        }
+        val fullUrl = withScheme(clean)
+        val cleanRoot = cleanWordPressRoot(fullUrl)
+        return when {
+            fullUrl.endsWith("/wp-json/mcp/v1", ignoreCase = true) -> fullUrl
+            fullUrl.endsWith("/wp-json/mcp", ignoreCase = true) -> "$fullUrl/v1"
+            fullUrl.contains("/wp-json/xcodes/v1", ignoreCase = true) -> {
+                if (fullUrl.endsWith("/mcp") || fullUrl.endsWith("/mcp/tools")) fullUrl else "$fullUrl/mcp"
+            }
+            fullUrl.contains("/wp-json/mcp", ignoreCase = true) -> fullUrl
+            else -> "$cleanRoot/wp-json/xcodes/v1/mcp"
+        }
+    }
+}

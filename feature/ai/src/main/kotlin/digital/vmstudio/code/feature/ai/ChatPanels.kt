@@ -103,6 +103,7 @@ internal fun EditDirectoryDialog(
 internal fun EmptyChatHero(
     workingDirectory: String,
     currentServerId: String? = null,
+    availableServers: List<ChatServerOption> = emptyList(),
     onSuggestionClick: (String) -> Unit,
     onSelectProjectClick: () -> Unit = {},
     onSelectTargetServer: ((String) -> Unit)? = null,
@@ -112,10 +113,6 @@ internal fun EmptyChatHero(
 ) {
     val spacing = VmTheme.spacing
     val isGeneral = workingDirectory.isBlank()
-    val vpsId = digital.vmstudio.code.core.common.preferences.UserPreferences.SOVEREIGN_VPS_ID
-    val isMsiActive = currentServerId == "laptop-msi"
-    val isGpuActive = currentServerId == "laptop-gpu"
-    val isVpsActive = currentServerId == vpsId
 
     val dirName = remember(workingDirectory) {
         workingDirectory.trimEnd('/').substringAfterLast('/', "")
@@ -129,6 +126,10 @@ internal fun EmptyChatHero(
             else -> "Good evening"
         }
     }
+
+    val activeServer = availableServers.firstOrNull { it.id == currentServerId }
+    val activeTargetLabel = activeServer?.name ?: "This Phone (Local Storage)"
+    val selectableTargets = availableServers.take(4)
 
     Column(
         modifier = modifier
@@ -167,115 +168,57 @@ internal fun EmptyChatHero(
             modifier = Modifier.padding(top = 16.dp),
         )
 
-        // Cluster Telemetry Live Status Strip (Interactive 1-Tap Target Selectors)
-        Row(
-            modifier = Modifier.padding(top = 8.dp, bottom = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            // MSI Laptop Target
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = if (isMsiActive) Color(0xFF10B981).copy(alpha = 0.28f) else Color(0xFF10B981).copy(alpha = 0.12f),
-                border = BorderStroke(
-                    width = if (isMsiActive) 2.dp else 1.dp,
-                    color = if (isMsiActive) Color(0xFF10B981) else Color(0xFF10B981).copy(alpha = 0.35f),
-                ),
+        if (selectableTargets.isNotEmpty() && onSelectTargetServer != null) {
+            Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable(enabled = onSelectTargetServer != null) {
-                        onSelectTargetServer?.invoke("laptop-msi")
-                    },
+                    .padding(top = 10.dp, bottom = 8.dp)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(Color(0xFF10B981)))
-                    Text(
-                        text = if (isMsiActive) "✓ MSI: Active" else "MSI: 0ms",
-                        style = VmTheme.code.mono.copy(
-                            fontSize = 11.sp,
-                            fontWeight = if (isMsiActive) FontWeight.Bold else FontWeight.SemiBold,
+                selectableTargets.forEach { target ->
+                    val isSelected = target.id == currentServerId ||
+                        (currentServerId == null && target.id == "local")
+                    val accent = target.toTargetVisual().color
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isSelected) accent.copy(alpha = 0.22f) else accent.copy(alpha = 0.08f),
+                        border = BorderStroke(
+                            width = if (isSelected) 1.5.dp else 1.dp,
+                            color = if (isSelected) accent else accent.copy(alpha = 0.35f),
                         ),
-                        color = Color(0xFF10B981),
-                    )
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onSelectTargetServer(target.id) },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(accent),
+                            )
+                            Text(
+                                text = target.name,
+                                style = VmTheme.code.mono.copy(
+                                    fontSize = 11.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                ),
+                                color = accent,
+                                maxLines = 1,
+                            )
+                        }
+                    }
                 }
             }
-
-            // GPU Compute Node
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = if (isGpuActive) Color(0xFF38BDF8).copy(alpha = 0.28f) else Color(0xFF38BDF8).copy(alpha = 0.12f),
-                border = BorderStroke(
-                    width = if (isGpuActive) 2.dp else 1.dp,
-                    color = if (isGpuActive) Color(0xFF38BDF8) else Color(0xFF38BDF8).copy(alpha = 0.35f),
-                ),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable(enabled = onSelectTargetServer != null) {
-                        onSelectTargetServer?.invoke("laptop-gpu")
-                    },
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(Color(0xFF38BDF8)))
-                    Text(
-                        text = if (isGpuActive) "✓ GPU: Active" else "GPU Slv: 5ms",
-                        style = VmTheme.code.mono.copy(
-                            fontSize = 11.sp,
-                            fontWeight = if (isGpuActive) FontWeight.Bold else FontWeight.SemiBold,
-                        ),
-                        color = Color(0xFF38BDF8),
-                    )
-                }
-            }
-
-            // VPS Hub Target
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = if (isVpsActive) Color(0xFFA855F7).copy(alpha = 0.28f) else Color(0xFFA855F7).copy(alpha = 0.12f),
-                border = BorderStroke(
-                    width = if (isVpsActive) 2.dp else 1.dp,
-                    color = if (isVpsActive) Color(0xFFA855F7) else Color(0xFFA855F7).copy(alpha = 0.35f),
-                ),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable(enabled = onSelectTargetServer != null) {
-                        onSelectTargetServer?.invoke(vpsId)
-                    },
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(Color(0xFFA855F7)))
-                    Text(
-                        text = if (isVpsActive) "✓ VPS Hub: Active" else "VPS Hub: Live",
-                        style = VmTheme.code.mono.copy(
-                            fontSize = 11.sp,
-                            fontWeight = if (isVpsActive) FontWeight.Bold else FontWeight.SemiBold,
-                        ),
-                        color = Color(0xFFA855F7),
-                    )
-                }
-            }
-        }
-
-        val activeTargetLabel = when {
-            isMsiActive -> "MSI Laptop Orchestrator"
-            isGpuActive -> "Laptop 2 (GPU Compute)"
-            isVpsActive -> "Sovereign Cloud VPS"
-            else -> "This Phone (Local Storage)"
         }
 
         Text(
-            text = if (isGeneral) "Target: $activeTargetLabel · Tap pills above to talk to Laptop or VPS" else "Target: $activeTargetLabel · $dirName",
+            text = if (isGeneral) "Target: $activeTargetLabel" else "Target: $activeTargetLabel · $dirName",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 4.dp, bottom = 14.dp),
@@ -287,7 +230,6 @@ internal fun EmptyChatHero(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Server / Asset Mixer Trigger
             if (onOpenServerPicker != null) {
                 Surface(
                     shape = RoundedCornerShape(20.dp),
@@ -309,11 +251,7 @@ internal fun EmptyChatHero(
                             modifier = Modifier.size(16.dp),
                         )
                         Text(
-                            text = when {
-                                isMsiActive -> "Laptop 1"
-                                isVpsActive -> "Cloud VPS"
-                                else -> "Assets"
-                            },
+                            text = "Servers",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onSurface,

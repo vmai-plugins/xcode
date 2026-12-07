@@ -39,11 +39,11 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import digital.vmstudio.code.core.ai.repository.TaskRunStatus
+import digital.vmstudio.code.core.common.format.formatRelativeTime
 import digital.vmstudio.code.core.ui.component.VmCard
 import digital.vmstudio.code.core.ui.component.VmChip
 import digital.vmstudio.code.core.ui.component.VmEmptyState
 import digital.vmstudio.code.core.ui.theme.VmTheme
-import java.util.concurrent.TimeUnit
 
 /**
  * The Tasks record (§28): every agent run the app has recorded, newest first.
@@ -336,7 +336,7 @@ private fun TaskRow(
                     horizontalArrangement = Arrangement.spacedBy(spacing.xs),
                 ) {
                     StatusChip(status = task.status)
-                    VmChip(text = relativeTime(task.updatedAtMillis))
+                    VmChip(text = formatRelativeTime(task.updatedAtMillis))
                     if (task.toolCallCount > 0) {
                         VmChip(text = "${task.toolCallCount} tools", monospace = true)
                     }
@@ -421,25 +421,7 @@ private fun StatusChip(status: TaskRunStatus) {
 }
 
 private const val CHIP_ALPHA = 0.12f
-private const val MINUTES_PER_HOUR = 60
-private const val HOURS_PER_DAY = 24
-private const val DAYS_PER_WEEK = 7
 private const val TOKENS_PER_K = 1_000L
-
-private fun relativeTime(millis: Long): String {
-    if (millis <= 0L) return "just now"
-    val elapsed = (System.currentTimeMillis() - millis).coerceAtLeast(0)
-    val minutes = TimeUnit.MILLISECONDS.toMinutes(elapsed)
-    val hours = TimeUnit.MILLISECONDS.toHours(elapsed)
-    val days = TimeUnit.MILLISECONDS.toDays(elapsed)
-    return when {
-        minutes < 1 -> "just now"
-        minutes < MINUTES_PER_HOUR -> "${minutes}m ago"
-        hours < HOURS_PER_DAY -> "${hours}h ago"
-        days < DAYS_PER_WEEK -> "${days}d ago"
-        else -> "${days / DAYS_PER_WEEK}w ago"
-    }
-}
 
 private fun formatTokens(total: Long): String = when {
     total >= TOKENS_PER_K -> "${total / TOKENS_PER_K}k tokens"

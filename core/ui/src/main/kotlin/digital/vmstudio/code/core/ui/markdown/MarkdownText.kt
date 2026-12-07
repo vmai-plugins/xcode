@@ -56,7 +56,19 @@ fun MarkdownText(
     color: Color = MaterialTheme.colorScheme.onSurface,
     selectable: Boolean = true,
 ) {
-    val blocks = remember(markdown) { MarkdownParser.parse(markdown) }
+    val (prefix, tail) = remember(markdown, selectable) {
+        if (!selectable && markdown.length > STREAM_SPLIT_THRESHOLD) {
+            splitStreamingMarkdown(markdown)
+        } else {
+            "" to markdown
+        }
+    }
+    val prefixBlocks = remember(prefix) {
+        if (prefix.isEmpty()) emptyList() else MarkdownParser.parse(prefix)
+    }
+    val tailBlocks = remember(tail) {
+        if (tail.isEmpty()) emptyList() else MarkdownParser.parse(tail)
+    }
     val spacing = VmTheme.spacing
     val quoteBar = MaterialTheme.colorScheme.outlineVariant
 
@@ -66,71 +78,8 @@ fun MarkdownText(
             modifier = modifier,
             verticalArrangement = Arrangement.spacedBy(spacing.xs),
         ) {
-            blocks.forEach { block ->
-                when (block) {
-                    // Code sits outside the selection container: it has its own copy
-                    // button, and a horizontal scroller inside a text selector fights
-                    // the drag gesture.
-                    is MarkdownBlock.CodeBlock -> DisableSelection {
-                        CodeBlockView(block)
-                    }
-
-                    is MarkdownBlock.Heading -> {
-                        Text(
-                            text = block.spans.toAnnotated(),
-                            style = when (block.level) {
-                                1 -> MaterialTheme.typography.titleMedium
-                                2 -> MaterialTheme.typography.titleSmall
-                                else -> MaterialTheme.typography.labelLarge
-                            },
-                            color = color,
-                        )
-                    }
-
-                    is MarkdownBlock.BulletItem -> {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(spacing.xs),
-                            modifier = Modifier.padding(start = (block.depth * NEST_INDENT_DP).dp),
-                        ) {
-                            Text(
-                                text = block.ordinal ?: "•",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(
-                                text = block.spans.toAnnotated(),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = color,
-                            )
-                        }
-                    }
-
-                    is MarkdownBlock.Rule -> HorizontalDivider(modifier = Modifier.padding(vertical = spacing.xs))
-
-                    is MarkdownBlock.Quote -> {
-                        Text(
-                            text = block.spans.toAnnotated(),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier
-                                .drawBehind {
-                                    drawRect(color = quoteBar, size = size.copy(width = QUOTE_BAR_DP.dp.toPx()))
-                                }
-                                .padding(start = spacing.sm),
-                        )
-                    }
-
-                    is MarkdownBlock.Table -> TableView(block, color)
-
-                    is MarkdownBlock.Paragraph -> {
-                        Text(
-                            text = block.spans.toAnnotated(),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = color,
-                        )
-                    }
-                }
-            }
+            RenderMarkdownBlocks(prefixBlocks, color, quoteBar)
+            RenderMarkdownBlocks(tailBlocks, color, quoteBar)
         }
     }
 
@@ -140,6 +89,112 @@ fun MarkdownText(
         }
     } else {
         Content()
+    }
+}
+
+@Composable
+private fun RenderMarkdownBlocks(
+    blocks: List<MarkdownBlock>,
+    color: Color,
+    quoteBar: Color,
+) {
+    val spacing = VmTheme.spacing
+    blocks.forEach { block ->
+        when (block) {
+            // Code sits outside the selection container: it has its own copy
+            // button, and a horizontal scroller inside a text selector fights
+            // the drag gesture.
+            is MarkdownBlock.CodeBlock -> DisableSelection {
+                CodeBlockView(block)
+            }
+
+            is MarkdownBlock.Heading -> {
+                Text(
+                    text = block.spans.toAnnotated(),
+                    style = when (block.level) {
+                        1 -> MaterialTheme.typography.titleMedium
+                        2 -> MaterialTheme.typography.titleSmall
+                        else -> MaterialTheme.typography.labelLarge
+                    },
+                    color = color,
+                )
+            }
+
+            is MarkdownBlock.BulletItem -> {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+                    modifier = Modifier.padding(start = (block.depth * NEST_INDENT_DP).dp),
+                ) {
+                    Text(
+                        text = block.ordinal ?: "•",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = block.spans.toAnnotated(),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = color,
+                    )
+                }
+            }
+
+            is MarkdownBlock.Rule -> HorizontalDivider(modifier = Modifier.padding(vertical = spacing.xs))
+
+            is MarkdownBlock.Quote -> {
+                Text(
+                    text = block.spans.toAnnotated(),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .drawBehind {
+                            drawRect(color = quoteBar, size = size.copy(width = QUOTE_BAR_DP.dp.toPx()))
+                        }
+                        .padding(start = spacing.sm),
+                )
+            }
+
+            is MarkdownBlock.Table -> TableView(block, color)
+
+            is MarkdownBlock.Paragraph -> {
+                Text(
+                    text = block.spans.toAnnotated(),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = color,
+                )
+            }
+        }
+    }
+}
+
+/** Splits long streaming markdown at a completed block boundary so earlier blocks stay memoized. */
+private fun splitStreamingMarkdown(source: String): Pair<String, String> {
+    var inFence = false
+    var pos = 0
+    var lastSafeSplit = 0
+    val len = source.length
+    val maxSplit = (len - STREAM_TAIL_RESERVE).coerceAtLeast(0)
+    var prevWasBlank = false
+    var prevWasTable = false
+    while (pos < len) {
+        val nl = source.indexOf('\n', pos)
+        val lineEnd = if (nl >= 0) nl else len
+        val trimmed = source.substring(pos, lineEnd).trimStart()
+        val isBlank = trimmed.isEmpty()
+        val isTable = trimmed.startsWith("|")
+        if (trimmed.startsWith("```")) {
+            inFence = !inFence
+        } else if (!inFence && !prevWasTable && isBlank && !prevWasBlank && lineEnd in 1..maxSplit) {
+            lastSafeSplit = if (nl >= 0) nl + 1 else lineEnd
+        }
+        prevWasBlank = isBlank
+        prevWasTable = isTable
+        if (nl < 0) break
+        pos = nl + 1
+    }
+    return if (lastSafeSplit > 0) {
+        source.substring(0, lastSafeSplit) to source.substring(lastSafeSplit)
+    } else {
+        "" to source
     }
 }
 
@@ -286,28 +341,30 @@ private fun List<MarkdownSpan>.toAnnotated(): AnnotatedString {
     val codeBackground = VmTheme.colors.codeSurface
     val codeColor = MaterialTheme.colorScheme.secondary
     val linkColor = MaterialTheme.colorScheme.primary
-    return buildAnnotatedString {
-        this@toAnnotated.forEach { span ->
-            val style = SpanStyle(
-                fontWeight = if (span.bold) FontWeight.SemiBold else null,
-                fontStyle = if (span.italic) FontStyle.Italic else null,
-                fontFamily = if (span.code) FontFamily.Monospace else null,
-                fontSize = if (span.code) INLINE_CODE_SIZE_SP.sp else TextUnit.Unspecified,
-                color = if (span.code) codeColor else Color.Unspecified,
-                background = if (span.code) codeBackground else Color.Unspecified,
-            )
-            val url = span.url
-            if (url == null) {
-                withStyle(style) { append(span.text) }
-            } else {
-                val isSafe = url.startsWith("http://", ignoreCase = true) ||
-                    url.startsWith("https://", ignoreCase = true) ||
-                    url.startsWith("mailto:", ignoreCase = true)
-                if (isSafe) {
-                    val linkStyle = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)
-                    withLink(LinkAnnotation.Url(url, TextLinkStyles(linkStyle))) { append(span.text) }
+    return remember(this, codeBackground, codeColor, linkColor) {
+        buildAnnotatedString {
+            this@toAnnotated.forEach { span ->
+                val style = SpanStyle(
+                    fontWeight = if (span.bold) FontWeight.SemiBold else null,
+                    fontStyle = if (span.italic) FontStyle.Italic else null,
+                    fontFamily = if (span.code) FontFamily.Monospace else null,
+                    fontSize = if (span.code) INLINE_CODE_SIZE_SP.sp else TextUnit.Unspecified,
+                    color = if (span.code) codeColor else Color.Unspecified,
+                    background = if (span.code) codeBackground else Color.Unspecified,
+                )
+                val url = span.url
+                if (url == null) {
+                    withStyle(style) { append(span.text) }
                 } else {
-                    withStyle(style.copy(color = linkColor)) { append(span.text) }
+                    val isSafe = url.startsWith("http://", ignoreCase = true) ||
+                        url.startsWith("https://", ignoreCase = true) ||
+                        url.startsWith("mailto:", ignoreCase = true)
+                    if (isSafe) {
+                        val linkStyle = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)
+                        withLink(LinkAnnotation.Url(url, TextLinkStyles(linkStyle))) { append(span.text) }
+                    } else {
+                        withStyle(style.copy(color = linkColor)) { append(span.text) }
+                    }
                 }
             }
         }
@@ -318,3 +375,5 @@ private fun List<MarkdownSpan>.toAnnotated(): AnnotatedString {
 private const val INLINE_CODE_SIZE_SP = 13
 private const val NEST_INDENT_DP = 16
 private const val QUOTE_BAR_DP = 3
+private const val STREAM_SPLIT_THRESHOLD = 240
+private const val STREAM_TAIL_RESERVE = 80

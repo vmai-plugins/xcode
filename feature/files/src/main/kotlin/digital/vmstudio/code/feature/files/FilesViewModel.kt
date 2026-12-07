@@ -103,6 +103,11 @@ class FilesViewModel @Inject constructor(
         if (id != serverId) openServer(id, startPath = null)
     }
 
+    /** Opens an Android Storage Access Framework tree URI in Local Storage mode. */
+    fun mountLocalFolder(treePath: String) {
+        openServer(RemoteFileSystem.LOCAL_SERVER_ID, startPath = treePath)
+    }
+
     fun navigateTo(path: String, recordHistory: Boolean = true) {
         val current = _uiState.value.path
         if (recordHistory && current.isNotEmpty() && current != path) {

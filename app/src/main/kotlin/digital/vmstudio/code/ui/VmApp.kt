@@ -25,6 +25,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -112,25 +116,20 @@ fun VmApp(
         },
     )
 
-    val drawerAvailable = currentRoute in DRAWER_ROUTES
+    val drawerAvailable = currentRoute in VmDestination.DRAWER_ROUTES
 
-    fun closeDrawerThen(action: () -> Unit) {
+    fun closeDrawerAndRun(action: () -> Unit) {
+        action()
         scope.launch {
             drawerState.close()
-            action()
         }
     }
 
     fun switchToChat(conversationId: String) {
         if (conversationId == currentConversationId) return
         navController.navigate(VmDestination.AgentConversation.routeFor(conversationId)) {
-            val activeChat = currentRoute?.takeIf {
-                it == VmDestination.GeneralChat.route ||
-                    it == VmDestination.AgentConversation.ROUTE_PATTERN ||
-                    it.startsWith("agent/conversations") ||
-                    it == VmDestination.ServerAgent.ROUTE_PATTERN ||
-                    (it.startsWith("servers/") && it.contains("/agent"))
-            } ?: VmDestination.AgentConversation.ROUTE_PATTERN
+            val activeChat = currentRoute?.takeIf(VmDestination::isChatRoute)
+                ?: VmDestination.AgentConversation.ROUTE_PATTERN
             popUpTo(activeChat) {
                 inclusive = true
             }
@@ -139,7 +138,7 @@ fun VmApp(
     }
 
     fun openTopLevel(destination: VmDestination) {
-        closeDrawerThen {
+        closeDrawerAndRun {
             navController.navigate(destination.route) {
                 popUpTo(destination.route) { inclusive = true }
                 launchSingleTop = true
@@ -156,8 +155,7 @@ fun VmApp(
                 PermanentNavigationDrawer(
                     drawerContent = {
                         PermanentDrawerSheet(modifier = Modifier.width(320.dp)) {
-                            DrawerWorkspaceHeader(onNewChat = { navigateToNewChat(navController) })
-                            DrawerNavigationItems(
+                            VmDrawerContent(
                                 currentRoute = currentRoute,
                                 currentConversationId = currentConversationId,
                                 conversations = conversations,
@@ -187,8 +185,7 @@ fun VmApp(
                     gesturesEnabled = drawerAvailable,
                     drawerContent = {
                         ModalDrawerSheet {
-                            DrawerWorkspaceHeader(onNewChat = { closeDrawerThen { navigateToNewChat(navController) } })
-                            DrawerNavigationItems(
+                            VmDrawerContent(
                                 currentRoute = currentRoute,
                                 currentConversationId = currentConversationId,
                                 conversations = conversations,
@@ -196,8 +193,8 @@ fun VmApp(
                                 onChatMenuClick = { chatMenuFor = it },
                                 onChatMenuDismiss = { chatMenuFor = null },
                                 onChatAction = { pendingChatAction = it },
-                                onNewChat = { closeDrawerThen { navigateToNewChat(navController) } },
-                                onSelectChat = { id -> closeDrawerThen { switchToChat(id) } },
+                                onNewChat = { closeDrawerAndRun { navigateToNewChat(navController) } },
+                                onSelectChat = { id -> closeDrawerAndRun { switchToChat(id) } },
                                 onNavigate = { openTopLevel(it) },
                             )
                         }
@@ -279,7 +276,7 @@ private fun DrawerWorkspaceHeader(
 }
 
 @Composable
-private fun ColumnScope.DrawerNavigationItems(
+private fun ColumnScope.VmDrawerContent(
     currentRoute: String?,
     currentConversationId: String?,
     conversations: AgentConversationsUiState,
@@ -288,6 +285,111 @@ private fun ColumnScope.DrawerNavigationItems(
     onChatMenuDismiss: () -> Unit,
     onChatAction: (Pair<ConversationSummary, ConversationAction>) -> Unit,
     onNewChat: () -> Unit,
+    onSelectChat: (String) -> Unit,
+    onNavigate: (VmDestination) -> Unit,
+) {
+    DrawerWorkspaceHeader(onNewChat = onNewChat)
+    DrawerQuickHubRow(currentRoute = currentRoute, onNavigate = onNavigate)
+    DrawerNavigationItems(
+        currentConversationId = currentConversationId,
+        conversations = conversations,
+        chatMenuFor = chatMenuFor,
+        onChatMenuClick = onChatMenuClick,
+        onChatMenuDismiss = onChatMenuDismiss,
+        onChatAction = onChatAction,
+        onSelectChat = onSelectChat,
+        onNavigate = onNavigate,
+    )
+}
+
+@Composable
+private fun DrawerQuickHubRow(
+    currentRoute: String?,
+    onNavigate: (VmDestination) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        DrawerHubPill(
+            label = "Phone/VPS",
+            icon = Icons.Default.Dns,
+            selected = currentRoute == VmDestination.Servers.route,
+            onClick = { onNavigate(VmDestination.Servers) },
+            modifier = Modifier.weight(1f),
+        )
+        DrawerHubPill(
+            label = "Projects",
+            icon = Icons.Default.Folder,
+            selected = currentRoute == VmDestination.Projects.route,
+            onClick = { onNavigate(VmDestination.Projects) },
+            modifier = Modifier.weight(1f),
+        )
+        DrawerHubPill(
+            label = "Files",
+            icon = Icons.Default.FolderOpen,
+            selected = currentRoute == VmDestination.Files.route,
+            onClick = { onNavigate(VmDestination.Files) },
+            modifier = Modifier.weight(1f),
+        )
+        DrawerHubPill(
+            label = "MCP",
+            icon = Icons.Default.Extension,
+            selected = currentRoute == VmDestination.Connectors.route,
+            onClick = { onNavigate(VmDestination.Connectors) },
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun DrawerHubPill(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick),
+    ) {
+        Column(
+            modifier = Modifier.padding(vertical = 6.dp, horizontal = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ColumnScope.DrawerNavigationItems(
+    currentConversationId: String?,
+    conversations: AgentConversationsUiState,
+    chatMenuFor: String?,
+    onChatMenuClick: (String) -> Unit,
+    onChatMenuDismiss: () -> Unit,
+    onChatAction: (Pair<ConversationSummary, ConversationAction>) -> Unit,
     onSelectChat: (String) -> Unit,
     onNavigate: (VmDestination) -> Unit,
 ) {
@@ -353,16 +455,19 @@ private fun ColumnScope.DrawerNavigationItems(
     }
 
     val groupedChats = remember(filteredChats) {
-        val now = java.time.LocalDate.now()
         val zone = java.time.ZoneId.systemDefault()
+        val today = java.time.LocalDate.now(zone)
+        val todayStartMillis = today.atStartOfDay(zone).toInstant().toEpochMilli()
+        val yesterdayStartMillis = today.minusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val weekStartMillis = today.minusDays(7).atStartOfDay(zone).toInstant().toEpochMilli()
+        val monthStartMillis = today.minusDays(30).atStartOfDay(zone).toInstant().toEpochMilli()
         filteredChats.groupBy { summary ->
-            val chatDate = java.time.Instant.ofEpochMilli(summary.updatedAtMillis).atZone(zone).toLocalDate()
-            val days = java.time.temporal.ChronoUnit.DAYS.between(chatDate, now)
+            val ts = summary.updatedAtMillis
             when {
-                days == 0L -> "Today"
-                days == 1L -> "Yesterday"
-                days in 2..7 -> "Previous 7 Days"
-                days in 8..30 -> "Previous 30 Days"
+                ts >= todayStartMillis -> "Today"
+                ts >= yesterdayStartMillis -> "Yesterday"
+                ts >= weekStartMillis -> "Previous 7 Days"
+                ts >= monthStartMillis -> "Previous 30 Days"
                 else -> "Older"
             }
         }
@@ -537,20 +642,3 @@ private fun ColumnScope.DrawerNavigationItems(
         }
     }
 }
-
-private val DRAWER_ROUTES = setOf(
-    VmDestination.NewChat.route,
-    VmDestination.GeneralChat.route,
-    VmDestination.AgentConversation.ROUTE_PATTERN,
-    VmDestination.ServerAgent.ROUTE_PATTERN,
-    VmDestination.Projects.route,
-    VmDestination.Files.route,
-    VmDestination.Servers.route,
-    VmDestination.Tasks.route,
-    VmDestination.Connectors.route,
-    VmDestination.ActivityTimeline.route,
-    VmDestination.Settings.route,
-    VmDestination.Chats.route,
-    VmDestination.ServerAgent.ROUTE_PATTERN,
-    VmDestination.AgentConversation.ROUTE_PATTERN,
-)

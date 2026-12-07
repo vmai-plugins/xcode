@@ -159,7 +159,8 @@ internal object ClaudeCodeCommandBuilder {
      * A literal single quote is closed, escaped and reopened, the standard POSIX
      * idiom, because nothing can escape a character inside single quotes.
      */
-    fun shellQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
+    fun shellQuote(value: String): String =
+        digital.vmstudio.code.core.common.format.shellQuote(value)
 
     /**
      * The CLI's `--permission-mode` only accepts `default`, `plan`, `acceptEdits` and

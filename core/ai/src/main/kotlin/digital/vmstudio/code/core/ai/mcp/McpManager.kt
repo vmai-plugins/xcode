@@ -4,11 +4,11 @@ import digital.vmstudio.code.core.common.error.VmError
 import digital.vmstudio.code.core.common.preferences.UserPreferencesRepository
 import digital.vmstudio.code.core.common.result.VmResult
 import digital.vmstudio.code.core.common.result.vmCatching
+import digital.vmstudio.code.core.network.json.VmLenientJsonWithDefaults
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import java.util.UUID
 import javax.inject.Inject
@@ -19,7 +19,7 @@ class McpManager @Inject constructor(
     private val preferencesRepository: UserPreferencesRepository,
     private val mcpClient: McpClient,
 ) {
-    private val json = Json { ignoreUnknownKeys = true; isLenient = true; encodeDefaults = true }
+    private val json = VmLenientJsonWithDefaults
 
     val servers: Flow<List<McpServerConfig>> = preferencesRepository.preferences.map { prefs ->
         parseServers(prefs.mcpServersJson)
@@ -177,39 +177,12 @@ class McpManager @Inject constructor(
         apiKey: String? = null,
         projectPath: String? = null,
     ): McpServerConfig {
-        val trimmed = siteUrl.trim().removeSuffix("/")
-        val isLocalHost = trimmed.startsWith("localhost", ignoreCase = true) ||
-            trimmed.startsWith("127.0.0.1") ||
-            trimmed.startsWith("10.0.2.2") ||
-            trimmed.startsWith("192.168.") ||
-            trimmed.startsWith("10.")
-        val withScheme = if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
-            trimmed
-        } else if (isLocalHost) {
-            "http://$trimmed"
-        } else {
-            "https://$trimmed"
-        }
-        val cleanRoot = withScheme
-            .substringBefore("?")
-            .substringBefore("#")
-            .substringBefore("/wp-admin")
-            .substringBefore("/wp-json")
-            .removeSuffix("/")
-
+        val cleanRoot = McpEndpointNormalizer.cleanWordPressRoot(siteUrl)
         val hostName = cleanRoot.removePrefix("https://").removePrefix("http://")
             .substringBefore("/").substringBefore(":")
         val effectiveName = if (name.isNotBlank() && name != "WordPress Site") name else if (hostName.isNotBlank()) hostName else "WordPress Site"
 
-        val endpoint = when {
-            trimmed.endsWith("/wp-json/mcp/v1", ignoreCase = true) -> trimmed
-            trimmed.endsWith("/wp-json/mcp", ignoreCase = true) -> "$trimmed/v1"
-            trimmed.contains("/wp-json/xcodes/v1", ignoreCase = true) -> {
-                if (trimmed.endsWith("/mcp") || trimmed.endsWith("/mcp/tools")) trimmed else "$trimmed/mcp"
-            }
-            trimmed.contains("/wp-json/mcp", ignoreCase = true) -> trimmed
-            else -> "$cleanRoot/wp-json/xcodes/v1/mcp"
-        }
+        val endpoint = McpEndpointNormalizer.normalizeRpcUrl(siteUrl, "WORDPRESS")
         val effectiveApiKey = apiKey?.trim()?.takeIf { it.isNotBlank() }
             ?: digital.vmstudio.code.core.common.preferences.UserPreferences.COMPANION_MASTER_KEY
 

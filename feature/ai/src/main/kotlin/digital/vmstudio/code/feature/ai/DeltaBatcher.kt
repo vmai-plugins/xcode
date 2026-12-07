@@ -11,7 +11,7 @@ import kotlinx.coroutines.launch
  */
 class DeltaBatcher(
     private val scope: CoroutineScope,
-    private val intervalMillis: Long = 50L,
+    private val intervalMillis: Long = 80L,
     private val onPublish: (String) -> Unit,
 ) {
     private val sb = StringBuilder()

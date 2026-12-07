@@ -41,12 +41,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import digital.vmstudio.code.core.common.format.formatRelativeTime
 import digital.vmstudio.code.core.ui.component.VmCard
 import digital.vmstudio.code.core.ui.component.VmChip
 import digital.vmstudio.code.core.ui.component.VmEmptyState
 import digital.vmstudio.code.core.ui.component.VmErrorPanel
 import digital.vmstudio.code.core.ui.theme.VmTheme
-import java.util.concurrent.TimeUnit
 
 /**
  * Past agent conversations.
@@ -163,11 +163,7 @@ private fun ConversationRow(
     val spacing = VmTheme.spacing
     var menuOpen by remember { mutableStateOf(false) }
     val accentColor = remember(colorHex) {
-        if (!colorHex.isNullOrBlank()) {
-            val clean = colorHex.trim().removePrefix("#")
-            val longVal = clean.toLongOrNull(16) ?: 0xFF6366F1
-            androidx.compose.ui.graphics.Color(if (clean.length == 6) 0xFF000000 or longVal else longVal)
-        } else null
+        digital.vmstudio.code.core.ui.theme.VmColorPalette.tryParseHexOrNull(colorHex)
     }
 
     VmCard(modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen)) {
@@ -214,7 +210,7 @@ private fun ConversationRow(
                         )
                         VmChip(text = "Running…")
                     }
-                    VmChip(text = relativeTime(conversation.updatedAtMillis))
+                    VmChip(text = formatRelativeTime(conversation.updatedAtMillis))
                     if (conversation.totalTokens > 0) {
                         VmChip(text = "${conversation.totalTokens} tokens", monospace = true)
                     }
@@ -236,24 +232,5 @@ private fun ConversationRow(
                 ConversationMenu(expanded = menuOpen, onDismiss = { menuOpen = false }, onAction = onAction)
             }
         }
-    }
-}
-
-private const val MINUTES_PER_HOUR = 60
-private const val HOURS_PER_DAY = 24
-private const val DAYS_PER_WEEK = 7
-
-private fun relativeTime(millis: Long): String {
-    if (millis <= 0L) return "just now"
-    val elapsed = (System.currentTimeMillis() - millis).coerceAtLeast(0)
-    val minutes = TimeUnit.MILLISECONDS.toMinutes(elapsed)
-    val hours = TimeUnit.MILLISECONDS.toHours(elapsed)
-    val days = TimeUnit.MILLISECONDS.toDays(elapsed)
-    return when {
-        minutes < 1 -> "just now"
-        minutes < MINUTES_PER_HOUR -> "${minutes}m ago"
-        hours < HOURS_PER_DAY -> "${hours}h ago"
-        days < DAYS_PER_WEEK -> "${days}d ago"
-        else -> "${days / DAYS_PER_WEEK}w ago"
     }
 }

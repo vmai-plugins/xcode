@@ -38,10 +38,6 @@ internal const val PREVIEW_LINE_MAX_CHARS = 4_000
 /** How many "name (n).ext" candidates an upload tries before giving up on a free name. */
 internal const val MAX_NAME_CANDIDATES = 100
 
-private const val BYTES_PER_KB = 1L shl 10
-private const val BYTES_PER_MB = 1L shl 20
-private const val BYTES_PER_GB = 1L shl 30
-
 /** What tapping a file shows. */
 enum class PreviewKind { TEXT, IMAGE, NONE }
 
@@ -173,10 +169,5 @@ internal fun sampleSizeFor(width: Int, height: Int, maxEdge: Int = IMAGE_PREVIEW
     return sample
 }
 
-internal fun formatSize(bytes: Long): String = when {
-    bytes < 0 -> "unknown"
-    bytes >= BYTES_PER_GB -> String.format(Locale.ROOT, "%.1f GB", bytes.toDouble() / BYTES_PER_GB)
-    bytes >= BYTES_PER_MB -> String.format(Locale.ROOT, "%.1f MB", bytes.toDouble() / BYTES_PER_MB)
-    bytes >= BYTES_PER_KB -> String.format(Locale.ROOT, "%.1f KB", bytes.toDouble() / BYTES_PER_KB)
-    else -> "$bytes B"
-}
+internal fun formatSize(bytes: Long): String =
+    digital.vmstudio.code.core.common.format.formatByteSize(bytes)

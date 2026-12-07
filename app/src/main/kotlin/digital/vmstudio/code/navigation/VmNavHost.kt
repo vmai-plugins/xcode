@@ -357,8 +357,6 @@ fun VmNavHost(
         }
 
         composable(VmDestination.Tasks.route) {
-            @Suppress("DEPRECATION")
-            val clipboardManager = androidx.compose.ui.platform.LocalClipboardManager.current
             TasksScreen(
                 onNavigateBack = { navController.popBackStack() },
                 onOpenConversation = { conversationId ->
@@ -376,7 +374,6 @@ fun VmNavHost(
                 },
                 onSolveWithAi = { title, detail ->
                     val taskPrompt = if (detail.isNotBlank()) "Task: $title\n\nDetails:\n$detail" else "Task: $title"
-                    clipboardManager.setText(androidx.compose.ui.text.AnnotatedString(taskPrompt))
                     navController.currentBackStackEntry?.savedStateHandle?.set("initialPrompt", taskPrompt)
                     navController.navigate(VmDestination.GeneralChat.route)
                 },
@@ -395,7 +392,7 @@ fun VmNavHost(
                     onOpenEditor = { navController.navigate(VmDestination.SettingsEditor.route) },
                     onOpenSecurity = { navController.navigate(VmDestination.SettingsSecurity.route) },
                     onOpenServers = { navController.navigate(VmDestination.Servers.route) },
-                    onOpenGitHub = { navController.navigate("settings/github") },
+                    onOpenGitHub = { navController.navigate(VmDestination.GitHubSettings.route) },
                     onOpenAbout = { navController.navigate(VmDestination.SettingsAbout.route) },
                     onOpenActivityTimeline = { navController.navigate(VmDestination.ActivityTimeline.route) },
                     onSignOut = {
@@ -442,7 +439,7 @@ fun VmNavHost(
             ) { SecuritySettingsScreen() }
         }
 
-        composable("settings/github") {
+        composable(VmDestination.GitHubSettings.route) {
             SettingsDetailScaffold(
                 title = "GitHub Projects",
                 onNavigateBack = { navController.popBackStack() },
@@ -464,7 +461,7 @@ fun VmNavHost(
             digital.vmstudio.code.feature.connectors.ConnectorsScreen(
                 onNavigateBack = { navController.popBackStack() },
                 onOpenServers = { navController.navigate(VmDestination.Servers.route) },
-                onOpenGitHubSettings = { navController.navigate("settings/github") },
+                onOpenGitHubSettings = { navController.navigate(VmDestination.GitHubSettings.route) },
             )
         }
 

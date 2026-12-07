@@ -191,7 +191,7 @@ class ServerDetailViewModel @Inject constructor(
         viewModelScope.launch {
             when (val sessionResult = connectionManager.session(serverId)) {
                 is VmResult.Success -> {
-                    val safeName = "'" + name.replace("'", "'\\''") + "'"
+                    val safeName = digital.vmstudio.code.core.common.format.shellQuote(name)
                     val res = sessionResult.value.execute("docker restart $safeName", CommandLimits(timeoutMillis = 20_000))
                     if (res is VmResult.Failure) {
                         _uiState.update { it.copy(error = res.error) }
@@ -210,7 +210,7 @@ class ServerDetailViewModel @Inject constructor(
         viewModelScope.launch {
             when (val sessionResult = connectionManager.session(serverId)) {
                 is VmResult.Success -> {
-                    val safeName = "'" + name.replace("'", "'\\''") + "'"
+                    val safeName = digital.vmstudio.code.core.common.format.shellQuote(name)
                     val res = sessionResult.value.execute(
                         "docker logs --tail 100 $safeName",
                         CommandLimits(timeoutMillis = 10_000),

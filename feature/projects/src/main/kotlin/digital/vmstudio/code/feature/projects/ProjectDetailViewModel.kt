@@ -33,12 +33,15 @@ import digital.vmstudio.code.core.ssh.model.Server
 import digital.vmstudio.code.core.ssh.repository.ServerRepository
 import digital.vmstudio.code.core.update.ApkInstaller
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.UUID
@@ -102,6 +105,7 @@ class ProjectDetailViewModel @Inject constructor(
     private val apkArtifacts = MutableStateFlow<List<ApkArtifact>>(emptyList())
     private val isDownloadingApk = MutableStateFlow(false)
     private val notificationMessage = MutableStateFlow<String?>(null)
+    private var githubBuildPollJob: Job? = null
 
     val uiState: StateFlow<ProjectDetailUiState> = combine(
         combine(project, server, agentTaskDao.observeForProject(projectId)) { proj, srv, taskList ->
@@ -280,9 +284,10 @@ class ProjectDetailViewModel @Inject constructor(
                         buildStatusMessage.value = "Dispatching cloud APK build via GitHub Actions for $repoFullName..."
                         when (val dispatchRes = gitHubRepositoryClient.dispatchWorkflow(repoFullName = repoFullName)) {
                             is VmResult.Success -> {
-                                buildStatusMessage.value = "GitHub Actions build triggered! Compiling APK in cloud..."
-                                notificationMessage.value = "GitHub Actions build triggered. Check Actions tab on GitHub or scan outputs once complete."
+                                buildStatusMessage.value = "GitHub Actions build triggered! Tracking cloud progress..."
+                                notificationMessage.value = "GitHub Actions build triggered. Tracking progress automatically."
                                 scanApkArtifacts()
+                                pollGithubApkBuild(repoFullName)
                                 return@launch
                             }
                             is VmResult.Failure -> {
@@ -663,8 +668,38 @@ class ProjectDetailViewModel @Inject constructor(
         notificationMessage.value = null
     }
 
+    private fun pollGithubApkBuild(repoFullName: String) {
+        githubBuildPollJob?.cancel()
+        githubBuildPollJob = viewModelScope.launch {
+            repeat(GITHUB_BUILD_POLL_ATTEMPTS) {
+                delay(GITHUB_BUILD_POLL_INTERVAL_MILLIS)
+                if (!isActive) return@launch
+                val runsRes = gitHubRepositoryClient.listWorkflowRuns(repoFullName, perPage = 3)
+                val latest = (runsRes as? VmResult.Success)?.value?.firstOrNull() ?: return@repeat
+                when (latest.status.lowercase()) {
+                    "completed" -> {
+                        val conclusion = latest.conclusion ?: "finished"
+                        buildStatusMessage.value = "Cloud build #${latest.runNumber}: $conclusion"
+                        notificationMessage.value = if (conclusion.equals("success", ignoreCase = true)) {
+                            "GitHub APK build succeeded! Ready to install."
+                        } else {
+                            "GitHub APK build $conclusion."
+                        }
+                        scanApkArtifacts()
+                        return@launch
+                    }
+                    else -> {
+                        buildStatusMessage.value = "GitHub Actions #${latest.runNumber}: ${latest.status.replace('_', ' ')}..."
+                    }
+                }
+            }
+        }
+    }
+
     companion object {
         private const val TASK_ID_LENGTH = 8
+        private const val GITHUB_BUILD_POLL_ATTEMPTS = 18
+        private const val GITHUB_BUILD_POLL_INTERVAL_MILLIS = 10_000L
     }
 }
 

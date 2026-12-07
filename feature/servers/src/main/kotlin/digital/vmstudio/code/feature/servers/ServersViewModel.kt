@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import digital.vmstudio.code.core.common.error.VmError
+import digital.vmstudio.code.core.common.format.PhoneVpsConfig
 import digital.vmstudio.code.core.common.result.VmResult
 import digital.vmstudio.code.core.network.radar.DevRadar
 import digital.vmstudio.code.core.network.radar.DiscoveredHost
@@ -15,6 +16,7 @@ import digital.vmstudio.code.core.ssh.model.Server
 import digital.vmstudio.code.core.ssh.model.ServerDraft
 import digital.vmstudio.code.core.ssh.model.ServerGroup
 import digital.vmstudio.code.core.ssh.repository.ServerRepository
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -23,6 +25,9 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.net.InetSocketAddress
+import java.net.Socket
 import javax.inject.Inject
 
 data class ServersUiState(
@@ -31,6 +36,7 @@ data class ServersUiState(
     val groups: List<ServerGroup> = emptyList(),
     val isScanningRadar: Boolean = false,
     val discoveredHosts: List<DiscoveredHost> = emptyList(),
+    val isPhoneVpsListening: Boolean = false,
     val error: VmError? = null,
 ) {
     val isEmpty: Boolean get() = !isLoading && servers.isEmpty()
@@ -52,7 +58,26 @@ class ServersViewModel @Inject constructor(
     private val transientError = MutableStateFlow<VmError?>(null)
     private val isScanningRadar = MutableStateFlow(false)
     private val discoveredHosts = MutableStateFlow<List<DiscoveredHost>>(emptyList())
+    private val phoneVpsListening = MutableStateFlow(false)
     private var scanJob: Job? = null
+
+    init {
+        refreshPhoneVpsStatus()
+    }
+
+    fun refreshPhoneVpsStatus() {
+        viewModelScope.launch {
+            val listening = withContext(Dispatchers.IO) {
+                runCatching {
+                    Socket().use { socket ->
+                        socket.connect(InetSocketAddress(PhoneVpsConfig.HOST, PhoneVpsConfig.PORT), 400)
+                    }
+                    true
+                }.getOrDefault(false)
+            }
+            phoneVpsListening.value = listening
+        }
+    }
 
     val uiState: StateFlow<ServersUiState> = combine(
         serverRepository.servers,
@@ -60,14 +85,17 @@ class ServersViewModel @Inject constructor(
         transientError,
         isScanningRadar,
         discoveredHosts,
-    ) { servers, groups, error, scanning, hosts ->
+        phoneVpsListening,
+    ) { values ->
+        @Suppress("UNCHECKED_CAST")
         ServersUiState(
             isLoading = false,
-            servers = servers,
-            groups = groups,
-            isScanningRadar = scanning,
-            discoveredHosts = hosts,
-            error = error,
+            servers = values[0] as List<Server>,
+            groups = values[1] as List<ServerGroup>,
+            error = values[2] as VmError?,
+            isScanningRadar = values[3] as Boolean,
+            discoveredHosts = values[4] as List<DiscoveredHost>,
+            isPhoneVpsListening = values[5] as Boolean,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -112,6 +140,8 @@ class ServersViewModel @Inject constructor(
         port: Int,
         username: String,
         password: String,
+        preferredShell: String = "",
+        defaultDirectory: String = "",
         onSuccess: (String) -> Unit,
     ) {
         viewModelScope.launch {
@@ -122,6 +152,8 @@ class ServersViewModel @Inject constructor(
                 username = username,
                 authMethod = SshAuthMethod.PASSWORD,
                 password = password,
+                preferredShell = preferredShell,
+                defaultDirectory = defaultDirectory,
                 environment = ServerEnvironment.DEVELOPMENT,
             )
             when (val res = serverRepository.save(draft)) {

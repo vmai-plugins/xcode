@@ -69,18 +69,10 @@ data class CommandLimits(
 
 /**
  * Safely quotes a path or directory for POSIX shell execution while expanding leading tilde.
- *
- * Inside POSIX shells (bash, dash, zsh), tildes enclosed in quotes (e.g. `'~/projects'`)
- * are NOT expanded, causing `cd` or file commands to fail with `No such file or directory`.
- * This helper preserves the leading `~` unquoted (e.g. `~/'projects'`) so the shell expands
- * the user's home directory while securely quoting the remainder against injection or spaces.
  */
-fun shellQuotePath(path: String): String {
-    val trimmed = path.trim()
-    return when {
-        trimmed.startsWith("~/") -> "~/'" + trimmed.removePrefix("~/").replace("'", "'\\''") + "'"
-        trimmed == "~" -> "~"
-        trimmed.isEmpty() -> "''"
-        else -> "'${trimmed.replace("'", "'\\''")}'"
-    }
-}
+fun shellQuotePath(path: String): String =
+    digital.vmstudio.code.core.common.format.shellQuotePath(path)
+
+/** Single-quotes a value cleanly for POSIX shell arguments. */
+fun shellQuote(value: String): String =
+    digital.vmstudio.code.core.common.format.shellQuote(value)

@@ -54,7 +54,7 @@ class AgentConversationsViewModel @Inject constructor(
     private val error = MutableStateFlow<VmError?>(null)
 
     init {
-        syncWithHub()
+        syncWithHubInternal(force = false)
     }
 
     val uiState: StateFlow<AgentConversationsUiState> = combine(
@@ -88,8 +88,12 @@ class AgentConversationsViewModel @Inject constructor(
     )
 
     fun syncWithHub() {
+        syncWithHubInternal(force = true)
+    }
+
+    private fun syncWithHubInternal(force: Boolean) {
         viewModelScope.launch {
-            when (val res = projectHubClient.syncAllChatsFromServer()) {
+            when (val res = projectHubClient.syncAllChatsFromServer(force = force)) {
                 is VmResult.Failure -> error.value = res.error
                 is VmResult.Success -> Unit
             }

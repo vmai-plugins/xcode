@@ -1,7 +1,9 @@
 package digital.vmstudio.code.core.ai.omniroute.agent
 
 import digital.vmstudio.code.core.ai.omniroute.OmniRouteDialect
-import kotlinx.serialization.json.Json
+import digital.vmstudio.code.core.network.json.VmLenientJson
+import digital.vmstudio.code.core.network.json.jsonLong
+import digital.vmstudio.code.core.network.json.jsonString
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -72,21 +74,21 @@ class OmniRouteStreamAssembler(private val dialect: OmniRouteDialect) {
 
     private fun acceptOpenAi(root: JsonObject): String? {
         (root["usage"] as? JsonObject)?.let { usage ->
-            usage.long("prompt_tokens")?.let { inputTokens = it }
-            usage.long("completion_tokens")?.let { outputTokens = it }
+            usage.jsonLong("prompt_tokens")?.let { inputTokens = it }
+            usage.jsonLong("completion_tokens")?.let { outputTokens = it }
         }
         val choice = (root["choices"] as? JsonArray)?.firstOrNull() as? JsonObject
-        if (isLengthStop(choice?.string("finish_reason"))) lengthStop = true
+        if (isLengthStop(choice?.jsonString("finish_reason"))) lengthStop = true
         val delta = (choice?.get("delta") as? JsonObject)
             ?: (choice?.get("message") as? JsonObject)
             ?: return null
 
         (delta["tool_calls"] as? JsonArray)?.forEach { element ->
             val call = element as? JsonObject ?: return@forEach
-            val callId = call.string("id")
+            val callId = call.jsonString("id")
             val function = call["function"] as? JsonObject
-            val funcName = function?.string("name")
-            val index = call.long("index")?.toInt() ?: when {
+            val funcName = function?.jsonString("name")
+            val index = call.jsonLong("index")?.toInt() ?: when {
                 callId != null -> tools.entries.firstOrNull { it.value.id == callId }?.key
                     ?: if (tools.values.lastOrNull()?.name == null && tools.isNotEmpty()) {
                         tools.keys.last()
@@ -110,11 +112,11 @@ class OmniRouteStreamAssembler(private val dialect: OmniRouteDialect) {
         // Reasoning models (and gateways in front of them) stream their thinking
         // under one of these names before any content; without it the chat sat
         // blank for the whole think.
-        (delta.string("reasoning_content")
-            ?: delta.string("reasoning")
-            ?: delta.string("thought")
-            ?: delta.string("thinking"))?.let(pendingReasoning::append)
-        return delta.string("content")?.also(text::append)
+        (delta.jsonString("reasoning_content")
+            ?: delta.jsonString("reasoning")
+            ?: delta.jsonString("thought")
+            ?: delta.jsonString("thinking"))?.let(pendingReasoning::append)
+        return delta.jsonString("content")?.also(text::append)
     }
 
     /** Thinking streamed since the last call, or null; the caller shows it once. */
@@ -122,31 +124,31 @@ class OmniRouteStreamAssembler(private val dialect: OmniRouteDialect) {
         ?.also { pendingReasoning.setLength(0) }
 
     private fun acceptAnthropic(root: JsonObject): String? {
-        val index = root.long("index")?.toInt()
-        return when (root.string("type")) {
+        val index = root.jsonLong("index")?.toInt()
+        return when (root.jsonString("type")) {
             "message_start" -> {
                 val usage = (root["message"] as? JsonObject)?.get("usage") as? JsonObject
-                usage?.long("input_tokens")?.let { inputTokens = it }
+                usage?.jsonLong("input_tokens")?.let { inputTokens = it }
                 null
             }
             "content_block_start" -> {
                 val block = root["content_block"] as? JsonObject
-                when (block?.string("type")) {
+                when (block?.jsonString("type")) {
                     "tool_use" -> {
                         val slot = index ?: tools.size
                         val initial = (block["input"] as? JsonObject)
                             ?.takeIf { it.isNotEmpty() }
                             ?.toString()
                         tools[slot] = ToolDraft(
-                            id = block.string("id"),
-                            name = block.string("name"),
+                            id = block.jsonString("id"),
+                            name = block.jsonString("name"),
                             initialInput = initial,
                         )
                         null
                     }
-                    "text" -> block.string("text")?.takeIf { it.isNotEmpty() }?.also(text::append)
+                    "text" -> block.jsonString("text")?.takeIf { it.isNotEmpty() }?.also(text::append)
                     "thinking" -> {
-                        block.string("thinking")?.takeIf { it.isNotEmpty() }?.let(pendingReasoning::append)
+                        block.jsonString("thinking")?.takeIf { it.isNotEmpty() }?.let(pendingReasoning::append)
                         null
                     }
                     else -> null
@@ -154,30 +156,30 @@ class OmniRouteStreamAssembler(private val dialect: OmniRouteDialect) {
             }
             "content_block_delta" -> anthropicDelta(index, root["delta"] as? JsonObject)
             "message_delta" -> {
-                ((root["usage"] as? JsonObject)?.long("output_tokens"))?.let { outputTokens = it }
-                if (isLengthStop((root["delta"] as? JsonObject)?.string("stop_reason"))) lengthStop = true
+                ((root["usage"] as? JsonObject)?.jsonLong("output_tokens"))?.let { outputTokens = it }
+                if (isLengthStop((root["delta"] as? JsonObject)?.jsonString("stop_reason"))) lengthStop = true
                 null
             }
             else -> null
         }
     }
 
-    private fun anthropicDelta(index: Int?, delta: JsonObject?): String? = when (delta?.string("type")) {
-        "text_delta" -> delta.string("text")?.also(text::append)
+    private fun anthropicDelta(index: Int?, delta: JsonObject?): String? = when (delta?.jsonString("type")) {
+        "text_delta" -> delta.jsonString("text")?.also(text::append)
         "thinking_delta" -> {
-            delta.string("thinking")?.let(pendingReasoning::append)
+            delta.jsonString("thinking")?.let(pendingReasoning::append)
             null
         }
         "input_json_delta" -> {
             val draft = (index ?: tools.keys.lastOrNull())?.let(tools::get)
-            delta.string("partial_json")?.let { draft?.arguments?.append(it) }
+            delta.jsonString("partial_json")?.let { draft?.arguments?.append(it) }
             null
         }
         else -> null
     }
 
     companion object {
-        private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+        private val json = VmLenientJson
 
         /** The same request body with streaming switched on (and usage requested). */
         fun streamingBody(dialect: OmniRouteDialect, body: String): String {
@@ -193,9 +195,3 @@ class OmniRouteStreamAssembler(private val dialect: OmniRouteDialect) {
         }
     }
 }
-
-private fun JsonObject.string(key: String): String? =
-    (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
-
-private fun JsonObject.long(key: String): Long? =
-    (this[key] as? JsonPrimitive)?.content?.toLongOrNull()

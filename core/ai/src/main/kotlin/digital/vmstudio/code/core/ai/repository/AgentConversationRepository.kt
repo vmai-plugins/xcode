@@ -141,15 +141,34 @@ class DefaultAgentConversationRepository @Inject constructor(
      */
     var cloudSyncHook: (suspend (String) -> Unit)? = null
 
+    private val transcriptCacheLock = Any()
+    private val transcriptCache = object : LinkedHashMap<String, Pair<Long, List<StoredEntry>>>(MAX_CACHED_TRANSCRIPTS, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, List<StoredEntry>>>?): Boolean =
+            size > MAX_CACHED_TRANSCRIPTS
+    }
+
+    private fun invalidateTranscript(conversationId: String) {
+        synchronized(transcriptCacheLock) {
+            transcriptCache.remove(conversationId)
+        }
+    }
+
     override fun observeConversations(): Flow<List<AgentConversation>> =
         conversationDao.observeAll().map { list -> list.map { it.toDomain() } }
 
     override suspend fun transcript(conversationId: String): List<StoredEntry> =
         withContext(ioDispatcher) {
+            val currentUpdatedAt = conversationDao.getById(conversationId)?.updatedAtMillis
+            if (currentUpdatedAt != null) {
+                val cached = synchronized(transcriptCacheLock) { transcriptCache[conversationId] }
+                if (cached != null && cached.first == currentUpdatedAt) {
+                    return@withContext cached.second
+                }
+            }
             val messages = messageDao.observeForConversation(conversationId).first()
             val tools = toolExecutionDao.observeForConversation(conversationId).first()
 
-            buildList<StoredEntry> {
+            val entries = buildList<StoredEntry> {
                 messages.forEach { message ->
                     when {
                         message.status == MessageStatus.FAILED -> add(
@@ -189,6 +208,12 @@ class DefaultAgentConversationRepository @Inject constructor(
                     )
                 }
             }.sortedBy { it.timestampMillis }
+            if (currentUpdatedAt != null) {
+                synchronized(transcriptCacheLock) {
+                    transcriptCache[conversationId] = currentUpdatedAt to entries
+                }
+            }
+            entries
         }
 
     private fun ConversationEntity.toDomain() = AgentConversation(
@@ -243,6 +268,7 @@ class DefaultAgentConversationRepository @Inject constructor(
         prompt: String,
     ): VmResult<Unit> = withContext(ioDispatcher) {
         vmCatching(::mapError) {
+            invalidateTranscript(conversationId)
             insertMessage(conversationId, MessageRole.USER, prompt)
             // Auto-sync prompt to cloud backend (fire-and-forget)
             try {
@@ -261,6 +287,9 @@ class DefaultAgentConversationRepository @Inject constructor(
         event: AgentEvent,
     ): VmResult<Unit> = withContext(ioDispatcher) {
         vmCatching(::mapError) {
+            if (event !is AgentEvent.AssistantDelta && event !is AgentEvent.Diagnostic) {
+                invalidateTranscript(conversationId)
+            }
             val now = System.currentTimeMillis()
             when (event) {
                 is AgentEvent.SessionStarted ->
@@ -398,6 +427,7 @@ class DefaultAgentConversationRepository @Inject constructor(
 
     override suspend fun delete(conversationId: String): VmResult<Unit> =
         withContext(ioDispatcher) {
+            invalidateTranscript(conversationId)
             vmCatching(::mapError) { conversationDao.deleteById(conversationId) }
         }
 
@@ -442,5 +472,6 @@ class DefaultAgentConversationRepository @Inject constructor(
     private companion object {
         /** Tool output can be a whole file; the transcript stores a readable head. */
         const val MAX_TOOL_OUTPUT = 8_000
+        const val MAX_CACHED_TRANSCRIPTS = 16
     }
 }

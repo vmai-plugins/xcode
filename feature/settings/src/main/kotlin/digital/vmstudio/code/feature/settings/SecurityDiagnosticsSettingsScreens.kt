@@ -196,13 +196,10 @@ fun SecuritySettingsScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                OutlinedTextField(
+                digital.vmstudio.code.core.ui.component.VmSecretField(
                     value = exportPassphrase,
                     onValueChange = { exportPassphrase = it },
-                    label = { Text("Master Passphrase") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    label = "Master Passphrase",
                 )
             }
         }
@@ -242,13 +239,10 @@ fun SecuritySettingsScreen(
                     maxLines = 4,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                OutlinedTextField(
+                digital.vmstudio.code.core.ui.component.VmSecretField(
                     value = importPassphrase,
                     onValueChange = { importPassphrase = it },
-                    label = { Text("Master Passphrase") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    label = "Master Passphrase",
                 )
             }
         }

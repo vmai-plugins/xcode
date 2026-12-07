@@ -101,8 +101,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import digital.vmstudio.code.core.common.format.formatByteSize
 import digital.vmstudio.code.core.ui.component.VmButton
 import digital.vmstudio.code.core.ui.component.VmButtonStyle
+import digital.vmstudio.code.core.ui.component.VmSecretField
 import digital.vmstudio.code.core.ui.component.VmStatus
 import digital.vmstudio.code.core.ui.theme.VmTheme
 import digital.vmstudio.code.core.ai.mcp.CuratedConnector
@@ -128,11 +130,9 @@ fun ConnectorsScreen(
     // Expanded card states
     var githubExpanded by remember { mutableStateOf(false) }
     var githubTokenDraft by remember { mutableStateOf("") }
-    var githubTokenVisible by remember { mutableStateOf(false) }
 
     var sheetsExpanded by remember { mutableStateOf(false) }
     var sheetsTokenDraft by remember { mutableStateOf("") }
-    var sheetsTokenVisible by remember { mutableStateOf(false) }
     var sheetsIdDraft by remember { mutableStateOf("") }
     var sheetsRangeDraft by remember { mutableStateOf("Sheet1!A1:E5") }
 
@@ -141,13 +141,11 @@ fun ConnectorsScreen(
 
     var driveExpanded by remember { mutableStateOf(false) }
     var driveTokenDraft by remember { mutableStateOf("") }
-    var driveTokenVisible by remember { mutableStateOf(false) }
 
     var hubExpanded by remember { mutableStateOf(false) }
     var heroAdvancedExpanded by remember { mutableStateOf(false) }
     var hubCustomServerExpanded by remember { mutableStateOf(false) }
     var hubKeyDraft by remember { mutableStateOf("") }
-    var hubKeyVisible by remember { mutableStateOf(false) }
     var hubBaseUrlDraft by remember(state.hubBaseUrl) {
         mutableStateOf(if (state.hubBaseUrl.isNotBlank()) state.hubBaseUrl else "https://vmstudio.digital")
     }
@@ -155,13 +153,11 @@ fun ConnectorsScreen(
     var aiExpanded by remember { mutableStateOf(false) }
     var aiCustomKeyExpanded by remember { mutableStateOf(false) }
     var aiKeyDraft by remember { mutableStateOf("") }
-    var aiKeyVisible by remember { mutableStateOf(false) }
 
     var evolutionExpanded by remember { mutableStateOf(false) }
     var evolutionBaseUrlDraft by remember(state.evolutionApiBaseUrl) { mutableStateOf(state.evolutionApiBaseUrl) }
     var evolutionInstanceDraft by remember(state.evolutionApiInstance) { mutableStateOf(state.evolutionApiInstance) }
     var evolutionApiKeyDraft by remember(state.savedEvolutionApiKey) { mutableStateOf(state.savedEvolutionApiKey.orEmpty()) }
-    var evolutionApiKeyVisible by remember { mutableStateOf(false) }
     var evolutionRecipientDraft by remember(state.evolutionApiRecipientNumber) { mutableStateOf(state.evolutionApiRecipientNumber) }
     var evolutionNotificationsDraft by remember(state.evolutionApiNotificationsEnabled) { mutableStateOf(state.evolutionApiNotificationsEnabled) }
 
@@ -169,19 +165,16 @@ fun ConnectorsScreen(
     var mcpNameDraft by remember { mutableStateOf("") }
     var mcpUrlDraft by remember { mutableStateOf("") }
     var mcpApiKeyDraft by remember { mutableStateOf("") }
-    var mcpApiKeyVisible by remember { mutableStateOf(false) }
     var mcpTypeDraft by remember { mutableStateOf("HTTP") }
     var mcpProjectPathDraft by remember { mutableStateOf("") }
     var mcpIsAddingCustom by remember { mutableStateOf(false) }
     var mcpIsAddingWp by remember { mutableStateOf(false) }
     var wpUrlDraft by remember { mutableStateOf("") }
     var wpKeyDraft by remember { mutableStateOf("") }
-    var wpKeyVisible by remember { mutableStateOf(false) }
     var wpProjectPathDraft by remember { mutableStateOf("") }
     var curatedDialogConnector by remember { mutableStateOf<CuratedConnector?>(null) }
     var curatedApiKeyDraft by remember { mutableStateOf("") }
     var curatedEndpointDraft by remember { mutableStateOf("") }
-    var curatedApiKeyVisible by remember { mutableStateOf(false) }
     var editingMcpServer by remember { mutableStateOf<McpServerConfig?>(null) }
 
     LaunchedEffect(state.savedDriveToken) {
@@ -394,7 +387,7 @@ fun ConnectorsScreen(
                                         color = MaterialTheme.colorScheme.onSurface,
                                     )
                                     Text(
-                                        text = if (state.vpsConnectionState.isConnected) "🟢 Live" else "200.234.41.231",
+                                        text = if (state.vpsConnectionState.isConnected) "🟢 Connected" else state.vpsHost ?: "${state.servers.size} saved",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -406,7 +399,7 @@ fun ConnectorsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 VmButton(
-                                    text = if (state.isSyncingHub) "Syncing Sovereign Fleet…" else "🔄 1-Tap Sync Sovereign Fleet",
+                                    text = if (state.isSyncingHub) "Syncing…" else "Sync Workspaces & Keys",
                                     onClick = { viewModel.syncUniversalHubProjects() },
                                     loading = state.isSyncingHub,
                                     enabled = !state.isSyncingHub,
@@ -417,7 +410,7 @@ fun ConnectorsScreen(
                                     onClick = { heroAdvancedExpanded = !heroAdvancedExpanded },
                                     shape = RoundedCornerShape(8.dp),
                                 ) {
-                                    Text(if (heroAdvancedExpanded) "Hide" else "Advanced")
+                                    Text(if (heroAdvancedExpanded) "Hide" else "Configure")
                                 }
                             }
 
@@ -426,63 +419,18 @@ fun ConnectorsScreen(
                                 enter = fadeIn() + expandVertically(),
                                 exit = fadeOut() + shrinkVertically(),
                             ) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 4.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Text(
-                                        text = "Custom Hub Server or Master Key Override",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    OutlinedTextField(
-                                        value = hubBaseUrlDraft,
-                                        onValueChange = { hubBaseUrlDraft = it },
-                                        label = { Text("Custom Server URL") },
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                    OutlinedTextField(
-                                        value = hubKeyDraft,
-                                        onValueChange = { hubKeyDraft = it },
-                                        label = { Text("Custom Hub Key (Optional)") },
-                                        placeholder = { Text("Default is Companion Master Key") },
-                                        singleLine = true,
-                                        visualTransformation = if (hubKeyVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                                        trailingIcon = {
-                                            IconButton(onClick = { hubKeyVisible = !hubKeyVisible }) {
-                                                Icon(
-                                                    imageVector = if (hubKeyVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                                    contentDescription = null,
-                                                )
-                                            }
-                                        },
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        VmButton(
-                                            text = "Apply Custom Key",
-                                            onClick = { viewModel.pairHubKey(hubKeyDraft, hubBaseUrlDraft) },
-                                            enabled = hubKeyDraft.isNotBlank() && !state.isSyncingHub,
-                                            style = VmButtonStyle.Secondary,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        OutlinedButton(
-                                            onClick = {
-                                                viewModel.unpairHub()
-                                                hubKeyDraft = ""
-                                            },
-                                            shape = RoundedCornerShape(8.dp),
-                                        ) {
-                                            Text("Reset to Default", color = MaterialTheme.colorScheme.error)
-                                        }
-                                    }
-                                }
+                                HubOverrideFields(
+                                    hubBaseUrlDraft = hubBaseUrlDraft,
+                                    onHubBaseUrlChange = { hubBaseUrlDraft = it },
+                                    hubKeyDraft = hubKeyDraft,
+                                    onHubKeyChange = { hubKeyDraft = it },
+                                    isSyncingHub = state.isSyncingHub,
+                                    onApplyCustomKey = { viewModel.pairHubKey(hubKeyDraft, hubBaseUrlDraft) },
+                                    onResetDefault = {
+                                        viewModel.unpairHub()
+                                        hubKeyDraft = ""
+                                    },
+                                )
                             }
 
                             state.hubStatusMessage?.let { msg ->
@@ -546,28 +494,11 @@ fun ConnectorsScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
 
-                            OutlinedTextField(
+                            VmSecretField(
                                 value = githubTokenDraft,
                                 onValueChange = { githubTokenDraft = it },
-                                label = { Text("Personal Access Token (ghp_…)") },
-                                singleLine = true,
-                                visualTransformation = if (githubTokenVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                                trailingIcon = {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        IconButton(onClick = { githubTokenVisible = !githubTokenVisible }) {
-                                            Icon(
-                                                imageVector = if (githubTokenVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                                contentDescription = if (githubTokenVisible) "Hide token" else "Show token",
-                                            )
-                                        }
-                                        IconButton(onClick = {
-                                            clipboardManager.getText()?.text?.let { githubTokenDraft = it.trim() }
-                                        }) {
-                                            Icon(Icons.Default.ContentPaste, contentDescription = "Paste from clipboard")
-                                        }
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth(),
+                                label = "Personal Access Token (ghp_…)",
+                                showPasteButton = true,
                             )
 
                             Row(
@@ -780,92 +711,18 @@ fun ConnectorsScreen(
                                 enter = fadeIn() + expandVertically(),
                                 exit = fadeOut() + shrinkVertically(),
                             ) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 4.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    OutlinedTextField(
-                                        value = hubBaseUrlDraft,
-                                        onValueChange = { hubBaseUrlDraft = it },
-                                        label = { Text("Hub Server Base URL") },
-                                        placeholder = { Text("https://vmstudio.digital or https://mathnotes.courses") },
-                                        singleLine = true,
-                                        trailingIcon = {
-                                            IconButton(onClick = {
-                                                clipboardManager.getText()?.text?.let { hubBaseUrlDraft = it.trim() }
-                                            }) {
-                                                Icon(Icons.Default.ContentPaste, contentDescription = "Paste URL")
-                                            }
-                                        },
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-
-                                    // Quick Domain Presets
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        ConnectorFilterChip(
-                                            selected = hubBaseUrlDraft.contains("vmstudio.digital", ignoreCase = true),
-                                            onClick = { hubBaseUrlDraft = "https://vmstudio.digital" },
-                                            label = "vmstudio.digital",
-                                        )
-                                        ConnectorFilterChip(
-                                            selected = hubBaseUrlDraft.contains("mathnotes.courses", ignoreCase = true),
-                                            onClick = { hubBaseUrlDraft = "https://mathnotes.courses" },
-                                            label = "mathnotes.courses",
-                                        )
-                                    }
-
-                                    OutlinedTextField(
-                                        value = hubKeyDraft,
-                                        onValueChange = { hubKeyDraft = it },
-                                        label = { Text("App Hub Master API Key (xc_...)") },
-                                        placeholder = { Text("xc_...") },
-                                        singleLine = true,
-                                        visualTransformation = if (hubKeyVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                                        trailingIcon = {
-                                            Row {
-                                                IconButton(onClick = {
-                                                    clipboardManager.getText()?.text?.let { hubKeyDraft = it.trim() }
-                                                }) {
-                                                    Icon(Icons.Default.ContentPaste, contentDescription = "Paste from clipboard")
-                                                }
-                                                IconButton(onClick = { hubKeyVisible = !hubKeyVisible }) {
-                                                    Icon(
-                                                        imageVector = if (hubKeyVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                                        contentDescription = null,
-                                                    )
-                                                }
-                                            }
-                                        },
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(spacing.sm),
-                                    ) {
-                                        VmButton(
-                                            text = if (state.isSyncingHub) "Verifying…" else "Apply Custom Key",
-                                            onClick = { viewModel.pairHubKey(hubKeyDraft, hubBaseUrlDraft) },
-                                            enabled = hubKeyDraft.isNotBlank() && !state.isSyncingHub,
-                                            style = VmButtonStyle.Primary,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        VmButton(
-                                            text = "Reset Default",
-                                            onClick = {
-                                                viewModel.unpairHub()
-                                                hubKeyDraft = ""
-                                            },
-                                            style = VmButtonStyle.Destructive,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                    }
-                                }
+                                HubOverrideFields(
+                                    hubBaseUrlDraft = hubBaseUrlDraft,
+                                    onHubBaseUrlChange = { hubBaseUrlDraft = it },
+                                    hubKeyDraft = hubKeyDraft,
+                                    onHubKeyChange = { hubKeyDraft = it },
+                                    isSyncingHub = state.isSyncingHub,
+                                    onApplyCustomKey = { viewModel.pairHubKey(hubKeyDraft, hubBaseUrlDraft) },
+                                    onResetDefault = {
+                                        viewModel.unpairHub()
+                                        hubKeyDraft = ""
+                                    },
+                                )
                             }
                         }
                     }
@@ -907,21 +764,11 @@ fun ConnectorsScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
 
-                            OutlinedTextField(
+                            VmSecretField(
                                 value = sheetsTokenDraft,
                                 onValueChange = { sheetsTokenDraft = it },
-                                label = { Text(if (state.hasDriveToken) "Google OAuth Token (optional - inherits Google Login)" else "Google OAuth Token / Service Key") },
-                                singleLine = true,
-                                visualTransformation = if (sheetsTokenVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                                trailingIcon = {
-                                    IconButton(onClick = { sheetsTokenVisible = !sheetsTokenVisible }) {
-                                        Icon(
-                                            imageVector = if (sheetsTokenVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                            contentDescription = null,
-                                        )
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth(),
+                                label = if (state.hasDriveToken) "Google OAuth Token (optional - inherits Google Login)" else "Google OAuth Token / Service Key",
+                                showPasteButton = true,
                             )
 
                             OutlinedTextField(
@@ -1156,21 +1003,11 @@ fun ConnectorsScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            OutlinedTextField(
+                            VmSecretField(
                                 value = driveTokenDraft,
                                 onValueChange = { driveTokenDraft = it },
-                                label = { Text("Temporary Google Drive access token") },
-                                singleLine = true,
-                                visualTransformation = if (driveTokenVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                                trailingIcon = {
-                                    IconButton(onClick = { driveTokenVisible = !driveTokenVisible }) {
-                                        Icon(
-                                            imageVector = if (driveTokenVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                            contentDescription = null,
-                                        )
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth(),
+                                label = "Temporary Google Drive access token",
+                                showPasteButton = true,
                             )
 
                             Row(
@@ -1332,7 +1169,7 @@ fun ConnectorsScreen(
                                                                         file.isFolder -> "Folder"
                                                                         file.isSheet -> "Google Sheet (Auto-CSV)"
                                                                         file.isDoc -> "Google Doc (Plain text)"
-                                                                        file.sizeBytes > 0 -> "${file.sizeBytes / 1024} KB"
+                                                                        file.sizeBytes > 0 -> formatByteSize(file.sizeBytes)
                                                                         else -> file.mimeType.substringAfterLast("/")
                                                                     }
                                                                     Text(
@@ -1386,7 +1223,7 @@ fun ConnectorsScreen(
                                                 horizontalArrangement = Arrangement.SpaceBetween,
                                             ) {
                                                 Text(file.name, style = VmTheme.code.mono.copy(fontSize = 11.sp), fontWeight = FontWeight.Medium)
-                                                Text("${file.sizeBytes / 1024} KB", style = MaterialTheme.typography.labelSmall)
+                                                Text(formatByteSize(file.sizeBytes), style = MaterialTheme.typography.labelSmall)
                                             }
                                         }
                                     }
@@ -1512,21 +1349,11 @@ fun ConnectorsScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
 
-                                    OutlinedTextField(
+                                    VmSecretField(
                                         value = aiKeyDraft,
                                         onValueChange = { aiKeyDraft = it },
-                                        label = { Text("Custom API Key (OpenRouter / Groq / OmniRoute)") },
-                                        singleLine = true,
-                                        visualTransformation = if (aiKeyVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                                        trailingIcon = {
-                                            IconButton(onClick = { aiKeyVisible = !aiKeyVisible }) {
-                                                Icon(
-                                                    imageVector = if (aiKeyVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                                    contentDescription = null,
-                                                )
-                                            }
-                                        },
-                                        modifier = Modifier.fillMaxWidth(),
+                                        label = "Custom API Key (OpenRouter / Groq / OmniRoute)",
+                                        showPasteButton = true,
                                     )
 
                                     Row(
@@ -1636,22 +1463,12 @@ fun ConnectorsScreen(
                                 )
                             }
 
-                            OutlinedTextField(
+                            VmSecretField(
                                 value = evolutionApiKeyDraft,
                                 onValueChange = { evolutionApiKeyDraft = it },
-                                label = { Text("Evolution API Key") },
-                                placeholder = { Text("Paste apikey from wa.vmstudio.digital") },
-                                singleLine = true,
-                                visualTransformation = if (evolutionApiKeyVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                                trailingIcon = {
-                                    IconButton(onClick = { evolutionApiKeyVisible = !evolutionApiKeyVisible }) {
-                                        Icon(
-                                            imageVector = if (evolutionApiKeyVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                            contentDescription = if (evolutionApiKeyVisible) "Hide Key" else "Show Key",
-                                        )
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth(),
+                                label = "Evolution API Key",
+                                placeholder = "Paste apikey from wa.vmstudio.digital",
+                                showPasteButton = true,
                             )
 
                             Row(
@@ -1861,21 +1678,11 @@ fun ConnectorsScreen(
                                             )
                                         }
 
-                                        OutlinedTextField(
+                                        VmSecretField(
                                             value = wpKeyDraft,
                                             onValueChange = { wpKeyDraft = it },
-                                            label = { Text("API Key / Application Password (optional)") },
-                                            singleLine = true,
-                                            visualTransformation = if (wpKeyVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                                            trailingIcon = {
-                                                IconButton(onClick = { wpKeyVisible = !wpKeyVisible }) {
-                                                    Icon(
-                                                        imageVector = if (wpKeyVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                                        contentDescription = null,
-                                                    )
-                                                }
-                                            },
-                                            modifier = Modifier.fillMaxWidth(),
+                                            label = "API Key / Application Password (optional)",
+                                            showPasteButton = true,
                                         )
 
                                         OutlinedTextField(
@@ -1940,44 +1747,10 @@ fun ConnectorsScreen(
                                             modifier = Modifier.fillMaxWidth(),
                                         )
 
-                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            Text(
-                                                text = "Server Protocol / Type",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            ) {
-                                                listOf("HTTP", "WORDPRESS", "SSE").forEach { type ->
-                                                    val selected = mcpTypeDraft.equals(type, ignoreCase = true)
-                                                    Surface(
-                                                        shape = RoundedCornerShape(8.dp),
-                                                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
-                                                        border = BorderStroke(
-                                                            1.dp,
-                                                            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
-                                                        ),
-                                                        modifier = Modifier
-                                                            .weight(1f)
-                                                            .clickable { mcpTypeDraft = type },
-                                                    ) {
-                                                        Box(
-                                                            contentAlignment = Alignment.Center,
-                                                            modifier = Modifier.padding(vertical = 7.dp),
-                                                        ) {
-                                                            Text(
-                                                                text = type,
-                                                                style = MaterialTheme.typography.labelSmall,
-                                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
+                                        McpProtocolTypeSelector(
+                                            selectedType = mcpTypeDraft,
+                                            onSelectType = { mcpTypeDraft = it },
+                                        )
 
                                         OutlinedTextField(
                                             value = mcpUrlDraft,
@@ -1988,21 +1761,11 @@ fun ConnectorsScreen(
                                             modifier = Modifier.fillMaxWidth(),
                                         )
 
-                                        OutlinedTextField(
+                                        VmSecretField(
                                             value = mcpApiKeyDraft,
                                             onValueChange = { mcpApiKeyDraft = it },
-                                            label = { Text("Bearer Token / API Key (optional)") },
-                                            singleLine = true,
-                                            visualTransformation = if (mcpApiKeyVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                                            trailingIcon = {
-                                                IconButton(onClick = { mcpApiKeyVisible = !mcpApiKeyVisible }) {
-                                                    Icon(
-                                                        imageVector = if (mcpApiKeyVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                                        contentDescription = null,
-                                                    )
-                                                }
-                                            },
-                                            modifier = Modifier.fillMaxWidth(),
+                                            label = "Bearer Token / API Key (optional)",
+                                            showPasteButton = true,
                                         )
 
                                         OutlinedTextField(
@@ -2285,21 +2048,11 @@ fun ConnectorsScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    OutlinedTextField(
+                    VmSecretField(
                         value = curatedApiKeyDraft,
                         onValueChange = { curatedApiKeyDraft = it },
-                        label = { Text(connector.apiKeyPlaceholder) },
-                        singleLine = true,
-                        visualTransformation = if (curatedApiKeyVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = {
-                            IconButton(onClick = { curatedApiKeyVisible = !curatedApiKeyVisible }) {
-                                Icon(
-                                    imageVector = if (curatedApiKeyVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                    contentDescription = null,
-                                )
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
+                        label = connector.apiKeyPlaceholder,
+                        showPasteButton = true,
                     )
                 }
             },
@@ -2350,992 +2103,4 @@ fun ConnectorsScreen(
             },
         )
     }
-}
-
-@Composable
-private fun ConnectorFilterChip(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(
-            1.dp,
-            if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.6f) else MaterialTheme.colorScheme.outlineVariant,
-        ),
-        modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick),
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-        )
-    }
-}
-
-@Composable
-private fun ModernConnectorCard(
-    icon: ImageVector,
-    iconTint: Color,
-    badgeBackground: Color = iconTint.copy(alpha = 0.15f),
-    title: String,
-    category: String,
-    status: VmStatus,
-    statusText: String,
-    description: String,
-    tags: List<String>,
-    isExpanded: Boolean,
-    onToggleExpand: () -> Unit,
-    statusMessage: String? = null,
-    primaryActionText: String? = null,
-    onPrimaryAction: (() -> Unit)? = null,
-    secondaryActionText: String? = null,
-    onSecondaryAction: (() -> Unit)? = null,
-    expandedContent: @Composable () -> Unit,
-) {
-    val spacing = VmTheme.spacing
-    val isConnected = status == VmStatus.CONNECTED
-    val statusColor = when (status) {
-        VmStatus.CONNECTED -> VmTheme.colors.connected
-        VmStatus.CONNECTING -> VmTheme.colors.connecting
-        VmStatus.ERROR -> MaterialTheme.colorScheme.error
-        else -> VmTheme.colors.disconnected
-    }
-
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (isConnected) iconTint.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant,
-        ),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(
-            modifier = Modifier.padding(spacing.md),
-            verticalArrangement = Arrangement.spacedBy(spacing.sm),
-        ) {
-            // Header Row: Icon + Title + Category + Status Badge
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(spacing.sm),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(42.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(badgeBackground),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = null,
-                            tint = iconTint,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
-                    Column {
-                        Text(
-                            text = title,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = category,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-
-                // Sleek glowing status indicator pill
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = statusColor.copy(alpha = 0.12f),
-                    border = BorderStroke(1.dp, statusColor.copy(alpha = 0.4f)),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .clip(androidx.compose.foundation.shape.CircleShape)
-                                .background(
-                                    statusColor,
-                                ),
-                        )
-                        Text(
-                            text = statusText,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = statusColor,
-                        )
-                    }
-                }
-            }
-
-            // Description
-            Text(
-                text = description,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                lineHeight = 18.sp,
-            )
-
-            // Tags Pill Row
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                tags.forEach { tag ->
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    ) {
-                        Text(
-                            text = tag,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                        )
-                    }
-                }
-            }
-
-            // Live status banner if present
-            statusMessage?.let { msg ->
-                val isError = msg.contains("fail", ignoreCase = true) ||
-                    msg.contains("error", ignoreCase = true) ||
-                    msg.contains("401") ||
-                    msg.contains("403") ||
-                    msg.contains("404") ||
-                    msg.contains("500") ||
-                    msg.contains("unauthorized", ignoreCase = true) ||
-                    msg.contains("forbidden", ignoreCase = true) ||
-                    msg.contains("denied", ignoreCase = true) ||
-                    msg.contains("invalid", ignoreCase = true) ||
-                    msg.contains("exception", ignoreCase = true) ||
-                    msg.contains("reject", ignoreCase = true) ||
-                    msg.contains("refused", ignoreCase = true) ||
-                    msg.contains("could not", ignoreCase = true)
-
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (isError) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.4f) else MaterialTheme.colorScheme.surfaceContainerHigh,
-                    border = BorderStroke(1.dp, if (isError) MaterialTheme.colorScheme.error.copy(alpha = 0.6f) else MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (isError) Icons.Default.Error else Icons.Default.CheckCircle,
-                            contentDescription = null,
-                            tint = if (isError) MaterialTheme.colorScheme.error else VmTheme.colors.success,
-                            modifier = Modifier.size(15.dp),
-                        )
-                        Text(
-                            text = msg,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (isError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                }
-            }
-
-            // Action Buttons Row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (primaryActionText != null && onPrimaryAction != null) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable(onClick = onPrimaryAction),
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier.padding(vertical = 9.dp),
-                        ) {
-                            Text(
-                                text = primaryActionText,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimary,
-                            )
-                        }
-                    }
-                }
-                if (secondaryActionText != null && onSecondaryAction != null) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable(onClick = onSecondaryAction),
-                    ) {
-                        Text(
-                            text = secondaryActionText,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                        )
-                    }
-                }
-                IconButton(onClick = onToggleExpand) {
-                    Icon(
-                        imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                        contentDescription = if (isExpanded) "Collapse" else "Expand configuration",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-
-            // Animated Expandable Content
-            AnimatedVisibility(
-                visible = isExpanded,
-                enter = fadeIn() + expandVertically(),
-                exit = fadeOut() + shrinkVertically(),
-            ) {
-                Column {
-                    HorizontalDivider(
-                        modifier = Modifier.padding(vertical = spacing.xs),
-                        color = MaterialTheme.colorScheme.outlineVariant,
-                    )
-                    expandedContent()
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CuratedConnectorItem(
-    connector: CuratedConnector,
-    isConnected: Boolean,
-    onConnect: () -> Unit,
-) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(
-            1.dp,
-            if (isConnected) Color(0xFF4CAF50).copy(alpha = 0.5f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
-        ),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            modifier = Modifier
-                .padding(12.dp)
-                .fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = when (connector.id) {
-                    "wordpress" -> Color(0xFF21759B).copy(alpha = 0.15f)
-                    "brave_search" -> Color(0xFFFF5722).copy(alpha = 0.15f)
-                    "github_mcp" -> Color(0xFF9C27B0).copy(alpha = 0.15f)
-                    "postgres_mcp" -> Color(0xFF336791).copy(alpha = 0.15f)
-                    "sqlite_mcp" -> Color(0xFF003B57).copy(alpha = 0.15f)
-                    "puppeteer_mcp" -> Color(0xFF00D1B2).copy(alpha = 0.15f)
-                    "memory_mcp" -> Color(0xFF673AB7).copy(alpha = 0.15f)
-                    "slack" -> Color(0xFF4A154B).copy(alpha = 0.15f)
-                    "canva" -> Color(0xFF00C4CC).copy(alpha = 0.15f)
-                    "notion" -> Color(0xFF808080).copy(alpha = 0.15f)
-                    "atlassian_mcp" -> Color(0xFF0052CC).copy(alpha = 0.15f)
-                    "figma" -> Color(0xFFF24E1E).copy(alpha = 0.15f)
-                    else -> MaterialTheme.colorScheme.primaryContainer
-                },
-                modifier = Modifier.size(40.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = when (connector.id) {
-                            "wordpress" -> Icons.Default.Language
-                            "brave_search" -> Icons.Default.Language
-                            "github_mcp" -> Icons.Default.Code
-                            "postgres_mcp" -> Icons.Default.Storage
-                            "sqlite_mcp" -> Icons.Default.Storage
-                            "puppeteer_mcp" -> Icons.Default.Language
-                            "memory_mcp" -> Icons.Default.SmartToy
-                            "slack" -> Icons.AutoMirrored.Filled.Chat
-                            "canva" -> Icons.Default.Extension
-                            "notion" -> Icons.Default.Description
-                            "atlassian_mcp" -> Icons.Default.Code
-                            "figma" -> Icons.Default.Extension
-                            else -> Icons.Default.Extension
-                        },
-                        contentDescription = connector.name,
-                        tint = when (connector.id) {
-                            "wordpress" -> Color(0xFF21759B)
-                            "brave_search" -> Color(0xFFFF5722)
-                            "github_mcp" -> Color(0xFF9C27B0)
-                            "postgres_mcp" -> Color(0xFF336791)
-                            "sqlite_mcp" -> Color(0xFF0098FF)
-                            "puppeteer_mcp" -> Color(0xFF00D1B2)
-                            "memory_mcp" -> Color(0xFF9C27B0)
-                            "slack" -> Color(0xFFE01E5A)
-                            "canva" -> Color(0xFF00C4CC)
-                            "notion" -> MaterialTheme.colorScheme.onSurface
-                            "atlassian_mcp" -> Color(0xFF0052CC)
-                            "figma" -> Color(0xFFF24E1E)
-                            else -> MaterialTheme.colorScheme.primary
-                        },
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            }
-
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        text = connector.name,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(4.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
-                    ) {
-                        Text(
-                            text = "MCP",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                            color = MaterialTheme.colorScheme.primary,
-                            softWrap = false,
-                            maxLines = 1,
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
-                        )
-                    }
-                }
-                Text(
-                    text = connector.description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                )
-                Text(
-                    text = "by ${connector.author}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.outline,
-                )
-            }
-
-            if (isConnected) {
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = Color(0xFF4CAF50).copy(alpha = 0.15f),
-                    border = BorderStroke(1.dp, Color(0xFF4CAF50).copy(alpha = 0.4f)),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Check,
-                            contentDescription = "Active",
-                            tint = Color(0xFF4CAF50),
-                            modifier = Modifier.size(14.dp),
-                        )
-                        Text(
-                            text = "Active",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFF4CAF50),
-                        )
-                    }
-                }
-            } else {
-                OutlinedButton(
-                    onClick = onConnect,
-                    shape = RoundedCornerShape(8.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(14.dp))
-                    Spacer(Modifier.width(2.dp))
-                    Text("Add", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ConfiguredMcpServerItem(
-    server: McpServerConfig,
-    discovered: List<McpToolDefinition>?,
-    isTesting: Boolean,
-    onToggle: (Boolean) -> Unit,
-    onDelete: () -> Unit,
-    onTest: () -> Unit,
-    onEdit: () -> Unit,
-) {
-    val isWp = server.serverType.equals("WORDPRESS", ignoreCase = true)
-    val isSse = server.serverType.equals("SSE", ignoreCase = true)
-    val iconColor = when {
-        !server.isEnabled -> MaterialTheme.colorScheme.outline
-        isWp -> Color(0xFF21759B)
-        server.name.contains("postgres", ignoreCase = true) -> Color(0xFF336791)
-        server.name.contains("sqlite", ignoreCase = true) -> Color(0xFF0098FF)
-        server.name.contains("github", ignoreCase = true) -> Color(0xFF9C27B0)
-        server.name.contains("memory", ignoreCase = true) -> Color(0xFF673AB7)
-        server.name.contains("brave", ignoreCase = true) -> Color(0xFFFF5722)
-        isSse -> Color(0xFF4CAF50)
-        else -> MaterialTheme.colorScheme.primary
-    }
-    val iconVector = when {
-        isWp -> Icons.Default.Language
-        server.name.contains("database", ignoreCase = true) || server.name.contains("sql", ignoreCase = true) -> Icons.Default.Storage
-        server.name.contains("code", ignoreCase = true) || server.name.contains("git", ignoreCase = true) -> Icons.Default.Code
-        server.name.contains("memory", ignoreCase = true) -> Icons.Default.SmartToy
-        server.name.contains("pc", ignoreCase = true) || server.name.contains("windows", ignoreCase = true) -> Icons.Default.Terminal
-        else -> Icons.Default.Extension
-    }
-
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(
-            1.dp,
-            if (server.isEnabled) iconColor.copy(alpha = 0.35f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
-        ),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            // Header Row: Icon + Title & Type + Controls
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = iconColor.copy(alpha = 0.15f),
-                    modifier = Modifier.size(38.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = iconVector,
-                            contentDescription = server.name,
-                            tint = iconColor,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
-
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Text(
-                        text = server.name,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(4.dp),
-                            color = iconColor.copy(alpha = 0.15f),
-                            border = BorderStroke(0.5.dp, iconColor.copy(alpha = 0.35f)),
-                        ) {
-                            Text(
-                                text = server.serverType.uppercase(),
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                                fontWeight = FontWeight.Bold,
-                                color = iconColor,
-                                softWrap = false,
-                                maxLines = 1,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
-                            )
-                        }
-
-                        if (!server.apiKey.isNullOrBlank()) {
-                            Surface(
-                                shape = RoundedCornerShape(4.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                            ) {
-                                Text(
-                                    text = "AUTH",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    softWrap = false,
-                                    maxLines = 1,
-                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
-                                )
-                            }
-                        }
-
-                        Text(
-                            text = server.endpointUrl,
-                            style = VmTheme.code.mono.copy(fontSize = 11.sp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                    }
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Switch(
-                        checked = server.isEnabled,
-                        onCheckedChange = onToggle,
-                        modifier = Modifier.scale(0.78f),
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = MaterialTheme.colorScheme.primary,
-                        ),
-                    )
-                    IconButton(
-                        onClick = onEdit,
-                        modifier = Modifier.size(30.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Edit,
-                            contentDescription = "Edit Server",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                    IconButton(
-                        onClick = onDelete,
-                        modifier = Modifier.size(30.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Delete,
-                            contentDescription = "Delete Server",
-                            tint = MaterialTheme.colorScheme.error.copy(alpha = 0.75f),
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                }
-            }
-
-            // Project Scope if configured
-            server.projectPath?.takeIf { it.isNotBlank() }?.let { p ->
-                Surface(
-                    shape = RoundedCornerShape(4.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.6f),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Folder,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.size(12.dp),
-                        )
-                        Text(
-                            text = "Scope: $p",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                            color = MaterialTheme.colorScheme.secondary,
-                        )
-                    }
-                }
-            }
-
-            // Advertised Tools Horizontal Scroll
-            if (!discovered.isNullOrEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    discovered.forEach { tool ->
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
-                        ) {
-                            Text(
-                                text = tool.name,
-                                style = VmTheme.code.mono.copy(fontSize = 10.sp),
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Bottom Status & Action Bar
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (!discovered.isNullOrEmpty()) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFF4CAF50)),
-                        )
-                        Text(
-                            text = "${discovered.size} tools discovered",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFF4CAF50),
-                        )
-                    }
-                } else {
-                    Text(
-                        text = if (server.isEnabled) "Ready to test" else "Disabled",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.outline,
-                    )
-                }
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    OutlinedButton(
-                        onClick = onEdit,
-                        shape = RoundedCornerShape(6.dp),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                        modifier = Modifier.height(28.dp),
-                    ) {
-                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(12.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = "Edit",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                        )
-                    }
-
-                    OutlinedButton(
-                        onClick = onTest,
-                        enabled = !isTesting,
-                        shape = RoundedCornerShape(6.dp),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                        modifier = Modifier.height(28.dp),
-                    ) {
-                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(12.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = if (isTesting) "Testing…" else "Test Tools",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun EditMcpServerDialog(
-    server: McpServerConfig,
-    isTesting: Boolean,
-    onDismiss: () -> Unit,
-    onSave: (name: String, endpointUrl: String, apiKey: String?, serverType: String, projectPath: String?, isEnabled: Boolean) -> Unit,
-    onTest: (McpServerConfig) -> Unit,
-    onDelete: () -> Unit,
-) {
-    var nameDraft by remember(server) { mutableStateOf(server.name) }
-    var endpointUrlDraft by remember(server) { mutableStateOf(server.endpointUrl) }
-    var apiKeyDraft by remember(server) { mutableStateOf(server.apiKey.orEmpty()) }
-    var apiKeyVisible by remember { mutableStateOf(false) }
-    var serverTypeDraft by remember(server) { mutableStateOf(server.serverType) }
-    var projectPathDraft by remember(server) { mutableStateOf(server.projectPath.orEmpty()) }
-    var isEnabledDraft by remember(server) { mutableStateOf(server.isEnabled) }
-    val clipboardManager = LocalClipboardManager.current
-    var showDeleteConfirmation by remember { mutableStateOf(false) }
-
-    if (showDeleteConfirmation) {
-        AlertDialog(
-            onDismissRequest = { showDeleteConfirmation = false },
-            title = { Text("Delete MCP Server?") },
-            text = { Text("Are you sure you want to remove \"${server.name}\"? Remote tools from this server will no longer be available.") },
-            confirmButton = {
-                VmButton(
-                    text = "Delete",
-                    onClick = {
-                        showDeleteConfirmation = false
-                        onDelete()
-                        onDismiss()
-                    },
-                    style = VmButtonStyle.Destructive,
-                )
-            },
-            dismissButton = {
-                TextButton(onClick = { showDeleteConfirmation = false }) {
-                    Text("Cancel")
-                }
-            },
-        )
-    }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Edit,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp),
-                )
-                Text(
-                    text = "Edit MCP Server",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-        },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                // Enabled status toggle
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column {
-                        Text(
-                            text = "Server Enabled",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = if (isEnabledDraft) "Active and available for agent tools" else "Disabled temporarily",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Switch(
-                        checked = isEnabledDraft,
-                        onCheckedChange = { isEnabledDraft = it },
-                        modifier = Modifier.scale(0.85f),
-                    )
-                }
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                // Server Name
-                OutlinedTextField(
-                    value = nameDraft,
-                    onValueChange = { nameDraft = it },
-                    label = { Text("Server Name") },
-                    placeholder = { Text("e.g. WordPress MCP Bridge or VM Desktop PC") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                // Protocol / Type Selector Chips
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = "Protocol / Server Type",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        listOf("HTTP", "WORDPRESS", "SSE").forEach { type ->
-                            val selected = serverTypeDraft.equals(type, ignoreCase = true)
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clickable { serverTypeDraft = type },
-                            ) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier.padding(vertical = 8.dp),
-                                ) {
-                                    Text(
-                                        text = type,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Endpoint URL
-                OutlinedTextField(
-                    value = endpointUrlDraft,
-                    onValueChange = { endpointUrlDraft = it },
-                    label = { Text("Endpoint URL") },
-                    placeholder = { Text("https://example.com/mcp or http://192.168.1.10:8080/mcp") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                // Bearer Token / API Key
-                OutlinedTextField(
-                    value = apiKeyDraft,
-                    onValueChange = { apiKeyDraft = it },
-                    label = { Text("Bearer Token / API Key (optional)") },
-                    singleLine = true,
-                    visualTransformation = if (apiKeyVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(onClick = {
-                                clipboardManager.getText()?.text?.let { apiKeyDraft = it }
-                            }) {
-                                Icon(Icons.Default.ContentPaste, contentDescription = "Paste", modifier = Modifier.size(18.dp))
-                            }
-                            IconButton(onClick = { apiKeyVisible = !apiKeyVisible }) {
-                                Icon(
-                                    imageVector = if (apiKeyVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                // Project Path
-                OutlinedTextField(
-                    value = projectPathDraft,
-                    onValueChange = { projectPathDraft = it },
-                    label = { Text("Project Scope (optional)") },
-                    placeholder = { Text("Leave blank for all projects") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                // Test Connection Button inside Dialog
-                OutlinedButton(
-                    onClick = {
-                        val temp = server.copy(
-                            name = nameDraft.trim(),
-                            endpointUrl = endpointUrlDraft.trim(),
-                            apiKey = apiKeyDraft.trim().ifBlank { null },
-                            serverType = serverTypeDraft,
-                            projectPath = projectPathDraft.trim().ifBlank { null },
-                            isEnabled = isEnabledDraft,
-                        )
-                        onTest(temp)
-                    },
-                    enabled = endpointUrlDraft.isNotBlank() && !isTesting,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(8.dp),
-                ) {
-                    if (isTesting) {
-                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Testing Connection…", style = MaterialTheme.typography.labelMedium)
-                    } else {
-                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Test Connection", style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    if (nameDraft.isNotBlank() && endpointUrlDraft.isNotBlank()) {
-                        onSave(
-                            nameDraft.trim(),
-                            endpointUrlDraft.trim(),
-                            apiKeyDraft.trim().ifBlank { null },
-                            serverTypeDraft,
-                            projectPathDraft.trim().ifBlank { null },
-                            isEnabledDraft,
-                        )
-                        onDismiss()
-                    }
-                },
-                enabled = nameDraft.isNotBlank() && endpointUrlDraft.isNotBlank() && !isTesting,
-                shape = RoundedCornerShape(8.dp),
-            ) {
-                Text("Save Changes")
-            }
-        },
-        dismissButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(
-                    onClick = { showDeleteConfirmation = true },
-                    colors = androidx.compose.material3.ButtonDefaults.textButtonColors(
-                        contentColor = MaterialTheme.colorScheme.error,
-                    ),
-                ) {
-                    Text("Delete")
-                }
-                TextButton(onClick = onDismiss) {
-                    Text("Cancel")
-                }
-            }
-        },
-    )
 }

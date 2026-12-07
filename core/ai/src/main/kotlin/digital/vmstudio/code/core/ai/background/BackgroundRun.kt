@@ -1,9 +1,10 @@
 package digital.vmstudio.code.core.ai.background
 
-import kotlinx.serialization.json.Json
+import digital.vmstudio.code.core.network.json.VmLenientJson
+import digital.vmstudio.code.core.network.json.jsonLong
+import digital.vmstudio.code.core.network.json.jsonString
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 
 /** Whether a session is one the user is attached to, or one running detached. */
 enum class BackgroundRunKind { INTERACTIVE, BACKGROUND, UNKNOWN }
@@ -55,7 +56,7 @@ data class BackgroundRun(
  */
 object BackgroundRunParser {
 
-    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val json = VmLenientJson
 
     fun parse(output: String): List<BackgroundRun> {
         val array = extractArray(output) ?: return emptyList()
@@ -77,24 +78,18 @@ object BackgroundRunParser {
     }
 
     private fun JsonObject.toRun() = BackgroundRun(
-        id = string("id"),
-        sessionId = string("sessionId"),
-        cwd = string("cwd"),
-        name = string("name"),
-        kind = when (string("kind")?.lowercase()) {
+        id = jsonString("id"),
+        sessionId = jsonString("sessionId"),
+        cwd = jsonString("cwd"),
+        name = jsonString("name"),
+        kind = when (jsonString("kind")?.lowercase()) {
             "background" -> BackgroundRunKind.BACKGROUND
             "interactive" -> BackgroundRunKind.INTERACTIVE
             else -> BackgroundRunKind.UNKNOWN
         },
-        status = string("status"),
-        state = string("state"),
-        startedAtMillis = long("startedAt") ?: 0L,
-        pid = long("pid"),
+        status = jsonString("status"),
+        state = jsonString("state"),
+        startedAtMillis = jsonLong("startedAt") ?: 0L,
+        pid = jsonLong("pid"),
     )
-
-    private fun JsonObject.string(key: String): String? =
-        (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
-
-    private fun JsonObject.long(key: String): Long? =
-        (this[key] as? JsonPrimitive)?.content?.toLongOrNull()
 }

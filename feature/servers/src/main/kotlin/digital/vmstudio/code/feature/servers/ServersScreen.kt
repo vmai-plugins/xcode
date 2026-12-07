@@ -24,9 +24,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Laptop
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
@@ -102,6 +104,7 @@ fun ServersScreen(
         onStopRadarScan = viewModel::stopRadarScan,
         onQuickAddServer = viewModel::quickAddServer,
         onGetConnectCode = viewModel::getConnectCode,
+        onRefreshPhoneVpsStatus = viewModel::refreshPhoneVpsStatus,
         modifier = modifier,
     )
 }
@@ -111,6 +114,8 @@ internal data class QuickConnectTarget(
     val host: String,
     val port: Int,
     val username: String,
+    val preferredShell: String = "",
+    val defaultDirectory: String = "",
 )
 
 @Composable
@@ -123,8 +128,9 @@ internal fun ServersContent(
     onDismissError: () -> Unit,
     onStartRadarScan: () -> Unit,
     onStopRadarScan: () -> Unit,
-    onQuickAddServer: (String, String, Int, String, String, (String) -> Unit) -> Unit,
+    onQuickAddServer: (String, String, Int, String, String, String, String, (String) -> Unit) -> Unit,
     onGetConnectCode: (DiscoveredHost, DiscoveredPort) -> String,
+    onRefreshPhoneVpsStatus: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val spacing = VmTheme.spacing
@@ -165,43 +171,34 @@ internal fun ServersContent(
             ),
             verticalArrangement = Arrangement.spacedBy(spacing.sm),
         ) {
-            // Cluster Quick Connect Banner with Tailscale Zero-Config IPs
-            item(key = "cluster_banner") {
-                ClusterNodesBanner(
-                    onAddLaptop1 = {
+            // Phone VPS (Termux OpenSSH :8022) Quick Setup & Live Status Card
+            item(key = "phone_vps_banner") {
+                PhoneVpsBanner(
+                    isListening = state.isPhoneVpsListening,
+                    onRefreshStatus = onRefreshPhoneVpsStatus,
+                    onConnectPhoneVps = {
                         val existing = state.servers.firstOrNull {
-                            it.host == "100.107.28.68" || it.name.contains("Laptop 1", ignoreCase = true)
+                            digital.vmstudio.code.core.common.format.PhoneVpsConfig.isPhoneVpsHost(it.host) &&
+                                it.port == digital.vmstudio.code.core.common.format.PhoneVpsConfig.PORT
                         }
                         if (existing != null) {
                             onOpenServer(existing.id)
                         } else {
+                            val cfg = digital.vmstudio.code.core.common.format.PhoneVpsConfig
                             quickConnectTarget = QuickConnectTarget(
-                                name = "Laptop 1 (MSI Orchestrator)",
-                                host = "100.107.28.68",
-                                port = 22,
-                                username = "tripc",
-                            )
-                        }
-                    },
-                    onAddLaptop2 = {
-                        val existing = state.servers.firstOrNull {
-                            it.host == "100.123.215.64" || it.name.contains("Laptop 2", ignoreCase = true)
-                        }
-                        if (existing != null) {
-                            onOpenServer(existing.id)
-                        } else {
-                            quickConnectTarget = QuickConnectTarget(
-                                name = "Laptop 2 (High-Compute GPU)",
-                                host = "100.123.215.64",
-                                port = 22,
-                                username = "vikra",
+                                name = cfg.DEFAULT_NAME,
+                                host = cfg.HOST,
+                                port = cfg.PORT,
+                                username = "",
+                                preferredShell = cfg.DEFAULT_SHELL,
+                                defaultDirectory = cfg.DEFAULT_HOME,
                             )
                         }
                     },
                     onOpenRadar = {
                         showRadarDialog = true
                         onStartRadarScan()
-                    }
+                    },
                 )
             }
 
@@ -223,9 +220,9 @@ internal fun ServersContent(
                 item(key = "empty") {
                     VmEmptyState(
                         icon = Icons.Default.Dns,
-                        title = "No custom servers yet",
-                        description = "Tap on Laptop 1 or Laptop 2 above to connect instantly with your closed-lid setup, or use Dev Radar to scan nearby devices.",
-                        actionLabel = "Add manual server",
+                        title = "No servers configured yet",
+                        description = "Connect your Phone VPS (Termux :8022) above, scan your network with Dev Radar, or add a remote Linux/Windows server.",
+                        actionLabel = "Add server",
                         onAction = onAddServer,
                     )
                 }
@@ -281,13 +278,15 @@ internal fun ServersContent(
         QuickConnectPasswordDialog(
             target = target,
             onDismiss = { quickConnectTarget = null },
-            onConnect = { password ->
+            onConnect = { username, password ->
                 onQuickAddServer(
                     target.name,
                     target.host,
                     target.port,
-                    target.username,
+                    username,
                     password,
+                    target.preferredShell,
+                    target.defaultDirectory,
                 ) { serverId ->
                     quickConnectTarget = null
                     onOpenServer(serverId)
@@ -321,73 +320,100 @@ internal fun ServersContent(
 }
 
 @Composable
-private fun ClusterNodesBanner(
-    onAddLaptop1: () -> Unit,
-    onAddLaptop2: () -> Unit,
-    onOpenRadar: () -> Unit
+private fun PhoneVpsBanner(
+    isListening: Boolean,
+    onRefreshStatus: () -> Unit,
+    onConnectPhoneVps: () -> Unit,
+    onOpenRadar: () -> Unit,
 ) {
+    val context = LocalContext.current
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
+    val setupCommand = digital.vmstudio.code.core.common.format.PhoneVpsConfig.SETUP_COMMAND
+
     VmCard {
         Column(
             modifier = Modifier.fillMaxWidth().padding(4.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
                             .size(10.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFF22C55E))
+                            .background(if (isListening) Color(0xFF22C55E) else Color(0xFFF59E0B)),
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "Hardware Cluster Nodes",
+                        text = "Phone VPS (Termux :8022)",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
                 }
-                Text(
-                    text = "Lid Closed 24/7",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFF22C55E),
-                    fontWeight = FontWeight.SemiBold
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = if (isListening) "Listening" else "Not Running",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isListening) Color(0xFF22C55E) else Color(0xFFF59E0B),
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    IconButton(onClick = onRefreshStatus, modifier = Modifier.size(28.dp)) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "Refresh Phone VPS status",
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
             }
 
             Text(
-                text = "Autonomous power setup is active on both laptops. Connect instantly:",
+                text = "Run Linux, Node.js, Python, Git & AI bash commands right on this Android phone via Termux OpenSSH (127.0.0.1:8022).",
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 FilledTonalButton(
-                    onClick = onAddLaptop1,
+                    onClick = {
+                        clipboard.setText(AnnotatedString(setupCommand))
+                        Toast.makeText(context, "Termux setup command copied — paste in Termux", Toast.LENGTH_LONG).show()
+                    },
                     modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(8.dp)
+                    shape = RoundedCornerShape(8.dp),
                 ) {
-                    Icon(Icons.Default.Laptop, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Laptop 1 (MSI)", fontSize = 12.sp, maxLines = 1)
+                    Text("Copy Setup", fontSize = 12.sp, maxLines = 1)
                 }
 
-                FilledTonalButton(
-                    onClick = onAddLaptop2,
+                Button(
+                    onClick = onConnectPhoneVps,
                     modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(8.dp)
+                    shape = RoundedCornerShape(8.dp),
                 ) {
-                    Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color(0xFFEAB308))
+                    Icon(Icons.Default.PhoneAndroid, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Laptop 2 (GPU)", fontSize = 12.sp, maxLines = 1)
+                    Text("Connect Phone", fontSize = 12.sp, maxLines = 1)
                 }
+            }
+
+            TextButton(
+                onClick = onOpenRadar,
+                modifier = Modifier.align(Alignment.End),
+            ) {
+                Icon(Icons.Default.Radar, contentDescription = null, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Scan LAN / Tailscale (Dev Radar)", fontSize = 12.sp)
             }
         }
     }
@@ -653,11 +679,11 @@ private fun ServerCard(
 private fun QuickConnectPasswordDialog(
     target: QuickConnectTarget,
     onDismiss: () -> Unit,
-    onConnect: (String) -> Unit,
+    onConnect: (username: String, password: String) -> Unit,
     onOpenManual: () -> Unit,
 ) {
+    var username by remember(target) { mutableStateOf(target.username) }
     var password by remember { mutableStateOf("") }
-    var passwordVisible by remember { mutableStateOf(false) }
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -700,7 +726,7 @@ private fun QuickConnectPasswordDialog(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = "${target.username}@${target.host}:${target.port}",
+                            text = "${username.ifBlank { "user" }}@${target.host}:${target.port}",
                             style = VmTheme.code.mono,
                             fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.primary,
@@ -713,7 +739,11 @@ private fun QuickConnectPasswordDialog(
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 ) {
                     Text(
-                        text = "Enter Windows or SSH password to connect securely over WireGuard Tailscale mesh.",
+                        text = if (target.host == "127.0.0.1") {
+                            "Enter the Termux username printed by `whoami` (e.g. u0_a291) and the password you set with `passwd`."
+                        } else {
+                            "Enter SSH credentials to connect securely."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(10.dp),
@@ -721,30 +751,24 @@ private fun QuickConnectPasswordDialog(
                 }
 
                 OutlinedTextField(
+                    value = username,
+                    onValueChange = { username = it.trim() },
+                    label = { Text("SSH Username") },
+                    placeholder = { Text(if (target.host == "127.0.0.1") "e.g. u0_a291 (from whoami)" else "e.g. root") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                digital.vmstudio.code.core.ui.component.VmSecretField(
                     value = password,
                     onValueChange = { password = it },
-                    label = { Text("Password") },
-                    placeholder = { Text("Windows user password") },
-                    singleLine = true,
-                    visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                    label = "Password",
+                    placeholder = "SSH / Termux password",
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Password,
                         imeAction = ImeAction.Done,
                     ),
-                    keyboardActions = KeyboardActions(
-                        onDone = {
-                            if (password.isNotBlank()) onConnect(password)
-                        },
-                    ),
-                    trailingIcon = {
-                        IconButton(onClick = { passwordVisible = !passwordVisible }) {
-                            Icon(
-                                imageVector = if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                contentDescription = if (passwordVisible) "Hide password" else "Show password",
-                            )
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
                 )
 
                 Row(
@@ -760,8 +784,8 @@ private fun QuickConnectPasswordDialog(
                             Text("Cancel")
                         }
                         Button(
-                            onClick = { onConnect(password) },
-                            enabled = password.isNotBlank(),
+                            onClick = { onConnect(username, password) },
+                            enabled = username.isNotBlank() && password.isNotBlank(),
                         ) {
                             Text("Connect")
                         }

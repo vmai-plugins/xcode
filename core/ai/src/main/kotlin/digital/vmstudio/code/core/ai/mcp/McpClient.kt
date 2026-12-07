@@ -6,7 +6,7 @@ import digital.vmstudio.code.core.common.result.flatMap
 import digital.vmstudio.code.core.common.result.vmCatching
 import digital.vmstudio.code.core.network.http.RetryPolicy
 import digital.vmstudio.code.core.network.http.VmHttpClient
-import kotlinx.serialization.json.Json
+import digital.vmstudio.code.core.network.json.VmLenientJsonWithDefaults
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -28,7 +28,7 @@ import javax.inject.Singleton
 class McpClient @Inject constructor(
     private val httpClient: VmHttpClient,
 ) {
-    private val json = Json { ignoreUnknownKeys = true; isLenient = true; encodeDefaults = true }
+    private val json = VmLenientJsonWithDefaults
 
     /**
      * Queries an MCP server for its list of available tools.
@@ -216,27 +216,7 @@ class McpClient @Inject constructor(
         }
     }
 
-    private fun extractSiteRoot(url: String): String {
-        val raw = url.trim().removeSuffix("/")
-        val isLocalHost = raw.startsWith("localhost", ignoreCase = true) ||
-            raw.startsWith("127.0.0.1") ||
-            raw.startsWith("10.0.2.2") ||
-            raw.startsWith("192.168.") ||
-            raw.startsWith("10.")
-        val withScheme = if (raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true)) {
-            raw
-        } else if (isLocalHost) {
-            "http://$raw"
-        } else {
-            "https://$raw"
-        }
-        return withScheme
-            .substringBefore("?")
-            .substringBefore("#")
-            .substringBefore("/wp-admin")
-            .substringBefore("/wp-json")
-            .removeSuffix("/")
-    }
+    private fun extractSiteRoot(url: String): String = McpEndpointNormalizer.cleanWordPressRoot(url)
 
     /**
      * Queries an MCP server for its list of available resources.
@@ -308,41 +288,7 @@ class McpClient @Inject constructor(
         rpcRequest: McpJsonRpcRequest,
     ): VmResult<McpJsonRpcResponse> {
         val payload = json.encodeToString(McpJsonRpcRequest.serializer(), rpcRequest)
-        val rawEndpoint = server.endpointUrl.trim().removeSuffix("/")
-        val isLocalHost = rawEndpoint.startsWith("localhost", ignoreCase = true) ||
-            rawEndpoint.startsWith("127.0.0.1") ||
-            rawEndpoint.startsWith("10.0.2.2") ||
-            rawEndpoint.startsWith("192.168.") ||
-            rawEndpoint.startsWith("10.")
-        val normalizedUrl = when {
-            server.serverType.equals("WORDPRESS", ignoreCase = true) -> {
-                val fullUrl = if (rawEndpoint.startsWith("http://", ignoreCase = true) || rawEndpoint.startsWith("https://", ignoreCase = true)) {
-                    rawEndpoint
-                } else if (isLocalHost) {
-                    "http://$rawEndpoint"
-                } else {
-                    "https://$rawEndpoint"
-                }
-                val cleanRoot = fullUrl
-                    .substringBefore("?")
-                    .substringBefore("#")
-                    .substringBefore("/wp-admin")
-                    .substringBefore("/wp-json")
-                    .removeSuffix("/")
-                when {
-                    fullUrl.endsWith("/wp-json/mcp/v1", ignoreCase = true) -> fullUrl
-                    fullUrl.endsWith("/wp-json/mcp", ignoreCase = true) -> "$fullUrl/v1"
-                    fullUrl.contains("/wp-json/xcodes/v1", ignoreCase = true) -> {
-                        if (fullUrl.endsWith("/mcp") || fullUrl.endsWith("/mcp/tools")) fullUrl else "$fullUrl/mcp"
-                    }
-                    fullUrl.contains("/wp-json/mcp", ignoreCase = true) -> fullUrl
-                    else -> "$cleanRoot/wp-json/xcodes/v1/mcp"
-                }
-            }
-            rawEndpoint.startsWith("http://", ignoreCase = true) || rawEndpoint.startsWith("https://", ignoreCase = true) -> rawEndpoint
-            isLocalHost -> "http://$rawEndpoint"
-            else -> "https://$rawEndpoint"
-        }
+        val normalizedUrl = McpEndpointNormalizer.normalizeRpcUrl(server.endpointUrl, server.serverType)
 
         val request = vmCatching {
             val builder = Request.Builder()

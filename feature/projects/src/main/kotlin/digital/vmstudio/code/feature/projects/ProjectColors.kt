@@ -1,6 +1,7 @@
 package digital.vmstudio.code.feature.projects
 
 import androidx.compose.ui.graphics.Color
+import digital.vmstudio.code.core.ui.theme.VmColorPalette
 
 object ProjectColors {
     // Dedicated Brand Accents by Project Type
@@ -10,18 +11,7 @@ object ProjectColors {
     val BrandLocal = Color(0xFFF59E0B)  // Android Amber
     val BrandDrive = Color(0xFF2563EB)  // Cloud Royal Blue
 
-    val Palette = listOf(
-        ProjectColorOption("#8957E5", "GitHub Violet"),
-        ProjectColorOption("#10B981", "Terminal Emerald"),
-        ProjectColorOption("#0284C7", "Electric Azure"),
-        ProjectColorOption("#F59E0B", "Android Amber"),
-        ProjectColorOption("#6366F1", "Indigo Glow"),
-        ProjectColorOption("#06B6D4", "Cyber Cyan"),
-        ProjectColorOption("#EC4899", "Electric Pink"),
-        ProjectColorOption("#EF4444", "Crimson Red"),
-        ProjectColorOption("#14B8A6", "Mint Teal"),
-        ProjectColorOption("#F97316", "Sunset Orange"),
-    )
+    val Palette = VmColorPalette.Accents.map { ProjectColorOption(it.hex, it.name) }
 
     fun colorForCategory(remotePath: String, isLocal: Boolean): Color = when {
         remotePath.startsWith("/github/") -> BrandGitHub
@@ -31,19 +21,8 @@ object ProjectColors {
         else -> BrandVPS
     }
 
-    fun parseColor(hex: String?, fallbackSeed: String = "", defaultFallbackHex: String? = null): Color {
-        val effectiveHex = hex ?: defaultFallbackHex
-        if (!effectiveHex.isNullOrBlank()) {
-            try {
-                val cleanHex = effectiveHex.trim().removePrefix("#")
-                val fullHex = if (cleanHex.length == 6) "FF$cleanHex" else cleanHex
-                return Color(fullHex.toLong(16))
-            } catch (_: Exception) {}
-        }
-        val index = Math.floorMod(fallbackSeed.hashCode(), Palette.size)
-        val fallbackHex = Palette[index].hex.removePrefix("#")
-        return Color("FF$fallbackHex".toLong(16))
-    }
+    fun parseColor(hex: String?, fallbackSeed: String = "", defaultFallbackHex: String? = null): Color =
+        VmColorPalette.parseHexColor(hex, fallbackSeed, defaultFallbackHex)
 }
 
 data class ProjectColorOption(

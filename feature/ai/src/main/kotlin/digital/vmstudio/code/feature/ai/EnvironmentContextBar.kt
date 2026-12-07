@@ -45,13 +45,43 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import digital.vmstudio.code.core.common.format.PhoneVpsConfig
 import digital.vmstudio.code.core.project.ClusterNode
+import digital.vmstudio.code.core.sftp.fs.RemoteFileSystem
 import digital.vmstudio.code.core.ui.theme.VmTheme
 
+internal data class ServerTargetVisual(
+    val tag: String,
+    val color: Color,
+    val icon: ImageVector,
+)
+
+internal fun ChatServerOption?.toTargetVisual(): ServerTargetVisual {
+    if (this == null) {
+        return ServerTargetVisual("CLOUD", Color(0xFF8B5CF6), Icons.Default.Cloud)
+    }
+    if (RemoteFileSystem.isLocalServer(id)) {
+        return ServerTargetVisual("PHONE", Color(0xFF06B6D4), Icons.Default.Smartphone)
+    }
+    if (PhoneVpsConfig.isPhoneVpsHost(host)) {
+        return ServerTargetVisual("TERMUX", Color(0xFF10B981), Icons.Default.Smartphone)
+    }
+    val isLaptopOrPc = name.contains("Laptop", ignoreCase = true) ||
+        name.contains("PC", ignoreCase = true) ||
+        name.contains("MSI", ignoreCase = true) ||
+        name.contains("Mac", ignoreCase = true) ||
+        name.contains("Workstation", ignoreCase = true) ||
+        host.startsWith("192.168.")
+    return if (isLaptopOrPc) {
+        ServerTargetVisual("PC/LAN", Color(0xFFF59E0B), Icons.Default.Computer)
+    } else {
+        ServerTargetVisual("VPS", Color(0xFF38BDF8), Icons.Default.Dns)
+    }
+}
+
 /**
- * Dynamic Environment Pills displayed in the Chat screen.
- * Shows live target contexts: Active Project/Repo, VPS Server target, Google Cloud Connector,
- * and Live Hardware Cluster / Phone RAM Shadow accelerator.
+ * Slim v2 Environment Context Bar displayed in the Chat screen.
+ * Shows only active workspace/repo and execution target pills (plus live accelerators when online).
  */
 @Composable
 fun EnvironmentContextBar(
@@ -61,8 +91,9 @@ fun EnvironmentContextBar(
     clusterNodes: List<ClusterNode> = emptyList(),
     onOpenProjectPicker: () -> Unit,
     onOpenServerPicker: () -> Unit,
-    onOpenConnectors: () -> Unit,
+    onOpenConnectors: () -> Unit = {},
     onRefreshCluster: () -> Unit = {},
+    activeServer: ChatServerOption? = null,
     modifier: Modifier = Modifier,
 ) {
     val scrollState = rememberScrollState()
@@ -77,7 +108,7 @@ fun EnvironmentContextBar(
     }
 
     Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f),
         modifier = modifier.fillMaxWidth(),
     ) {
         Row(
@@ -88,27 +119,35 @@ fun EnvironmentContextBar(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Context Pill 1: GitHub / VM Hub / Project Workspace
+            // Pill 1: Target Environment (Phone Termux / Local / PC / Cloud VPS)
+            val targetVisual = activeServer?.toTargetVisual() ?: when {
+                serverName == null -> ServerTargetVisual("CLOUD", Color(0xFF8B5CF6), Icons.Default.Cloud)
+                serverName.contains("Phone", ignoreCase = true) || serverName.contains("Termux", ignoreCase = true) ->
+                    ServerTargetVisual("TERMUX", Color(0xFF10B981), Icons.Default.Smartphone)
+                else -> ServerTargetVisual("VPS", Color(0xFF38BDF8), Icons.Default.Dns)
+            }
+            ContextPill(
+                icon = targetVisual.icon,
+                label = serverName?.ifBlank { null } ?: activeServer?.name?.ifBlank { null } ?: "This Phone",
+                tag = targetVisual.tag,
+                accentColor = targetVisual.color,
+                onClick = onOpenServerPicker,
+            )
+
+            // Pill 2: Active Workspace / GitHub Repository
             val isGitHub = !githubRepoName.isNullOrBlank() || workingDirectory.startsWith("/github/")
             val isVmHub = workingDirectory.startsWith("/vmhub/")
             val projectLabel = when {
-                !githubRepoName.isNullOrBlank() -> "GitHub: $githubRepoName"
-                workingDirectory.startsWith("/github/") -> {
-                    val slug = workingDirectory.removePrefix("/github/").trimEnd('/')
-                    "GitHub: $slug"
-                }
-                isVmHub -> {
-                    val slug = workingDirectory.removePrefix("/vmhub/").trimEnd('/')
-                    "VM Hub: $slug"
-                }
-                workingDirectory.isNotBlank() && workingDirectory != "/" -> {
+                !githubRepoName.isNullOrBlank() -> githubRepoName
+                workingDirectory.startsWith("/github/") -> workingDirectory.removePrefix("/github/").trimEnd('/')
+                isVmHub -> workingDirectory.removePrefix("/vmhub/").trimEnd('/')
+                workingDirectory.isNotBlank() && workingDirectory != "/" ->
                     workingDirectory.trimEnd('/').substringAfterLast('/')
-                }
-                else -> "Workspace: General"
+                else -> "General workspace"
             }
             val (pillIcon, pillTag, pillColor) = when {
-                isGitHub -> Triple(Icons.Default.Code, "GITHUB", Color(0xFF6366F1))
-                isVmHub -> Triple(Icons.Default.AccountTree, "VM HUB", Color(0xFFEC4899))
+                isGitHub -> Triple(Icons.Default.Code, "REPO", Color(0xFF6366F1))
+                isVmHub -> Triple(Icons.Default.AccountTree, "HUB", Color(0xFFEC4899))
                 else -> Triple(Icons.Default.Folder, "DIR", MaterialTheme.colorScheme.primary)
             }
             ContextPill(
@@ -119,63 +158,17 @@ fun EnvironmentContextBar(
                 onClick = onOpenProjectPicker,
             )
 
-            // Context Pill 2: Environment Server Target
-            val vpsLabel = serverName?.ifBlank { null } ?: "Local / Cloud AI"
-            val isLaptopOrPc = serverName != null && (
-                serverName.contains("Laptop", ignoreCase = true) ||
-                serverName.contains("PC", ignoreCase = true) ||
-                serverName.contains("MSI", ignoreCase = true) ||
-                serverName.contains("Mac", ignoreCase = true) ||
-                serverName.contains("Workstation", ignoreCase = true)
-            )
-            val isPhone = serverName != null && (
-                serverName.contains("Phone", ignoreCase = true) ||
-                serverName.contains("Local", ignoreCase = true)
-            )
-            val (serverTag, serverColor, serverIcon) = when {
-                serverName == null -> Triple("CLOUD", Color(0xFF8B5CF6), Icons.Default.Cloud)
-                isPhone -> Triple("PHONE", Color(0xFF06B6D4), Icons.Default.Smartphone)
-                isLaptopOrPc -> Triple("PC/LAN", Color(0xFFF59E0B), Icons.Default.Computer)
-                else -> Triple("VPS", Color(0xFF10B981), Icons.Default.Dns)
-            }
-            ContextPill(
-                icon = serverIcon,
-                label = vpsLabel,
-                tag = serverTag,
-                accentColor = serverColor,
-                onClick = onOpenServerPicker,
-            )
-
-            // Context Pill 3: Hardware Cluster & Phone Accelerator
-            val onlineLaptop = clusterNodes.firstOrNull { it.isOnline && it.id.contains("laptop") }
-            val (clusterTag, clusterLabel, clusterColor) = when {
-                onlineLaptop != null -> Triple(
-                    "ACCEL",
-                    "${onlineLaptop.name.substringBefore(" (")} • ${onlineLaptop.latencyMs}ms",
-                    Color(0xFF10B981),
-                )
-                else -> Triple(
-                    "PHONE",
-                    "RAM Cache • 0ms",
-                    Color(0xFF06B6D4),
+            // Optional Pill 3: Live Compute Nodes (shown only when real telemetry nodes are online)
+            val onlineNode = clusterNodes.firstOrNull { it.isOnline }
+            if (onlineNode != null) {
+                ContextPill(
+                    icon = Icons.Default.AutoAwesome,
+                    label = "${onlineNode.name.substringBefore(" (")} · ${onlineNode.latencyMs}ms",
+                    tag = "NODE",
+                    accentColor = Color(0xFF10B981),
+                    onClick = { showClusterDialog = true },
                 )
             }
-            ContextPill(
-                icon = Icons.Default.AutoAwesome,
-                label = clusterLabel,
-                tag = clusterTag,
-                accentColor = clusterColor,
-                onClick = { showClusterDialog = true },
-            )
-
-            // Context Pill 4: Google Drive & Connectors
-            ContextPill(
-                icon = Icons.Default.Cloud,
-                label = "G-Suite & Sheets",
-                tag = "CONNECT",
-                accentColor = Color(0xFF3B82F6),
-                onClick = onOpenConnectors,
-            )
         }
     }
 }
@@ -196,58 +189,26 @@ private fun ClusterInfoDialog(
                 Icon(
                     imageVector = Icons.Default.AutoAwesome,
                     contentDescription = null,
-                    tint = Color(0xFF06B6D4),
+                    tint = Color(0xFF10B981),
                 )
-                Text("Autonomous Cluster & Nodes")
+                Text("Connected Compute Nodes")
             }
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                // Guarantee Banner
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f),
-                ) {
-                    Text(
-                        text = "Zero-Laptop Dependency: Phone and VPS are 100% autonomous 24/7. Laptops act as opportunistic local accelerators that drop gracefully without breaking your work.",
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(10.dp),
-                    )
-                }
-
-                // Phone Memory Node (Always Local & Autonomous)
-                NodeRow(
-                    name = "Phone Memory (Autonomous Engine)",
-                    specs = "UFS Storage + RAM Shadow Cache • 0ms read latency",
-                    status = "online",
-                    statusLabel = "Active",
-                    isMaster = true,
-                )
-
-                // VPS Master Backbone
-                NodeRow(
-                    name = "VPS Master (24/7 Backbone)",
-                    specs = "200.234.41.231 • Always-On Autonomous Queue",
-                    status = "online",
-                    statusLabel = "24/7 Live",
-                    isMaster = true,
-                )
-
-                // Laptops from Cluster Telemetry
                 if (nodes.isEmpty()) {
                     Text(
-                        "Connecting to VM Project Hub cluster detector...",
+                        "No live telemetry nodes detected. Local Phone storage and your configured SSH servers remain ready.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 } else {
-                    nodes.filterNot { it.id == "vps-master" }.forEach { node ->
+                    nodes.forEach { node ->
                         NodeRow(
                             name = node.name,
-                            specs = "${node.specs} • ${node.ip}${if (node.latencyMs > 0) " (${node.latencyMs}ms)" else ""}",
+                            specs = "${node.specs} · ${node.ip}${if (node.latencyMs > 0) " (${node.latencyMs}ms)" else ""}",
                             status = node.status,
-                            statusLabel = if (node.isOnline) "Live Wi-Fi" else "Standby (Droppable)",
-                            isMaster = false,
+                            statusLabel = if (node.isOnline) "Online" else "Offline",
                         )
                     }
                 }
@@ -263,7 +224,7 @@ private fun ClusterInfoDialog(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Icon(imageVector = Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Text("Refresh Nodes")
+                    Text("Refresh")
                 }
             }
         },
@@ -281,7 +242,6 @@ private fun NodeRow(
     specs: String,
     status: String,
     statusLabel: String,
-    isMaster: Boolean,
 ) {
     val isOnline = status.equals("online", ignoreCase = true)
     val dotColor = if (isOnline) Color(0xFF10B981) else Color(0xFF94A3B8)

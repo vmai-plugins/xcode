@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.FileOpen
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
@@ -228,6 +229,13 @@ fun ServerEditScreen(
                         colors = chipColors(),
                     )
                     FilterChip(
+                        selected = state.selectedPreset == ServerPreset.PHONE_VPS,
+                        onClick = { viewModel.applyPreset(ServerPreset.PHONE_VPS) },
+                        leadingIcon = { Icon(Icons.Default.PhoneAndroid, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        label = { Text("Phone VPS (Termux)", fontWeight = FontWeight.Medium) },
+                        colors = chipColors(),
+                    )
+                    FilterChip(
                         selected = state.selectedPreset == ServerPreset.WINDOWS_PC,
                         onClick = { viewModel.applyPreset(ServerPreset.WINDOWS_PC) },
                         leadingIcon = { Icon(Icons.Default.Terminal, contentDescription = null, modifier = Modifier.size(16.dp)) },
@@ -243,7 +251,45 @@ fun ServerEditScreen(
                     )
                 }
 
-                if (state.selectedPreset == ServerPreset.WINDOWS_PC) {
+                if (state.selectedPreset == ServerPreset.PHONE_VPS) {
+                    val termuxCmd = digital.vmstudio.code.core.common.format.PhoneVpsConfig.SETUP_COMMAND
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = "📱 Phone VPS (Termux OpenSSH :8022)",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Text(
+                                text = "1. Install Termux (F-Droid/GitHub) & run the setup command below.\n2. Copy the printed USER (e.g. u0_a291) and enter it as Username with your password.\n3. Localhost 127.0.0.1:8022 works offline; install Tailscale or cloudflared for remote access.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                            ) {
+                                VmButton(
+                                    text = "Copy Termux Command",
+                                    icon = Icons.Default.ContentCopy,
+                                    onClick = {
+                                        clipboard.setText(AnnotatedString(termuxCmd))
+                                        Toast.makeText(context, "Termux setup command copied", Toast.LENGTH_SHORT).show()
+                                    },
+                                    style = VmButtonStyle.Tertiary,
+                                )
+                            }
+                        }
+                    }
+                } else if (state.selectedPreset == ServerPreset.WINDOWS_PC) {
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerHighest,
@@ -628,67 +674,15 @@ private fun SecretField(
     error: VmError.Validation?,
     modifier: Modifier = Modifier,
 ) {
-    var revealed by remember { mutableStateOf(false) }
-
-    OutlinedTextField(
+    digital.vmstudio.code.core.ui.component.VmSecretField(
         value = value,
         onValueChange = onValueChange,
-        modifier = modifier.fillMaxWidth(),
-        label = {
-            Text(
-                text = label,
-                fontWeight = FontWeight.Medium,
-            )
-        },
+        label = label,
+        modifier = modifier,
         isError = error != null,
-        singleLine = true,
-        textStyle = MaterialTheme.typography.bodyLarge.copy(
-            color = MaterialTheme.colorScheme.onSurface,
-        ),
-        shape = RoundedCornerShape(12.dp),
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedTextColor = MaterialTheme.colorScheme.onSurface,
-            unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
-            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-            focusedBorderColor = MaterialTheme.colorScheme.primary,
-            unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-            focusedLabelColor = MaterialTheme.colorScheme.primary,
-            unfocusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-            errorBorderColor = MaterialTheme.colorScheme.error,
-            errorLabelColor = MaterialTheme.colorScheme.error,
-        ),
-        visualTransformation = if (revealed) {
-            VisualTransformation.None
-        } else {
-            PasswordVisualTransformation()
-        },
-        keyboardOptions = KeyboardOptions(
-            keyboardType = KeyboardType.Password,
-            imeAction = ImeAction.Done,
-        ),
-        trailingIcon = {
-            IconButton(onClick = { revealed = !revealed }) {
-                Icon(
-                    imageVector = if (revealed) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                    contentDescription = if (revealed) "Hide $label" else "Show $label",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        },
-        supportingText = {
-            val message = error?.let { it.reason ?: it.summary }
-                ?: "Encrypted with hardware key in Android Keystore."
-            Text(
-                text = message,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (error != null) {
-                    MaterialTheme.colorScheme.error
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-            )
-        },
+        useSurfaceContainerColors = true,
+        supportingText = error?.let { it.reason ?: it.summary }
+            ?: "Encrypted with hardware key in Android Keystore.",
     )
 }
 

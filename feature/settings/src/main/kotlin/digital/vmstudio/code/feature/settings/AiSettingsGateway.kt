@@ -287,39 +287,11 @@ private fun ApiKeyField(
     onSave: () -> Unit,
     onClear: () -> Unit,
 ) {
-    var visible by remember { mutableStateOf(false) }
-
-    OutlinedTextField(
+    digital.vmstudio.code.core.ui.component.VmSecretField(
         value = key,
         onValueChange = onKeyChange,
-        placeholder = {
-            Text(
-                if (hasStoredKey) "Saved in Android Keystore" else "Enter API key or pair via Project Hub",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        },
-        singleLine = true,
-        visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
-        trailingIcon = {
-            IconButton(onClick = { visible = !visible }) {
-                Icon(
-                    imageVector = if (visible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-        },
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = MaterialTheme.colorScheme.primary,
-            unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            focusedTextColor = MaterialTheme.colorScheme.onSurface,
-            unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
-        ),
-        shape = RoundedCornerShape(12.dp),
-        modifier = Modifier.fillMaxWidth(),
+        placeholder = if (hasStoredKey) "Saved in Android Keystore" else "Enter API key or pair via Project Hub",
+        useSurfaceContainerColors = true,
     )
 
     Row(

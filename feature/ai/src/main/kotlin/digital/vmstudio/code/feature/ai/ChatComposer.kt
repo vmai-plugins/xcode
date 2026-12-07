@@ -8,13 +8,13 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Build
 import android.net.Uri
-import android.provider.OpenableColumns
 import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import digital.vmstudio.code.core.common.format.resolveDisplayName
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -74,6 +74,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -104,11 +106,15 @@ private fun AgentPermissionMode.chatLabel(): String = when (this) {
     AgentPermissionMode.BYPASS -> "Full auto"
 }
 
+@Stable
+internal class ComposerTextState(initialText: String = "") {
+    var text by mutableStateOf(initialText)
+}
+
 /** Flat, rounded input like Claude's: text on top, small pickers and send below. */
 @Composable
 internal fun ModernComposer(
-    text: String,
-    onTextChange: (String) -> Unit,
+    textState: ComposerTextState,
     enabled: Boolean,
     isRunning: Boolean,
     isStartingBackgroundRun: Boolean,
@@ -145,7 +151,15 @@ internal fun ModernComposer(
     modifier: Modifier = Modifier,
 ) {
     val spacing = VmTheme.spacing
-    val canSend = enabled && (text.isNotBlank() || attachments.isNotEmpty())
+    val canSend by remember(enabled, attachments, textState) {
+        derivedStateOf { enabled && (textState.text.isNotBlank() || attachments.isNotEmpty()) }
+    }
+    val isInputBlank by remember(textState) {
+        derivedStateOf { textState.text.isBlank() }
+    }
+    val showQuickActions by remember(textState) {
+        derivedStateOf { textState.text.startsWith("/") || textState.text.endsWith("/") }
+    }
     val haptic = LocalHapticFeedback.current
     var showMentionSheet by remember { mutableStateOf(false) }
     var showSwarmGuide by remember { mutableStateOf(false) }
@@ -153,14 +167,17 @@ internal fun ModernComposer(
     var lastClearedText by remember { mutableStateOf<String?>(null) }
 
     // Detect if user is actively typing a mention (e.g. "@", "@web", @"My Proj")
-    val activeMentionQuery = remember(text) {
-        val lastAt = text.lastIndexOf('@')
-        if (lastAt >= 0) {
-            val afterAt = text.substring(lastAt + 1)
-            if (!afterAt.contains(' ') && !afterAt.contains('\n') && !afterAt.contains('"')) {
-                afterAt
+    val activeMentionQuery by remember(textState) {
+        derivedStateOf {
+            val currentText = textState.text
+            val lastAt = currentText.lastIndexOf('@')
+            if (lastAt >= 0) {
+                val afterAt = currentText.substring(lastAt + 1)
+                if (!afterAt.contains(' ') && !afterAt.contains('\n') && !afterAt.contains('"')) {
+                    afterAt
+                } else null
             } else null
-        } else null
+        }
     }
 
     val context = LocalContext.current
@@ -183,8 +200,8 @@ internal fun ModernComposer(
                 ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
                 ?.firstOrNull()
             if (!spokenText.isNullOrBlank()) {
-                val updated = if (text.isBlank()) spokenText else "$text $spokenText"
-                onTextChange(updated)
+                val updated = if (textState.text.isBlank()) spokenText else "${textState.text} $spokenText"
+                textState.text = updated
             }
         }
     }
@@ -252,7 +269,6 @@ internal fun ModernComposer(
         AttachmentChips(attachments = attachments, onRemove = onRemoveAttachment)
 
         // Quick Slash Actions Bar (/preview, /files, /diff, /terminal, /clear) - only when user types /
-        val showQuickActions = text.startsWith("/") || text.endsWith("/")
         if (showQuickActions) {
             Row(
                 modifier = Modifier
@@ -296,9 +312,10 @@ internal fun ModernComposer(
                     icon = Icons.Default.Check,
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        val prefix = if (text.endsWith("/")) text.dropLast(1) else text
+                        val cur = textState.text
+                        val prefix = if (cur.endsWith("/")) cur.dropLast(1) else cur
                         val updated = if (prefix.isBlank()) "Run all unit tests and report any failures with suggested fixes." else "$prefix Run unit tests and report failures."
-                        onTextChange(updated.trimStart())
+                        textState.text = updated.trimStart()
                     },
                 )
                 MentionChip(
@@ -306,9 +323,10 @@ internal fun ModernComposer(
                     icon = Icons.Default.Build,
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        val prefix = if (text.endsWith("/")) text.dropLast(1) else text
+                        val cur = textState.text
+                        val prefix = if (cur.endsWith("/")) cur.dropLast(1) else cur
                         val updated = if (prefix.isBlank()) "Analyze recent errors or warnings and apply the minimal correct fix." else "$prefix Fix errors and apply minimal fix."
-                        onTextChange(updated.trimStart())
+                        textState.text = updated.trimStart()
                     },
                 )
                 MentionChip(
@@ -316,9 +334,10 @@ internal fun ModernComposer(
                     icon = Icons.Default.Source,
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        val prefix = if (text.endsWith("/")) text.dropLast(1) else text
+                        val cur = textState.text
+                        val prefix = if (cur.endsWith("/")) cur.dropLast(1) else cur
                         val updated = if (prefix.isBlank()) "Review uncommitted git changes for bugs, security vulnerabilities, and code quality." else "$prefix Review git changes."
-                        onTextChange(updated.trimStart())
+                        textState.text = updated.trimStart()
                     },
                 )
                 MentionChip(
@@ -326,9 +345,10 @@ internal fun ModernComposer(
                     icon = Icons.Default.AutoAwesome,
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        val prefix = if (text.endsWith("/")) text.dropLast(1) else text
+                        val cur = textState.text
+                        val prefix = if (cur.endsWith("/")) cur.dropLast(1) else cur
                         val updated = if (prefix.isBlank()) "Explain how this architecture and data flow works step-by-step." else "$prefix Explain this code."
-                        onTextChange(updated.trimStart())
+                        textState.text = updated.trimStart()
                     },
                 )
                 MentionChip(
@@ -336,8 +356,8 @@ internal fun ModernComposer(
                     icon = Icons.Default.Source,
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        val updated = if (text.endsWith("/")) text.dropLast(1) + "@git-diff " else "$text @git-diff ".trimStart()
-                        onTextChange(updated)
+                        val cur = textState.text
+                        textState.text = if (cur.endsWith("/")) cur.dropLast(1) + "@git-diff " else "$cur @git-diff ".trimStart()
                     },
                 )
                 MentionChip(
@@ -345,8 +365,8 @@ internal fun ModernComposer(
                     icon = Icons.Default.Terminal,
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        val updated = if (text.endsWith("/")) text.dropLast(1) + "@terminal " else "$text @terminal ".trimStart()
-                        onTextChange(updated)
+                        val cur = textState.text
+                        textState.text = if (cur.endsWith("/")) cur.dropLast(1) + "@terminal " else "$cur @terminal ".trimStart()
                     },
                 )
                 MentionChip(
@@ -354,7 +374,7 @@ internal fun ModernComposer(
                     icon = Icons.Default.Close,
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onTextChange("")
+                        textState.text = ""
                     },
                 )
                 if (isRunning && onDetach != null) {
@@ -374,6 +394,12 @@ internal fun ModernComposer(
         val showMentions = activeMentionQuery != null
         if (showMentions) {
             val query = activeMentionQuery.orEmpty()
+            val replaceAtTag: (String) -> Unit = { insertion ->
+                val cur = textState.text
+                val idx = cur.lastIndexOf('@')
+                val beforeAt = if (idx >= 0) cur.substring(0, idx) else cur
+                textState.text = "$beforeAt$insertion"
+            }
             val matchingProjects = remember(availableProjects, query) {
                 if (query.isBlank()) availableProjects.take(6)
                 else availableProjects.filter { it.name.contains(query, ignoreCase = true) }.take(6)
@@ -391,11 +417,9 @@ internal fun ModernComposer(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                // Cluster machine & asset targets
                 val clusterTargets = listOf(
-                    Triple("@laptop", "Laptop 1 (MSI Orchestrator)", Icons.Default.Laptop),
-                    Triple("@vps", "Sovereign Cloud VPS", Icons.Default.Dns),
-                    Triple("@phone", "Local Phone Storage", Icons.Default.PhoneAndroid),
+                    Triple("@vps", "Remote Cloud VPS", Icons.Default.Dns),
+                    Triple("@phone", "This Phone / Termux", Icons.Default.PhoneAndroid),
                 ).filter { (tag, name, _) ->
                     query.isBlank() || tag.removePrefix("@").contains(query, ignoreCase = true) || name.contains(query, ignoreCase = true)
                 }
@@ -406,8 +430,7 @@ internal fun ModernComposer(
                         icon = icon,
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            val beforeAt = text.substring(0, text.lastIndexOf('@'))
-                            onTextChange("$beforeAt$tag ")
+                            replaceAtTag("$tag ")
                         },
                     )
                 }
@@ -419,8 +442,7 @@ internal fun ModernComposer(
                         icon = Icons.Default.Folder,
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            val beforeAt = text.substring(0, text.lastIndexOf('@'))
-                            onTextChange("$beforeAt$insertText")
+                            replaceAtTag(insertText)
                         },
                     )
                 }
@@ -432,8 +454,7 @@ internal fun ModernComposer(
                         icon = Icons.Default.Code,
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            val beforeAt = text.substring(0, text.lastIndexOf('@'))
-                            onTextChange("$beforeAt@${repo.fullName} ")
+                            replaceAtTag("@${repo.fullName} ")
                         },
                     )
                 }
@@ -442,30 +463,9 @@ internal fun ModernComposer(
                     MentionChip(
                         label = "@swarm",
                         icon = Icons.Default.AutoAwesome,
-                        onClick = {
-                            val beforeAt = text.substring(0, text.lastIndexOf('@'))
-                            onTextChange("$beforeAt@swarm ")
-                        },
+                        onClick = { replaceAtTag("@swarm ") },
                     )
                 }
-
-                // Paperclip Autonomous Agent Fleet
-                listOf(
-                    Pair("@kernel", Icons.Default.Bolt),
-                    Pair("@toolchain", Icons.Default.Build),
-                    Pair("@auditor", Icons.Default.Source),
-                    Pair("@paperclip", Icons.Default.AutoAwesome),
-                ).filter { (tag, _) -> query.isBlank() || tag.removePrefix("@").contains(query, ignoreCase = true) }
-                    .forEach { (tag, icon) ->
-                        MentionChip(
-                            label = tag,
-                            icon = icon,
-                            onClick = {
-                                val beforeAt = text.substring(0, text.lastIndexOf('@'))
-                                onTextChange("$beforeAt$tag ")
-                            },
-                        )
-                    }
 
                 listOf(
                     Pair("@architect", Icons.Default.Code),
@@ -480,10 +480,7 @@ internal fun ModernComposer(
                         MentionChip(
                             label = tag,
                             icon = icon,
-                            onClick = {
-                                val beforeAt = text.substring(0, text.lastIndexOf('@'))
-                                onTextChange("$beforeAt$tag ")
-                            },
+                            onClick = { replaceAtTag("$tag ") },
                         )
                     }
 
@@ -491,30 +488,21 @@ internal fun ModernComposer(
                     MentionChip(
                         label = "@git-diff",
                         icon = Icons.Default.Source,
-                        onClick = {
-                            val beforeAt = text.substring(0, text.lastIndexOf('@'))
-                            onTextChange("$beforeAt@git-diff ")
-                        },
+                        onClick = { replaceAtTag("@git-diff ") },
                     )
                 }
                 if (query.isBlank() || "file".contains(query, ignoreCase = true)) {
                     MentionChip(
                         label = "@file",
                         icon = Icons.Default.Folder,
-                        onClick = {
-                            val beforeAt = text.substring(0, text.lastIndexOf('@'))
-                            onTextChange("$beforeAt@file: ")
-                        },
+                        onClick = { replaceAtTag("@file: ") },
                     )
                 }
                 if (query.isBlank() || "terminal".contains(query, ignoreCase = true)) {
                     MentionChip(
                         label = "@terminal",
                         icon = Icons.Default.Terminal,
-                        onClick = {
-                            val beforeAt = text.substring(0, text.lastIndexOf('@'))
-                            onTextChange("$beforeAt@terminal ")
-                        },
+                        onClick = { replaceAtTag("@terminal ") },
                     )
                 }
 
@@ -530,7 +518,7 @@ internal fun ModernComposer(
         }
 
         // Undo clear / Restore prompt banner
-        if (!lastClearedText.isNullOrBlank() && text.isBlank()) {
+        if (!lastClearedText.isNullOrBlank() && isInputBlank) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -546,7 +534,7 @@ internal fun ModernComposer(
                 )
                 TextButton(
                     onClick = {
-                        lastClearedText?.let { onTextChange(it) }
+                        lastClearedText?.let { textState.text = it }
                         lastClearedText = null
                     },
                     modifier = Modifier.height(28.dp),
@@ -635,7 +623,6 @@ internal fun ModernComposer(
 
         // Developer Agentic Quick Action Chips (Collapsible for minimal cockpit)
         if (showDevToolsPills) {
-            val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -663,43 +650,8 @@ internal fun ModernComposer(
                     if (onTriggerCloudBuild != null) {
                         onTriggerCloudBuild()
                     } else {
-                        onTextChange("/build x-codes")
+                        textState.text = "/build x-codes"
                     }
-                },
-            )
-
-            QuickActionPill(
-                label = "Cluster Nodes",
-                icon = Icons.Default.Laptop,
-                color = Color(0xFF38BDF8),
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onTextChange("/status cluster")
-                },
-            )
-
-            QuickActionPill(
-                label = "ComfyUI Studio",
-                icon = Icons.Default.AutoAwesome,
-                color = Color(0xFFA855F7),
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    try {
-                        uriHandler.openUri("http://100.123.215.64:8188")
-                    } catch (_: Exception) {
-                        onTextChange("http://100.123.215.64:8188")
-                    }
-                },
-            )
-
-            QuickActionPill(
-                label = "Paperclip Squad",
-                icon = Icons.Default.Code,
-                color = Color(0xFF6366F1),
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    val updated = if (text.isBlank()) "@paperclip " else "$text @paperclip "
-                    onTextChange(updated)
                 },
             )
 
@@ -721,8 +673,8 @@ internal fun ModernComposer(
                 color = Color(0xFFF59E0B),
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    val updated = if (text.isBlank()) "@git-diff " else "$text @git-diff "
-                    onTextChange(updated)
+                    val cur = textState.text
+                    textState.text = if (cur.isBlank()) "@git-diff " else "$cur @git-diff "
                 },
             )
 
@@ -732,8 +684,8 @@ internal fun ModernComposer(
                 color = Color(0xFF06B6D4),
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    val updated = if (text.isBlank()) "/test " else "$text /test "
-                    onTextChange(updated)
+                    val cur = textState.text
+                    textState.text = if (cur.isBlank()) "/test " else "$cur /test "
                 },
             )
         }
@@ -780,253 +732,45 @@ internal fun ModernComposer(
             }
         }
 
-        // Sleek Capsule Input Pill (Gemini / Claude style)
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(28.dp),
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 4.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                // + Menu Button
-                ComposerPlusMenu(
-                    enabled = !isRunning,
-                    canSend = canSend && !isStartingBackgroundRun,
-                    isStartingBackgroundRun = isStartingBackgroundRun,
-                    folderName = workingDirectory.trimEnd('/').substringAfterLast('/')
-                        .ifBlank { "Set folder" },
-                    permissionMode = permissionMode,
-                    squadPreset = squadPreset,
-                    onAttach = onAttach,
-                    onEditDirectory = onEditDirectory,
-                    onPermissionModeChange = onPermissionModeChange,
-                    onSquadPresetChange = onSquadPresetChange,
-                    onOpenConnectors = onOpenConnectors,
-                    onOpenSwarmGuide = { showSwarmGuide = true },
-                    onTriggerWebSearch = {
-                        val trimmed = text.trim()
-                        val updated = if (trimmed.startsWith("@web")) trimmed else "@web $trimmed".trim()
-                        onTextChange(updated)
-                    },
-                    onTriggerPlan = {
-                        val trimmed = text.trim()
-                        val updated = if (trimmed.startsWith("/plan")) trimmed else "/plan $trimmed".trim()
-                        onTextChange(updated)
-                    },
-                    onTriggerCompact = {
-                        onTextChange("/compact")
-                    },
-                    onSendInBackground = { onSendInBackground(text) { onTextChange("") } },
-                )
-
-                // Input Field
-                TextField(
-                    value = text,
-                    onValueChange = {
-                        if (it.isNotBlank()) lastClearedText = null
-                        onTextChange(it)
-                    },
-                    enabled = enabled,
-                    placeholder = {
-                        Text(
-                            text = if (isRunning) "Queue follow-up task…" else "Ask anything, type / for commands, @ for files…",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-                            maxLines = 1,
-                        )
-                    },
-                    colors = TextFieldDefaults.colors(
-                        focusedContainerColor = Color.Transparent,
-                        unfocusedContainerColor = Color.Transparent,
-                        disabledContainerColor = Color.Transparent,
-                        focusedIndicatorColor = Color.Transparent,
-                        unfocusedIndicatorColor = Color.Transparent,
-                        disabledIndicatorColor = Color.Transparent,
-                    ),
-                    maxLines = 6,
-                    textStyle = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier
-                        .weight(1f)
-                        .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier),
-                )
-
-                // Trailing Buttons: Clear, Recall, @, Voice Mic, Detach, Stop, Send
-                if (text.isNotEmpty()) {
-                    IconButton(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            lastClearedText = text
-                            onTextChange("")
-                        },
-                        modifier = Modifier.size(28.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Clear input",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                    Spacer(Modifier.size(4.dp))
-                }
-
-                if (isRunning && text.isBlank()) {
-                    if (onDetach != null) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .clickable(onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onDetach()
-                                }),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Default.Schedule,
-                                    contentDescription = "Detach to background",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(17.dp),
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.size(4.dp))
-                    }
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .clickable(onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onStop()
-                            }),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Default.Stop,
-                                contentDescription = "Stop",
-                                tint = MaterialTheme.colorScheme.surface,
-                                modifier = Modifier.size(17.dp),
-                            )
-                        }
-                    }
-                } else if (text.isBlank() && attachments.isEmpty()) {
-                    // Recall last prompt edit button if available
-                    if (lastUserPrompt != null && onRecallLastPrompt != null) {
-                        IconButton(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onRecallLastPrompt()
-                            },
-                            modifier = Modifier.size(30.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Edit,
-                                contentDescription = "Edit last prompt",
-                                tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.75f),
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
-                    }
-
-                    // Dedicated @ Mention Context Button
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier
-                            .size(32.dp)
-                            .clip(CircleShape)
-                            .clickable(enabled = enabled) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                showMentionSheet = true
-                            },
-                    ) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                            Text(
-                                text = "@",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.size(4.dp))
-
-                    // Gemini-style Voice Microphone Button
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                    arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.BLUETOOTH_CONNECT)
-                                } else {
-                                    arrayOf(Manifest.permission.RECORD_AUDIO)
-                                }
-                                if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                                    launchSpeech()
-                                } else {
-                                    audioPermissionLauncher.launch(perms)
-                                }
-                            },
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Default.Mic,
-                                contentDescription = "Voice prompt",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                    }
+        // Sleek Capsule Input Pill (Isolated composition scope so typing doesn't recompose outer bars)
+        ComposerInputCapsule(
+            textState = textState,
+            enabled = enabled,
+            isRunning = isRunning,
+            isStartingBackgroundRun = isStartingBackgroundRun,
+            canSend = canSend,
+            hasAttachments = attachments.isNotEmpty(),
+            workingDirectory = workingDirectory,
+            permissionMode = permissionMode,
+            squadPreset = squadPreset,
+            focusRequester = focusRequester,
+            lastUserPrompt = lastUserPrompt,
+            onAttach = onAttach,
+            onEditDirectory = onEditDirectory,
+            onPermissionModeChange = onPermissionModeChange,
+            onSquadPresetChange = onSquadPresetChange,
+            onOpenConnectors = onOpenConnectors,
+            onOpenSwarmGuide = { showSwarmGuide = true },
+            onOpenMentions = { showMentionSheet = true },
+            onSend = onSend,
+            onSendInBackground = onSendInBackground,
+            onStop = onStop,
+            onDetach = onDetach,
+            onRecallLastPrompt = onRecallLastPrompt,
+            onLaunchMic = {
+                val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.BLUETOOTH_CONNECT)
                 } else {
-                    // Accent circular Send button
-                    Surface(
-                        shape = CircleShape,
-                        color = if (canSend) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .clickable(enabled = canSend) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                if (text.trim().equals("/detach", ignoreCase = true) && onDetach != null) {
-                                    onTextChange("")
-                                    onDetach()
-                                } else {
-                                    val toSend = text.ifBlank {
-                                        if (attachments.isNotEmpty()) "Please inspect the attached file(s)." else ""
-                                    }
-                                    if (toSend.isNotBlank()) {
-                                        onTextChange("")
-                                        onSend(toSend)
-                                    }
-                                }
-                            },
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Default.ArrowUpward,
-                                contentDescription = if (isRunning) "Queue task" else "Send",
-                                tint = if (canSend) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                    }
+                    arrayOf(Manifest.permission.RECORD_AUDIO)
                 }
-            }
-        }
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                    launchSpeech()
+                } else {
+                    audioPermissionLauncher.launch(perms)
+                }
+            },
+            onClearedDraft = { lastClearedText = it },
+        )
     }
 
     if (showMentionSheet) {
@@ -1035,16 +779,17 @@ internal fun ModernComposer(
             githubRepositories = githubRepositories,
             onSelectMention = { token ->
                 val formatted = if (token.contains(" ")) "@\"$token\" " else "@$token "
-                val updated = if (text.isBlank()) {
+                val cur = textState.text
+                val updated = if (cur.isBlank()) {
                     formatted
-                } else if (text.endsWith("@")) {
-                    text.dropLast(1) + formatted
-                } else if (text.endsWith(" ")) {
-                    text + formatted
+                } else if (cur.endsWith("@")) {
+                    cur.dropLast(1) + formatted
+                } else if (cur.endsWith(" ")) {
+                    cur + formatted
                 } else {
-                    "$text $formatted"
+                    "$cur $formatted"
                 }
-                onTextChange(updated)
+                textState.text = updated
                 showMentionSheet = false
             },
             onDismiss = { showMentionSheet = false },
@@ -1054,7 +799,7 @@ internal fun ModernComposer(
     if (showSwarmGuide) {
         SwarmGuideSheet(
             onSelectPrompt = { selectedPrompt ->
-                onTextChange(selectedPrompt)
+                textState.text = selectedPrompt
                 showSwarmGuide = false
             },
             onDismiss = { showSwarmGuide = false },
@@ -1064,7 +809,7 @@ internal fun ModernComposer(
     if (showPromptLibrary) {
         PromptLibrarySheet(
             onSelectRecipe = { selectedPrompt ->
-                onTextChange(selectedPrompt)
+                textState.text = selectedPrompt
                 showPromptLibrary = false
             },
             onDismiss = { showPromptLibrary = false },
@@ -1110,6 +855,265 @@ internal fun ModernComposer(
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun ComposerInputCapsule(
+    textState: ComposerTextState,
+    enabled: Boolean,
+    isRunning: Boolean,
+    isStartingBackgroundRun: Boolean,
+    canSend: Boolean,
+    hasAttachments: Boolean,
+    workingDirectory: String,
+    permissionMode: AgentPermissionMode,
+    squadPreset: digital.vmstudio.code.core.ai.model.AgentSquadPreset,
+    focusRequester: FocusRequester?,
+    lastUserPrompt: String?,
+    onAttach: (Uri) -> Unit,
+    onEditDirectory: () -> Unit,
+    onPermissionModeChange: (AgentPermissionMode) -> Unit,
+    onSquadPresetChange: (digital.vmstudio.code.core.ai.model.AgentSquadPreset) -> Unit,
+    onOpenConnectors: (() -> Unit)?,
+    onOpenSwarmGuide: () -> Unit,
+    onOpenMentions: () -> Unit,
+    onSend: (String) -> Unit,
+    onSendInBackground: (String, () -> Unit) -> Unit,
+    onStop: () -> Unit,
+    onDetach: (() -> Unit)?,
+    onRecallLastPrompt: (() -> Unit)?,
+    onLaunchMic: () -> Unit,
+    onClearedDraft: (String) -> Unit,
+) {
+    val haptic = LocalHapticFeedback.current
+    val currentText = textState.text
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(28.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 4.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ComposerPlusMenu(
+                enabled = !isRunning,
+                canSend = canSend && !isStartingBackgroundRun,
+                isStartingBackgroundRun = isStartingBackgroundRun,
+                folderName = workingDirectory.trimEnd('/').substringAfterLast('/').ifBlank { "Set folder" },
+                permissionMode = permissionMode,
+                squadPreset = squadPreset,
+                onAttach = onAttach,
+                onEditDirectory = onEditDirectory,
+                onPermissionModeChange = onPermissionModeChange,
+                onSquadPresetChange = onSquadPresetChange,
+                onOpenConnectors = onOpenConnectors,
+                onOpenSwarmGuide = onOpenSwarmGuide,
+                onTriggerWebSearch = {
+                    val trimmed = textState.text.trim()
+                    textState.text = if (trimmed.startsWith("@web")) trimmed else "@web $trimmed".trim()
+                },
+                onTriggerPlan = {
+                    val trimmed = textState.text.trim()
+                    textState.text = if (trimmed.startsWith("/plan")) trimmed else "/plan $trimmed".trim()
+                },
+                onTriggerCompact = { textState.text = "/compact" },
+                onSendInBackground = { onSendInBackground(textState.text) { textState.text = "" } },
+            )
+
+            TextField(
+                value = currentText,
+                onValueChange = { next ->
+                    if (next.isNotBlank()) onClearedDraft("")
+                    textState.text = next
+                },
+                enabled = enabled,
+                placeholder = {
+                    Text(
+                        text = if (isRunning) "Queue follow-up task…" else "Ask anything, type / for commands, @ for files…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                        maxLines = 1,
+                    )
+                },
+                colors = TextFieldDefaults.colors(
+                    focusedContainerColor = Color.Transparent,
+                    unfocusedContainerColor = Color.Transparent,
+                    disabledContainerColor = Color.Transparent,
+                    focusedIndicatorColor = Color.Transparent,
+                    unfocusedIndicatorColor = Color.Transparent,
+                    disabledIndicatorColor = Color.Transparent,
+                ),
+                maxLines = 6,
+                textStyle = MaterialTheme.typography.bodyLarge,
+                modifier = Modifier
+                    .weight(1f)
+                    .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier),
+            )
+
+            if (currentText.isNotEmpty()) {
+                IconButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onClearedDraft(textState.text)
+                        textState.text = ""
+                    },
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Clear input",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                Spacer(Modifier.size(4.dp))
+            }
+
+            if (isRunning && currentText.isBlank()) {
+                if (onDetach != null) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onDetach()
+                            }),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Schedule,
+                                contentDescription = "Detach to background",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(17.dp),
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.size(4.dp))
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onStop()
+                        }),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.Stop,
+                            contentDescription = "Stop",
+                            tint = MaterialTheme.colorScheme.surface,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
+                }
+            } else if (currentText.isBlank() && !hasAttachments) {
+                if (lastUserPrompt != null && onRecallLastPrompt != null) {
+                    IconButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onRecallLastPrompt()
+                        },
+                        modifier = Modifier.size(30.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Edit,
+                            contentDescription = "Edit last prompt",
+                            tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.75f),
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .clickable(enabled = enabled) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenMentions()
+                        },
+                ) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                        Text(
+                            text = "@",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.size(4.dp))
+
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onLaunchMic()
+                        },
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.Mic,
+                            contentDescription = "Voice prompt",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            } else {
+                Surface(
+                    shape = CircleShape,
+                    color = if (canSend) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .clickable(enabled = canSend) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            val raw = textState.text
+                            if (raw.trim().equals("/detach", ignoreCase = true) && onDetach != null) {
+                                textState.text = ""
+                                onDetach()
+                            } else {
+                                val toSend = raw.ifBlank {
+                                    if (hasAttachments) "Please inspect the attached file(s)." else ""
+                                }
+                                if (toSend.isNotBlank()) {
+                                    textState.text = ""
+                                    onSend(toSend)
+                                }
+                            }
+                        },
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.ArrowUpward,
+                            contentDescription = if (isRunning) "Queue task" else "Send",
+                            tint = if (canSend) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1503,9 +1507,7 @@ private fun MentionChip(
 }
 
 private fun attachmentName(context: Context, uri: Uri): String =
-    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-        ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
-        ?: uri.lastPathSegment.orEmpty().substringAfterLast('/')
+    uri.resolveDisplayName(context)
 
 @Composable
 private fun QuickActionPill(

@@ -32,7 +32,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -40,7 +39,9 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import digital.vmstudio.code.core.common.preferences.ThemePreference
 import digital.vmstudio.code.core.ui.component.VmCard
+import digital.vmstudio.code.core.ui.theme.VmColorPalette
 import digital.vmstudio.code.core.ui.theme.VmTheme
+import digital.vmstudio.code.core.ui.theme.contrastOnColor
 import kotlin.math.roundToInt
 
 private data class ColorPreset(val hex: String?, val label: String, val previewColor: Color)
@@ -59,15 +60,9 @@ private val ChatBubbleColors = listOf(
 
 private val ProjectAccentColors = listOf(
     ColorPreset(null, "Auto (By Source)", Color(0xFF6366F1)),
-    ColorPreset("#8957E5", "GitHub Violet", Color(0xFF8957E5)),
-    ColorPreset("#10B981", "Terminal Emerald", Color(0xFF10B981)),
-    ColorPreset("#0284C7", "Electric Azure", Color(0xFF0284C7)),
-    ColorPreset("#F59E0B", "Android Amber", Color(0xFFF59E0B)),
-    ColorPreset("#06B6D4", "Cyber Cyan", Color(0xFF06B6D4)),
-    ColorPreset("#EC4899", "Electric Pink", Color(0xFFEC4899)),
-    ColorPreset("#EF4444", "Crimson Red", Color(0xFFEF4444)),
-    ColorPreset("#F97316", "Sunset Orange", Color(0xFFF97316)),
-)
+) + VmColorPalette.Accents.map {
+    ColorPreset(it.hex, it.name, VmColorPalette.parseHexColor(it.hex))
+}
 
 @Composable
 fun AppearanceSettingsScreen(
@@ -149,20 +144,9 @@ fun AppearanceSettingsScreen(
                 Spacer(Modifier.height(12.dp))
 
                 // Live Preview Bubble
-                val activeBubbleColor = state.preferences.chatBubbleColorHex?.let { hex ->
-                    try {
-                        val cleanHex = hex.trim().removePrefix("#")
-                        val fullHex = if (cleanHex.length == 6) "FF$cleanHex" else cleanHex
-                        Color(fullHex.toLong(16))
-                    } catch (_: Exception) {
-                        Color(0xFF1E1F23)
-                    }
-                } ?: Color(0xFF1E1F23)
-                val bubbleContentColor = if (activeBubbleColor.luminance() > 0.179f) {
-                    Color(0xFF111827)
-                } else {
-                    Color(0xFFF3F4F6)
-                }
+                val activeBubbleColor = VmColorPalette.tryParseHexOrNull(state.preferences.chatBubbleColorHex)
+                    ?: Color(0xFF1E1F23)
+                val bubbleContentColor = activeBubbleColor.contrastOnColor()
 
                 Box(
                     modifier = Modifier.fillMaxWidth(),
@@ -235,15 +219,8 @@ fun AppearanceSettingsScreen(
                 Spacer(Modifier.height(12.dp))
 
                 // Live Preview Project Badge
-                val activeProjectColor = state.preferences.defaultProjectColorHex?.let { hex ->
-                    try {
-                        val cleanHex = hex.trim().removePrefix("#")
-                        val fullHex = if (cleanHex.length == 6) "FF$cleanHex" else cleanHex
-                        Color(fullHex.toLong(16))
-                    } catch (_: Exception) {
-                        Color(0xFF6366F1)
-                    }
-                } ?: Color(0xFF6366F1)
+                val activeProjectColor = VmColorPalette.tryParseHexOrNull(state.preferences.defaultProjectColorHex)
+                    ?: Color(0xFF6366F1)
 
                 Surface(
                     color = activeProjectColor.copy(alpha = 0.12f),

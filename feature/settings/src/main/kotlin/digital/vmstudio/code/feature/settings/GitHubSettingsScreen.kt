@@ -85,7 +85,6 @@ fun GitHubSettingsScreen(
     @Suppress("DEPRECATION")
     val clipboardManager = LocalClipboardManager.current
     var tokenDraft by remember { mutableStateOf("") }
-    var tokenVisible by remember { mutableStateOf(false) }
     var showAdvancedToken by remember { mutableStateOf(false) }
     var syncingProject by remember { mutableStateOf<PhoneClonedProject?>(null) }
     var commitMessageInput by remember { mutableStateOf("Update files via X-Codes on phone") }
@@ -942,35 +941,11 @@ fun GitHubSettingsScreen(
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
-                            OutlinedTextField(
+                            digital.vmstudio.code.core.ui.component.VmSecretField(
                                 value = tokenDraft,
                                 onValueChange = { tokenDraft = it },
-                                placeholder = { Text("ghp_xxxxxxxxxxxxxxxxxxxx", color = MaterialTheme.colorScheme.onSurfaceVariant) },
-                                singleLine = true,
-                                visualTransformation = if (tokenVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                                trailingIcon = {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        IconButton(onClick = { tokenVisible = !tokenVisible }) {
-                                            Icon(
-                                                imageVector = if (tokenVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.size(18.dp),
-                                            )
-                                        }
-                                        IconButton(onClick = {
-                                            clipboardManager.getText()?.text?.let { tokenDraft = it.trim() }
-                                        }) {
-                                            Icon(
-                                                imageVector = Icons.Default.ContentPaste,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.size(18.dp),
-                                            )
-                                        }
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth(),
+                                placeholder = "ghp_xxxxxxxxxxxxxxxxxxxx",
+                                showPasteButton = true,
                                 shape = RoundedCornerShape(10.dp),
                             )
                             Surface(

@@ -46,6 +46,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import digital.vmstudio.code.core.ui.theme.VmColorPalette
+import digital.vmstudio.code.core.ui.theme.contrastOnColor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -371,22 +373,12 @@ internal fun TranscriptRow(
         ) {
             val defaultBubbleColor = MaterialTheme.colorScheme.primaryContainer
             val defaultTextColor = MaterialTheme.colorScheme.onPrimaryContainer
-            val hasCustomColor = !chatBubbleColorHex.isNullOrBlank()
-            val bubbleColor = remember(chatBubbleColorHex, defaultBubbleColor) {
-                if (hasCustomColor) {
-                    try {
-                        val clean = chatBubbleColorHex.trim().removePrefix("#")
-                        val full = if (clean.length == 6) "FF$clean" else clean
-                        Color(full.toLong(16))
-                    } catch (_: Exception) {
-                        defaultBubbleColor
-                    }
-                } else {
-                    defaultBubbleColor
-                }
+            val parsedColor = remember(chatBubbleColorHex) {
+                VmColorPalette.tryParseHexOrNull(chatBubbleColorHex)
             }
-            val bubbleTextColor = if (hasCustomColor) {
-                if (bubbleColor.luminance() > 0.179f) Color(0xFF111827) else Color(0xFFF3F4F6)
+            val bubbleColor = parsedColor ?: defaultBubbleColor
+            val bubbleTextColor = if (parsedColor != null) {
+                parsedColor.contrastOnColor()
             } else {
                 defaultTextColor
             }
@@ -1158,17 +1150,6 @@ private fun AssistantReply(text: String) {
         }
     }
 
-    var cleanTtsText by remember(text) { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(text) {
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-            cleanTtsText = text
-                .replace(Regex("[#*`_~>\\[\\]]"), "")
-                .replace(Regex("\\(https?://[^)]+\\)"), "")
-                .take(1500)
-        }
-    }
-
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1202,7 +1183,7 @@ private fun AssistantReply(text: String) {
                         ttsInstance?.stop()
                         isSpeaking = false
                     } else {
-                        val speechText = cleanTtsText ?: text.take(500)
+                        val speechText = stripMarkdownForSpeech(text)
                         if (ttsInstance == null) {
                             ttsInstance = TextToSpeech(context) { status ->
                                 if (status == TextToSpeech.SUCCESS) {
@@ -1303,6 +1284,15 @@ private fun RunStatusRow(label: String) {
 
 private const val RUN_STATUS_KEY = "run-status"
 private const val ONE_SECOND_MILLIS = 1_000L
+
+private val TTS_MARKUP_REGEX = Regex("[#*`_~>\\[\\]]")
+private val TTS_URL_REGEX = Regex("\\(https?://[^)]+\\)")
+
+private fun stripMarkdownForSpeech(text: String): String = text
+    .take(2000)
+    .replace(TTS_MARKUP_REGEX, "")
+    .replace(TTS_URL_REGEX, "")
+    .take(1500)
 
 /**
  * Keeps the newest output in view while the user is reading at the bottom, also

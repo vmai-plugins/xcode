@@ -15,6 +15,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
@@ -62,6 +63,7 @@ internal fun FilesTopBar(
     onBack: () -> Unit,
     onOpenMenu: (() -> Unit)?,
     onUpload: () -> Unit,
+    onMountPhoneFolder: () -> Unit = {},
     viewModel: FilesViewModel,
 ) {
     TopAppBar(
@@ -102,6 +104,7 @@ internal fun FilesTopBar(
                     state = state,
                     onSearch = { onSearchChange(true, search.query) },
                     onUpload = onUpload,
+                    onMountPhoneFolder = onMountPhoneFolder,
                     viewModel = viewModel,
                 )
             }
@@ -213,6 +216,7 @@ private fun FolderActions(
     state: FilesUiState,
     onSearch: () -> Unit,
     onUpload: () -> Unit,
+    onMountPhoneFolder: () -> Unit,
     viewModel: FilesViewModel,
 ) {
     var addExpanded by remember { mutableStateOf(false) }
@@ -249,6 +253,14 @@ private fun FolderActions(
                 onClick = {
                     addExpanded = false
                     onUpload()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Mount phone folder") },
+                leadingIcon = { Icon(Icons.Default.FolderOpen, contentDescription = null) },
+                onClick = {
+                    addExpanded = false
+                    onMountPhoneFolder()
                 },
             )
         }

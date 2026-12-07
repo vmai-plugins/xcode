@@ -13,6 +13,11 @@ import digital.vmstudio.code.core.database.entity.ServerEnvironment
 import digital.vmstudio.code.core.database.entity.SshAuthMethod
 import digital.vmstudio.code.core.network.http.RetryPolicy
 import digital.vmstudio.code.core.network.http.VmHttpClient
+import digital.vmstudio.code.core.network.json.VmLenientJson
+import digital.vmstudio.code.core.network.json.jsonInt
+import digital.vmstudio.code.core.network.json.jsonLong
+import digital.vmstudio.code.core.network.json.jsonLooseString
+import digital.vmstudio.code.core.common.preferences.UserPreferences
 import digital.vmstudio.code.core.security.model.Secret
 import digital.vmstudio.code.core.security.model.SecretType
 import digital.vmstudio.code.core.security.store.SecureCredentialStore
@@ -21,6 +26,8 @@ import digital.vmstudio.code.core.ssh.model.ServerDraft
 import digital.vmstudio.code.core.ssh.repository.ServerRepository
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -158,7 +165,10 @@ class VmProjectHubClient @Inject constructor(
     private val hubCredentialManager: HubCredentialManager,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
-    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val json = VmLenientJson
+    private val lastChatsSyncMillis = java.util.concurrent.atomic.AtomicLong(0L)
+    private val lastFleetSyncMillis = java.util.concurrent.atomic.AtomicLong(0L)
+    private val chatsSyncMutex = Mutex()
 
     suspend fun getEffectiveHubKey(): String? {
         val preferences = preferencesRepository.preferences.first()
@@ -821,9 +831,27 @@ class VmProjectHubClient @Inject constructor(
      * Downloads and restores all conversations from the VPS companion hub into Room SQLite.
      * Preserves locally modified conversations while hydrating missing ones after a fresh install.
      */
-    suspend fun syncAllChatsFromServer(): VmResult<Int> = withContext(ioDispatcher) {
+    suspend fun syncAllChatsFromServer(force: Boolean = false): VmResult<Int> = withContext(ioDispatcher) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastChatsSyncMillis.get() < SYNC_COOLDOWN_MILLIS) {
+            return@withContext VmResult.Success(0)
+        }
+        chatsSyncMutex.withLock {
+            val lockedNow = System.currentTimeMillis()
+            if (!force && lockedNow - lastChatsSyncMillis.get() < SYNC_COOLDOWN_MILLIS) {
+                return@withLock VmResult.Success(0)
+            }
+            val result = syncAllChatsInternal()
+            if (result is VmResult.Success) {
+                lastChatsSyncMillis.set(System.currentTimeMillis())
+            }
+            result
+        }
+    }
+
+    private suspend fun syncAllChatsInternal(): VmResult<Int> {
         val hubKey = getEffectiveHubKey()
-            ?: return@withContext VmResult.Failure(VmError.Authentication("Device is not paired with VM Project Hub. Enter your Hub Pairing Key in Connectors."))
+            ?: return VmResult.Failure(VmError.Authentication("Device is not paired with VM Project Hub. Enter your Hub Pairing Key in Connectors."))
 
         val baseUrl = getEffectiveHubBaseUrl()
         val listRequest = Request.Builder()
@@ -836,11 +864,11 @@ class VmProjectHubClient @Inject constructor(
             .build()
 
         val listResult = httpClient.execute(listRequest, RetryPolicy(maxAttempts = 2))
-        if (listResult is VmResult.Failure) return@withContext listResult
+        if (listResult is VmResult.Failure) return listResult
 
         val jsonArray = runCatching {
             json.parseToJsonElement((listResult as VmResult.Success).value) as? JsonArray
-        }.getOrNull() ?: return@withContext VmResult.Success(0)
+        }.getOrNull() ?: return VmResult.Success(0)
 
         var restoredCount = 0
 
@@ -914,7 +942,7 @@ class VmProjectHubClient @Inject constructor(
             }
         }
 
-        VmResult.Success(restoredCount)
+        return VmResult.Success(restoredCount)
     }
 
     /**
@@ -1050,9 +1078,18 @@ class VmProjectHubClient @Inject constructor(
         }
     }
 
-    suspend fun syncFleetToLocalRepositories(): VmResult<Int> = withContext(ioDispatcher) {
-        val nodesResult = fetchClusterNodes()
-        val nodes = if (nodesResult is VmResult.Success) nodesResult.value else emptyList()
+    suspend fun syncFleetToLocalRepositories(
+        cachedNodes: List<ClusterNode>? = null,
+        force: Boolean = false,
+    ): VmResult<Int> = withContext(ioDispatcher) {
+        val now = System.currentTimeMillis()
+        if (!force && cachedNodes == null && now - lastFleetSyncMillis.get() < SYNC_COOLDOWN_MILLIS) {
+            return@withContext VmResult.Success(0)
+        }
+        val nodes = cachedNodes ?: when (val nodesResult = fetchClusterNodes()) {
+            is VmResult.Success -> nodesResult.value
+            is VmResult.Failure -> emptyList()
+        }
 
         var count = 0
         val existingServers = try {
@@ -1156,6 +1193,7 @@ class VmProjectHubClient @Inject constructor(
             }
         }
 
+        lastFleetSyncMillis.set(System.currentTimeMillis())
         VmResult.Success(count)
     }
 
@@ -1190,22 +1228,16 @@ class VmProjectHubClient @Inject constructor(
     }
 
     companion object {
-        const val HUB_BASE_URL = "https://vmstudio.digital/wp-json/xcodes/v1"
-        const val FALLBACK_HUB_BASE_URL = "https://apps.vmstudio.digital/wp-json/xcodes/v1"
-        private const val DEFAULT_HUB_BASE_URL = "https://vmstudio.digital/wp-json/xcodes/v1"
+        const val HUB_BASE_URL = UserPreferences.DEFAULT_HUB_BASE_URL
+        const val FALLBACK_HUB_BASE_URL = UserPreferences.FALLBACK_HUB_BASE_URL
+        private const val DEFAULT_HUB_BASE_URL = UserPreferences.DEFAULT_HUB_BASE_URL
+        private const val SYNC_COOLDOWN_MILLIS = 60_000L
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     }
 }
 
-private fun JsonObject.str(key: String): String? =
-    (this[key] as? JsonPrimitive)?.content?.takeUnless { it == "null" }
+private fun JsonObject.str(key: String): String? = jsonLooseString(key)
 
-private fun JsonObject.int(key: String): Int? {
-    val raw = (this[key] as? JsonPrimitive)?.content ?: return null
-    return raw.toIntOrNull() ?: raw.toDoubleOrNull()?.toInt()
-}
+private fun JsonObject.int(key: String): Int? = jsonInt(key)
 
-private fun JsonObject.long(key: String): Long? {
-    val raw = (this[key] as? JsonPrimitive)?.content ?: return null
-    return raw.toLongOrNull() ?: raw.toDoubleOrNull()?.toLong()
-}
+private fun JsonObject.long(key: String): Long? = jsonLong(key)

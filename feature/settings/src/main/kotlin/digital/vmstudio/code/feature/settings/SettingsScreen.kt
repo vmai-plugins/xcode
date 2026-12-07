@@ -272,15 +272,15 @@ fun SettingsScreen(
             }
         }
 
-        // --- 3. Infrastructure & Activity Hub ---
-        item { ModernSectionHeader(title = "Infrastructure & Activity") }
+        // --- 3. Infrastructure & Activity ---
+        item { ModernSectionHeader(title = "Infrastructure & Targets") }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 ModernSettingsRow(
-                    title = "Servers (SSH & PC)",
-                    description = "Manage PC, VPS, SSH keys, passwords, and OpenSSH terminal connections",
+                    title = "Targets (Phone VPS · SSH · PC)",
+                    description = "Configure on-device Termux Phone VPS (:8022), remote Linux VPS, and PC SSH connections",
                     icon = Icons.Default.Dns,
-                    badgeText = "SSH & PC",
+                    badgeText = "Phone & SSH",
                     iconColor = Color(0xFF10B981),
                     onClick = onOpenServers,
                 )
@@ -419,26 +419,11 @@ fun SettingsScreen(
                         onClick = onOpenEditor,
                     )
                     ModernSettingsRow(
-                        title = "Remote Servers & SSH",
-                        description = "Manage PC, VPS, SSH keys, passwords, and OpenSSH terminal connections",
-                        icon = Icons.Default.Dns,
-                        badgeText = "SSH",
-                        iconColor = Color(0xFF10B981),
-                        onClick = onOpenServers,
-                    )
-                    ModernSettingsRow(
                         title = "Hardware Keystore & Security",
                         description = "Biometric lock, encrypted credentials, erase secrets",
                         icon = Icons.Default.Security,
                         iconColor = Color(0xFFF59E0B),
                         onClick = onOpenSecurity,
-                    )
-                    ModernSettingsRow(
-                        title = "Activity & Audit Timeline",
-                        description = "Audit trail of agent runs, server actions, file transfers & tasks",
-                        icon = Icons.Default.History,
-                        iconColor = Color(0xFF38BDF8),
-                        onClick = onOpenActivityTimeline,
                     )
                     ModernSettingsRow(
                         title = "Export Diagnostics",

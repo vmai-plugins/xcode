@@ -1,6 +1,7 @@
 package digital.vmstudio.code.core.ai.omniroute
 
-import kotlinx.serialization.json.Json
+import digital.vmstudio.code.core.network.json.VmLenientJson
+import digital.vmstudio.code.core.network.json.jsonString
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -12,7 +13,7 @@ import kotlinx.serialization.json.JsonPrimitive
  */
 object GatewayModelPricing {
 
-    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val json = VmLenientJson
 
     /**
      * The ids a `GET /v1/models` body marks as free: an explicit flag (`free`,
@@ -29,7 +30,7 @@ object GatewayModelPricing {
         return array.mapNotNull { element ->
             when (element) {
                 is JsonObject -> {
-                    val id = element.string("id") ?: element.string("name") ?: return@mapNotNull null
+                    val id = element.jsonString("id") ?: element.jsonString("name") ?: return@mapNotNull null
                     id.takeIf { isFreeEntry(element) || isFreeModelId(id) }
                 }
                 is JsonPrimitive -> element.takeIf { it.isString }?.content?.takeIf(::isFreeModelId)
@@ -80,12 +81,12 @@ object GatewayModelPricing {
             (entry[key] as? JsonPrimitive)?.content?.toBooleanStrictOrNull() == true
         }
         val tier = listOf("tier", "plan", "pricing_tier").any { key ->
-            entry.string(key)?.equals("free", ignoreCase = true) == true
+            entry.jsonString(key)?.equals("free", ignoreCase = true) == true
         }
         val tagged = (entry["tags"] as? JsonArray)?.any {
             (it as? JsonPrimitive)?.content?.equals("free", ignoreCase = true) == true
         } == true
-        val owner = (entry.string("owned_by") ?: entry.string("provider"))?.lowercase()?.trim()
+        val owner = (entry.jsonString("owned_by") ?: entry.jsonString("provider"))?.lowercase()?.trim()
         val freeOwner = owner != null && owner in FREE_PROVIDER_OWNERS
         val pricing = entry["pricing"] as? JsonObject
         val zeroOpenRouter = pricing != null && listOf("prompt", "completion").all { key ->
@@ -96,7 +97,4 @@ object GatewayModelPricing {
         }
         return flag || tier || tagged || freeOwner || zeroOpenRouter || zeroOmniRoute
     }
-
-    private fun JsonObject.string(key: String): String? =
-        (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
 }

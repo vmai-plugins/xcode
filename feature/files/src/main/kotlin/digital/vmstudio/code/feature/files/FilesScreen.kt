@@ -111,6 +111,17 @@ fun FilesScreen(
     val uploadPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         uri?.let(viewModel::upload)
     }
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+            }
+            viewModel.mountLocalFolder("${uri}!/")
+        }
+    }
 
     fun goBack() {
         when {
@@ -140,6 +151,7 @@ fun FilesScreen(
                 onBack = ::goBack,
                 onOpenMenu = onOpenMenu,
                 onUpload = { uploadPicker.launch("*/*") },
+                onMountPhoneFolder = { folderPicker.launch(null) },
                 viewModel = viewModel,
             )
         },

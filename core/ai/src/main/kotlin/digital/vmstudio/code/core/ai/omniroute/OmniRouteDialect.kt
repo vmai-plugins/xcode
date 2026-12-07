@@ -1,7 +1,9 @@
 package digital.vmstudio.code.core.ai.omniroute
 
+import digital.vmstudio.code.core.network.json.VmLenientJson
+import digital.vmstudio.code.core.network.json.jsonLong
+import digital.vmstudio.code.core.network.json.jsonString
 import digital.vmstudio.code.core.security.model.Secret
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -47,7 +49,7 @@ enum class OmniRouteDialect {
  */
 object ChatStreamDecoder {
 
-    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val json = VmLenientJson
 
     data class DecodedChunk(
         val textDelta: String? = null,
@@ -80,8 +82,8 @@ object ChatStreamDecoder {
             val u = (root["usage"] as? JsonObject)
                 ?: ((root["message"] as? JsonObject)?.get("usage") as? JsonObject)
             if (u != null) {
-                val input = u.long("input_tokens") ?: u.long("prompt_tokens")
-                val output = u.long("output_tokens") ?: u.long("completion_tokens")
+                val input = u.jsonLong("input_tokens") ?: u.jsonLong("prompt_tokens")
+                val output = u.jsonLong("output_tokens") ?: u.jsonLong("completion_tokens")
                 if (input != null || output != null) {
                     (input ?: 0L) to (output ?: 0L)
                 } else null
@@ -133,8 +135,8 @@ object ChatStreamDecoder {
             ?: return null
 
         // Anthropic names them input/output; OpenAI names them prompt/completion.
-        val input = usage.long("input_tokens") ?: usage.long("prompt_tokens")
-        val output = usage.long("output_tokens") ?: usage.long("completion_tokens")
+        val input = usage.jsonLong("input_tokens") ?: usage.jsonLong("prompt_tokens")
+        val output = usage.jsonLong("output_tokens") ?: usage.jsonLong("completion_tokens")
         if (input == null && output == null) return null
         return (input ?: 0L) to (output ?: 0L)
     }
@@ -146,7 +148,7 @@ object ChatStreamDecoder {
     fun nextModelsCursor(body: String): String? {
         val root = runCatching { json.parseToJsonElement(body) }.getOrNull() as? JsonObject ?: return null
         val hasMore = (root["has_more"] as? JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: false
-        return if (hasMore) root.string("last_id") else null
+        return if (hasMore) root.jsonString("last_id") else null
     }
 
     /** Model ids from a `GET /v1/models` body. Both dialects use `data[].id`. */
@@ -161,7 +163,7 @@ object ChatStreamDecoder {
 
         return array.mapNotNull { element ->
             when (element) {
-                is JsonObject -> (element.string("id") ?: element.string("name"))
+                is JsonObject -> (element.jsonString("id") ?: element.jsonString("name"))
                     ?.takeUnless { isNonChatModel(it, element) }
                 is JsonPrimitive -> element.takeIf { it.isString }?.content
                     ?.takeUnless { isNonChatModel(it, null) }
@@ -176,7 +178,7 @@ object ChatStreamDecoder {
      * default. Uses the entry's own type when the gateway gives one.
      */
     internal fun isNonChatModel(id: String, entry: JsonObject?): Boolean {
-        val type = entry?.string("type") ?: entry?.string("object_type") ?: entry?.string("mode")
+        val type = entry?.jsonString("type") ?: entry?.jsonString("object_type") ?: entry?.jsonString("mode")
         if (type != null && type.lowercase() in NON_CHAT_TYPES) return true
         return NON_CHAT_ID.containsMatchIn(id.lowercase())
     }
@@ -197,12 +199,12 @@ object ChatStreamDecoder {
     private fun anthropicDelta(root: JsonObject): String? {
         // content_block_delta carries {"delta":{"type":"text_delta","text":"..."}}
         val delta = root["delta"] as? JsonObject ?: return null
-        return delta.string("text")
+        return delta.jsonString("text")
     }
 
     private fun anthropicReasoning(root: JsonObject): String? {
         val delta = root["delta"] as? JsonObject ?: return null
-        return if (delta.string("type") == "thinking_delta") delta.string("thinking") else null
+        return if (delta.jsonString("type") == "thinking_delta") delta.jsonString("thinking") else null
     }
 
     private fun openAiDelta(root: JsonObject): String? {
@@ -210,26 +212,36 @@ object ChatStreamDecoder {
         val first = choices.firstOrNull() as? JsonObject ?: return null
         // Streaming uses `delta`; a non-streamed response uses `message`.
         val holder = first["delta"] as? JsonObject ?: first["message"] as? JsonObject
-        return holder?.string("content")
+        return holder?.jsonString("content")
     }
 
     private fun openAiReasoning(root: JsonObject): String? {
         val choices = root["choices"] as? JsonArray ?: return null
         val first = choices.firstOrNull() as? JsonObject ?: return null
         val holder = first["delta"] as? JsonObject ?: first["message"] as? JsonObject
-        return holder?.string("reasoning_content")
-            ?: holder?.string("reasoning")
-            ?: holder?.string("thought")
-            ?: holder?.string("thinking")
+        return holder?.jsonString("reasoning_content")
+            ?: holder?.jsonString("reasoning")
+            ?: holder?.jsonString("thought")
+            ?: holder?.jsonString("thinking")
     }
 
 }
 
-private fun JsonObject.string(key: String): String? =
-    (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
-
-private fun JsonObject.long(key: String): Long? =
-    (this[key] as? JsonPrimitive)?.content?.toLongOrNull()
+/**
+ * Shared alias remapping so free/reasoning presets automatically resolve to a
+ * tool-capable route when workspace tools are enabled.
+ */
+internal fun resolveToolCapableModel(
+    model: String,
+    fallbackModel: String? = null,
+    availableModelIds: Collection<String> = emptyList(),
+): String = when {
+    model == "auto/best-free" || model == "best-free" ->
+        fallbackModel ?: if ("auto/coding:free" in availableModelIds) "auto/coding:free" else "auto/best-coding"
+    model == "auto/best-reasoning" || model == "best-reasoning" || model.endsWith("reasoning") ->
+        "auto/best-coding"
+    else -> model
+}
 
 private const val ANTHROPIC_VERSION = "2023-06-01"
 

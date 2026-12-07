@@ -43,6 +43,8 @@ sealed class VmDestination(val route: String) {
 
     data object SettingsAbout : VmDestination("settings/about")
 
+    data object GitHubSettings : VmDestination("settings/github")
+
     /** Every stored conversation, with delete; the drawer only shows the latest few. */
     data object Chats : VmDestination("chats")
 
@@ -187,6 +189,31 @@ sealed class VmDestination(val route: String) {
                 return "browser?$ARG_URL=$encoded"
             }
         }
+    }
+
+    companion object {
+        fun isChatRoute(route: String?): Boolean = route != null && (
+            route == GeneralChat.route ||
+                route == AgentConversation.ROUTE_PATTERN ||
+                route.startsWith("agent/conversations") ||
+                route == ServerAgent.ROUTE_PATTERN ||
+                (route.startsWith("servers/") && route.contains("/agent"))
+            )
+
+        val DRAWER_ROUTES: Set<String> = setOf(
+            NewChat.route,
+            GeneralChat.route,
+            AgentConversation.ROUTE_PATTERN,
+            ServerAgent.ROUTE_PATTERN,
+            Projects.route,
+            Files.route,
+            Servers.route,
+            Tasks.route,
+            Connectors.route,
+            ActivityTimeline.route,
+            Settings.route,
+            Chats.route,
+        )
     }
 }
 

@@ -23,6 +23,7 @@ import javax.inject.Inject
 
 enum class ServerPreset {
     CLOUD_VPS,
+    PHONE_VPS,
     WINDOWS_PC,
     MAC_LINUX_PC,
 }
@@ -127,6 +128,17 @@ class ServerEditViewModel @Inject constructor(
     fun applyPreset(preset: ServerPreset) {
         _uiState.update { it.copy(selectedPreset = preset) }
         when (preset) {
+            ServerPreset.PHONE_VPS -> updateDraft { draft ->
+                val cfg = digital.vmstudio.code.core.common.format.PhoneVpsConfig
+                draft.copy(
+                    name = if (draft.name.isBlank() || draft.name.startsWith("Cloud") || draft.name.startsWith("Personal") || draft.name.startsWith("Linux") || draft.name.startsWith("Server")) cfg.DEFAULT_NAME else draft.name,
+                    host = if (draft.host.isBlank()) cfg.HOST else draft.host,
+                    port = cfg.PORT.toString(),
+                    preferredShell = cfg.DEFAULT_SHELL,
+                    defaultDirectory = if (draft.defaultDirectory.isBlank() || draft.defaultDirectory == "/root" || draft.defaultDirectory.contains(":")) cfg.DEFAULT_HOME else draft.defaultDirectory,
+                    environment = ServerEnvironment.DEVELOPMENT,
+                )
+            }
             ServerPreset.WINDOWS_PC -> updateDraft { draft ->
                 draft.copy(
                     name = if (draft.name.isBlank() || draft.name.startsWith("Linux") || draft.name.startsWith("Server")) "Personal PC (Windows)" else draft.name,

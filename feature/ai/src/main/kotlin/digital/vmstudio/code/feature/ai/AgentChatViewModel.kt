@@ -43,6 +43,7 @@ import digital.vmstudio.code.core.security.store.SecureCredentialStore
 import digital.vmstudio.code.core.sftp.fs.RemoteFileSystem
 import digital.vmstudio.code.core.ssh.repository.ServerRepository
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -52,6 +53,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
@@ -265,6 +267,7 @@ class AgentChatViewModel @Inject constructor(
 
     /** Until then the run list is re-read even though nothing is listed as running yet. */
     private var hasLoadedGithubRepositories = false
+    private var scannedGitServerId: String? = null
     private val itemCounter = AtomicLong(0L)
     /** Atomic to prevent race between background polling and user-initiated refresh */
     private val listRunsUntil = AtomicLong(0L)
@@ -287,9 +290,6 @@ class AgentChatViewModel @Inject constructor(
 
     init {
         applyStoredDefaults()
-        viewModelScope.launch {
-            loadGithubRepositories()
-        }
         viewModelScope.launch {
             projectRepository.observeAll().collect { projects ->
                 _uiState.update { it.copy(availableProjects = projects) }
@@ -323,15 +323,9 @@ class AgentChatViewModel @Inject constructor(
         // Live model sync: refresh the gateway's list whenever the chat opens on a
         // stale one. A failure here is silent; an explicit sync reports it.
         viewModelScope.launch { modelCatalog.syncIfStale() }
-        viewModelScope.launch { refreshClusterNodes() }
         viewModelScope.launch {
-            try {
-                projectHubClient.syncAllChatsFromServer()
-            } catch (c: kotlinx.coroutines.CancellationException) {
-                throw c
-            } catch (e: Exception) {
-                VmLog.w(LogCategory.AI, TAG, "Background sync all chats failed", e)
-            }
+            if (existingConversationId != null) delay(400L)
+            refreshClusterNodes()
         }
         when {
             // Reopening a stored conversation: its own directory and session id are
@@ -345,13 +339,14 @@ class AgentChatViewModel @Inject constructor(
                 viewModelScope.launch {
                     val activeServers = serverRepository.servers.first()
                     val currentSrv = activeServers.firstOrNull { it.id == serverId }
-                    val isCurrentServerLan = currentSrv != null && (
+                    val isPhoneVps = currentSrv != null && (currentSrv.host == "127.0.0.1" || currentSrv.host.equals("localhost", ignoreCase = true))
+                    val isCurrentServerLan = !isPhoneVps && currentSrv != null && (
                         currentSrv.host.startsWith("192.168.") ||
                         currentSrv.name.contains("Laptop", ignoreCase = true) ||
                         currentSrv.host.startsWith("10.") ||
                         currentSrv.host.startsWith("172.")
                     )
-                    if (isLinux && (serverId == null || RemoteFileSystem.isLocalServer(serverId) || isCurrentServerLan)) {
+                    if (isLinux && !isPhoneVps && (serverId == null || RemoteFileSystem.isLocalServer(serverId) || isCurrentServerLan)) {
                         val vpsServerId = activeServers.firstOrNull { it.host == "200.234.41.231" || it.host.contains("vmstudio", ignoreCase = true) }?.id
                             ?: activeServers.firstOrNull { !RemoteFileSystem.isLocalServer(it.id) && !it.host.startsWith("192.168.") }?.id
                         if (vpsServerId != null) {
@@ -375,16 +370,22 @@ class AgentChatViewModel @Inject constructor(
                         }
                     }
                 }
+                scanServerGitRepos()
             }
         }
         refreshBackgroundRuns()
-        scanServerGitRepos()
-        
         startPolling()
+    }
+
+    fun scanServerGitReposIfNeeded() {
+        val srv = _uiState.value.serverId ?: return
+        if (scannedGitServerId == srv || _uiState.value.isDiscoveringGitRepos) return
+        scanServerGitRepos()
     }
 
     fun scanServerGitRepos() {
         val srv = _uiState.value.serverId ?: return
+        scannedGitServerId = srv
         gitDiscoveryJob?.cancel()
         gitDiscoveryJob = viewModelScope.launch {
             _uiState.update {
@@ -522,11 +523,13 @@ class AgentChatViewModel @Inject constructor(
     private fun restoreConversation(conversationId: String) {
         viewModelScope.launch {
             val stored = conversations.get(conversationId) ?: return@launch
-            // Chats saved before tool ids were made unique can repeat one; each row
-            // still needs its own key or reopening the chat crashes the list.
-            val seen = mutableSetOf<String>()
-            val restored = conversations.transcript(conversationId)
-                .map { it.toTranscriptItem(::nextId, seen) }
+            val rawEntries = conversations.transcript(conversationId)
+            val restored = withContext(Dispatchers.Default) {
+                // Chats saved before tool ids were made unique can repeat one; each row
+                // still needs its own key or reopening the chat crashes the list.
+                val seen = mutableSetOf<String>()
+                rawEntries.map { it.toTranscriptItem(::nextId, seen) }
+            }
             val modelToRestore = stored.modelId.takeIf { it.isNotBlank() }
 
             val workingDir = stored.workingDirectory ?: _uiState.value.workingDirectory
@@ -534,7 +537,8 @@ class AgentChatViewModel @Inject constructor(
             val activeServers = serverRepository.servers.first()
             val candidateServerId = _uiState.value.serverId ?: stored.serverId
             val candidateServer = activeServers.firstOrNull { it.id == candidateServerId }
-            val isCandidateServerLan = candidateServer != null && (
+            val isPhoneVps = candidateServer != null && (candidateServer.host == "127.0.0.1" || candidateServer.host.equals("localhost", ignoreCase = true))
+            val isCandidateServerLan = !isPhoneVps && candidateServer != null && (
                 candidateServer.host.startsWith("192.168.") ||
                 candidateServer.name.contains("Laptop", ignoreCase = true) ||
                 candidateServer.host.startsWith("10.") ||
@@ -543,7 +547,7 @@ class AgentChatViewModel @Inject constructor(
             val vpsServerId = activeServers.firstOrNull { it.host == "200.234.41.231" || it.host.contains("vmstudio", ignoreCase = true) }?.id
                 ?: activeServers.firstOrNull { !RemoteFileSystem.isLocalServer(it.id) && !it.host.startsWith("192.168.") }?.id
 
-            val effectiveServerId = if (isLinux && (candidateServerId == null || RemoteFileSystem.isLocalServer(candidateServerId) || isCandidateServerLan)) {
+            val effectiveServerId = if (isLinux && !isPhoneVps && (candidateServerId == null || RemoteFileSystem.isLocalServer(candidateServerId) || isCandidateServerLan)) {
                 vpsServerId ?: candidateServerId
             } else {
                 candidateServerId
@@ -783,7 +787,9 @@ class AgentChatViewModel @Inject constructor(
                     chatBubbleColorHex = prefs.chatBubbleColorHex,
                 )
             }
-            checkHealth()
+            if (existingConversationId == null) {
+                checkHealth()
+            }
         }
     }
 
@@ -1322,11 +1328,11 @@ class AgentChatViewModel @Inject constructor(
             when (val res = projectHubClient.fetchClusterNodes()) {
                 is digital.vmstudio.code.core.common.result.VmResult.Success -> {
                     _uiState.update { it.copy(clusterNodes = res.value) }
-                    projectHubClient.syncFleetToLocalRepositories()
+                    projectHubClient.syncFleetToLocalRepositories(cachedNodes = res.value)
                 }
                 is digital.vmstudio.code.core.common.result.VmResult.Failure -> {
                     VmLog.d(LogCategory.AI, TAG, "Cluster nodes fetch failed: ${res.error.summary}")
-                    projectHubClient.syncFleetToLocalRepositories()
+                    projectHubClient.syncFleetToLocalRepositories(cachedNodes = emptyList())
                 }
             }
         }

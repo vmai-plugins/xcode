@@ -2,7 +2,9 @@ package digital.vmstudio.code.core.ai.omniroute.agent
 
 import digital.vmstudio.code.core.ai.model.ImageAttachment
 import digital.vmstudio.code.core.ai.omniroute.OmniRouteDialect
-import kotlinx.serialization.json.Json
+import digital.vmstudio.code.core.network.json.VmLenientJson
+import digital.vmstudio.code.core.network.json.jsonLong
+import digital.vmstudio.code.core.network.json.jsonString
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -94,7 +96,7 @@ internal fun isLengthStop(reason: String?): Boolean {
  */
 object OmniRouteToolCodec {
 
-    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val json = VmLenientJson
 
     fun buildRequestBody(
         dialect: OmniRouteDialect,
@@ -216,8 +218,8 @@ object OmniRouteToolCodec {
         val toolCalls = (message["tool_calls"] as? JsonArray)?.mapNotNull { element ->
             val call = element as? JsonObject ?: return@mapNotNull null
             val function = call["function"] as? JsonObject ?: return@mapNotNull null
-            val id = call.stringOrNull("id").orEmpty()
-            val name = function.stringOrNull("name") ?: return@mapNotNull null
+            val id = call.jsonString("id").orEmpty()
+            val name = function.jsonString("name") ?: return@mapNotNull null
             val arguments = when (val raw = function["arguments"]) {
                 is JsonPrimitive -> raw.takeIf { it.isString }?.content ?: "{}"
                 is JsonObject -> raw.toString()
@@ -226,10 +228,10 @@ object OmniRouteToolCodec {
             OmniRouteToolCall(id, name, arguments)
         }.orEmpty()
 
-        val truncated = isLengthStop(choice.stringOrNull("finish_reason"))
-        val rawText = message.stringOrNull("content").orEmpty()
-        val reasoning = (message.stringOrNull("reasoning_content")
-            ?: message.stringOrNull("reasoning"))?.takeIf { it.isNotBlank() }
+        val truncated = isLengthStop(choice.jsonString("finish_reason"))
+        val rawText = message.jsonString("content").orEmpty()
+        val reasoning = (message.jsonString("reasoning_content")
+            ?: message.jsonString("reasoning"))?.takeIf { it.isNotBlank() }
         val text = rawText.ifBlank { reasoning.orEmpty() }
         val explicitReasoning = reasoning.takeIf { it != text }
         if (toolCalls.isNotEmpty()) {
@@ -294,7 +296,7 @@ object OmniRouteToolCodec {
                     appendRoleBlocks("user", batch)
                 } else {
                     val rendered = message.toAnthropicJson()
-                    val role = rendered.stringOrNull("role") ?: "user"
+                    val role = rendered.jsonString("role") ?: "user"
                     val blocks = (rendered["content"] as? JsonArray)?.toList().orEmpty()
                     appendRoleBlocks(role, blocks)
                     index++
@@ -377,12 +379,12 @@ object OmniRouteToolCodec {
         val reasoning = StringBuilder()
         for (element in blocks) {
             val block = element as? JsonObject ?: continue
-            when (block.stringOrNull("type")) {
-                "text" -> block.stringOrNull("text")?.let(text::append)
-                "thinking" -> block.stringOrNull("thinking")?.let(reasoning::append)
+            when (block.jsonString("type")) {
+                "text" -> block.jsonString("text")?.let(text::append)
+                "thinking" -> block.jsonString("thinking")?.let(reasoning::append)
                 "tool_use" -> {
-                    val id = block.stringOrNull("id").orEmpty()
-                    val name = block.stringOrNull("name")
+                    val id = block.jsonString("id").orEmpty()
+                    val name = block.jsonString("name")
                     if (name != null) {
                         val arguments = when (val raw = block["input"]) {
                             is JsonObject -> raw.toString()
@@ -395,7 +397,7 @@ object OmniRouteToolCodec {
             }
         }
 
-        val truncated = isLengthStop(root.stringOrNull("stop_reason"))
+        val truncated = isLengthStop(root.jsonString("stop_reason"))
         val contentText = text.toString()
         val reasoningText = reasoning.toString().takeIf { it.isNotBlank() }
         val effectiveText = contentText.ifBlank { reasoningText.orEmpty() }
@@ -421,16 +423,10 @@ object OmniRouteToolCodec {
 
 private fun usageOf(root: JsonObject, inputKey: String, outputKey: String): Pair<Long, Long>? {
     val usage = root["usage"] as? JsonObject ?: return null
-    val input = usage.longOrNull(inputKey) ?: return null
-    val output = usage.longOrNull(outputKey) ?: return null
+    val input = usage.jsonLong(inputKey) ?: return null
+    val output = usage.jsonLong(outputKey) ?: return null
     return input to output
 }
-
-private fun JsonObject.stringOrNull(key: String): String? =
-    (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
-
-private fun JsonObject.longOrNull(key: String): Long? =
-    (this[key] as? JsonPrimitive)?.content?.toLongOrNull()
 
 /**
  * Gives every tool call an id no earlier call in the conversation used.

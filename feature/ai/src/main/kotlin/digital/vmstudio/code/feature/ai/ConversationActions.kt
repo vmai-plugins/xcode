@@ -32,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import digital.vmstudio.code.core.ui.theme.VmColorPalette
 
 /** What the user picked from a chat's menu. */
 enum class ConversationAction { RENAME, DELETE, CHANGE_COLOR }
@@ -77,18 +78,7 @@ fun ConversationMenu(
     }
 }
 
-private val CHAT_COLOR_OPTIONS = listOf(
-    "#8957E5", // GitHub Violet
-    "#10B981", // Emerald
-    "#0284C7", // Azure
-    "#F59E0B", // Amber
-    "#6366F1", // Indigo
-    "#06B6D4", // Cyan
-    "#EC4899", // Pink
-    "#EF4444", // Crimson
-    "#14B8A6", // Teal
-    "#F97316", // Orange
-)
+private val CHAT_COLOR_OPTIONS = VmColorPalette.Accents.map { it.hex }
 
 @Composable
 fun ChatColorPickerDialog(
@@ -151,9 +141,7 @@ private fun ColorCircle(
     onClick: () -> Unit,
 ) {
     val color = remember(hex) {
-        val clean = hex.removePrefix("#")
-        val longVal = clean.toLongOrNull(16) ?: 0xFF6366F1
-        Color(if (clean.length == 6) 0xFF000000 or longVal else longVal)
+        VmColorPalette.parseHexColor(hex)
     }
     Box(
         modifier = Modifier

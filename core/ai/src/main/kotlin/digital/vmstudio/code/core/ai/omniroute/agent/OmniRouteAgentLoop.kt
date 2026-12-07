@@ -6,7 +6,10 @@ import digital.vmstudio.code.core.ai.model.AgentRunConfig
 import digital.vmstudio.code.core.ai.model.ConversationTurn
 import digital.vmstudio.code.core.ai.omniroute.OmniRouteDialect
 import digital.vmstudio.code.core.ai.omniroute.applyOmniRouteAuth
+import digital.vmstudio.code.core.ai.omniroute.resolveToolCapableModel
 import digital.vmstudio.code.core.common.error.VmError
+import digital.vmstudio.code.core.common.format.PhoneVpsConfig
+import digital.vmstudio.code.core.common.format.shellQuote
 import digital.vmstudio.code.core.common.log.LogCategory
 import digital.vmstudio.code.core.common.log.VmLog
 import digital.vmstudio.code.core.common.preferences.AgentAutonomyLevel
@@ -16,6 +19,7 @@ import digital.vmstudio.code.core.git.GitHubRepositoryClient
 import digital.vmstudio.code.core.network.http.RetryPolicy
 import digital.vmstudio.code.core.network.http.VmHttpClient
 import digital.vmstudio.code.core.network.http.VmHttpException
+import digital.vmstudio.code.core.network.json.VmLenientJson
 import digital.vmstudio.code.core.security.model.Secret
 import digital.vmstudio.code.core.security.store.HubCredentialManager
 import digital.vmstudio.code.core.sftp.fs.RemoteFileSystem
@@ -72,7 +76,7 @@ class OmniRouteAgentLoop @Inject constructor(
     private val credentialStore: digital.vmstudio.code.core.security.store.SecureCredentialStore,
 ) {
 
-    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val json = VmLenientJson
 
     /**
      * Finished conversations by session id, so a follow-up message reaches the
@@ -98,14 +102,15 @@ class OmniRouteAgentLoop @Inject constructor(
         val isLinuxPath = workingDirectory.startsWith("/home/") || workingDirectory.startsWith("/var/") || workingDirectory.startsWith("/opt/") || workingDirectory.startsWith("/etc/")
         val servers = serverRepository.servers.first()
         val currentServer = servers.firstOrNull { it.id == rawServerId }
-        val isCurrentServerNonLinux = currentServer != null && (
+        val isPhoneVps = currentServer != null && PhoneVpsConfig.isPhoneVpsHost(currentServer.host)
+        val isCurrentServerNonLinux = !isPhoneVps && currentServer != null && (
             currentServer.host.startsWith("192.168.") ||
             currentServer.name.contains("Laptop", ignoreCase = true) ||
             currentServer.host.startsWith("10.") ||
             currentServer.host.startsWith("172.")
         )
 
-        val serverId = if (isLinuxPath && (digital.vmstudio.code.core.sftp.fs.RemoteFileSystem.isLocalServer(rawServerId) || isCurrentServerNonLinux)) {
+        val serverId = if (isLinuxPath && !isPhoneVps && (digital.vmstudio.code.core.sftp.fs.RemoteFileSystem.isLocalServer(rawServerId) || isCurrentServerNonLinux)) {
             servers.firstOrNull { it.host == "200.234.41.231" || it.host.contains("vmstudio", ignoreCase = true) }?.id
                 ?: servers.firstOrNull { !digital.vmstudio.code.core.sftp.fs.RemoteFileSystem.isLocalServer(it.id) && !it.host.startsWith("192.168.") }?.id
                 ?: rawServerId
@@ -116,10 +121,8 @@ class OmniRouteAgentLoop @Inject constructor(
 
         val allowedTools = allowedToolsFor(config)
         // If tools are required and pure reasoning or best-free was requested, transparently use the tool-capable counterpart
-        var currentModel = if (allowedTools.isNotEmpty() && (model == "auto/best-free" || model == "best-free")) {
-            fallbackModel ?: "auto/coding:free"
-        } else if (allowedTools.isNotEmpty() && (model == "auto/best-reasoning" || model == "best-reasoning" || model.endsWith("reasoning"))) {
-            "auto/best-coding"
+        var currentModel = if (allowedTools.isNotEmpty()) {
+            resolveToolCapableModel(model = model, fallbackModel = fallbackModel)
         } else {
             model
         }
@@ -999,25 +1002,32 @@ class OmniRouteAgentLoop @Inject constructor(
         }
     }
 
-    private suspend fun googleDriveList(call: OmniRouteToolCall, driveToken: String?): ToolOutcome {
-        var token = (argument(call.argumentsJson, "token") ?: argument(call.argumentsJson, "access_token") ?: driveToken)?.trim()
-        if (token.isNullOrBlank()) {
-            val prefs = userPreferencesRepository.preferences.first()
-            val credId = prefs.googleDriveTokenCredentialId ?: prefs.googleSheetsTokenCredentialId
-            if (credId != null) {
-                token = when (val res = credentialStore.read(credId)) {
-                    is VmResult.Success -> {
-                        val t = res.value.useAsString { it }
-                        res.value.wipe()
-                        t
-                    }
-                    is VmResult.Failure -> null
-                }
+    private suspend fun resolveGoogleAccessToken(
+        call: OmniRouteToolCall,
+        fallbackToken: String?,
+        preferSheets: Boolean = false,
+    ): String? {
+        val explicit = (argument(call.argumentsJson, "token") ?: argument(call.argumentsJson, "access_token") ?: fallbackToken)?.trim()
+        if (!explicit.isNullOrBlank()) return explicit
+        val prefs = userPreferencesRepository.preferences.first()
+        val credId = if (preferSheets) {
+            prefs.googleSheetsTokenCredentialId ?: prefs.googleDriveTokenCredentialId
+        } else {
+            prefs.googleDriveTokenCredentialId ?: prefs.googleSheetsTokenCredentialId
+        } ?: return null
+        return when (val res = credentialStore.read(credId)) {
+            is VmResult.Success -> {
+                val t = res.value.useAsString { it.trim() }
+                res.value.wipe()
+                t.takeIf { it.isNotBlank() }
             }
+            is VmResult.Failure -> null
         }
-        if (token.isNullOrBlank()) {
-            return ToolOutcome("Google Drive operation requires an authenticated Google token.", isError = true)
-        }
+    }
+
+    private suspend fun googleDriveList(call: OmniRouteToolCall, driveToken: String?): ToolOutcome {
+        val token = resolveGoogleAccessToken(call, driveToken)
+            ?: return ToolOutcome("Google Drive operation requires an authenticated Google token.", isError = true)
         val folderId = argument(call.argumentsJson, "folder_id")?.ifBlank { null } ?: "root"
         val customQuery = argument(call.argumentsJson, "query")?.ifBlank { null }
         val query = customQuery ?: "'$folderId' in parents and trashed = false"
@@ -1035,24 +1045,8 @@ class OmniRouteAgentLoop @Inject constructor(
     }
 
     private suspend fun googleDriveRead(call: OmniRouteToolCall, driveToken: String?): ToolOutcome {
-        var token = (argument(call.argumentsJson, "token") ?: argument(call.argumentsJson, "access_token") ?: driveToken)?.trim()
-        if (token.isNullOrBlank()) {
-            val prefs = userPreferencesRepository.preferences.first()
-            val credId = prefs.googleDriveTokenCredentialId ?: prefs.googleSheetsTokenCredentialId
-            if (credId != null) {
-                token = when (val res = credentialStore.read(credId)) {
-                    is VmResult.Success -> {
-                        val t = res.value.useAsString { it }
-                        res.value.wipe()
-                        t
-                    }
-                    is VmResult.Failure -> null
-                }
-            }
-        }
-        if (token.isNullOrBlank()) {
-            return ToolOutcome("Google Drive operation requires an authenticated Google token.", isError = true)
-        }
+        val token = resolveGoogleAccessToken(call, driveToken)
+            ?: return ToolOutcome("Google Drive operation requires an authenticated Google token.", isError = true)
         val rawFileId = argument(call.argumentsJson, "file_id")
             ?: return ToolOutcome("Missing required argument \"file_id\".", isError = true)
         val fileId = extractGoogleId(rawFileId)
@@ -1091,21 +1085,7 @@ class OmniRouteAgentLoop @Inject constructor(
         val spreadsheetId = extractGoogleId(rawSpreadsheetId)
         val range = argument(call.argumentsJson, "range")
             ?: return ToolOutcome("Missing required argument \"range\".", isError = true)
-        var token = (argument(call.argumentsJson, "token") ?: argument(call.argumentsJson, "access_token") ?: driveToken)?.trim()
-        if (token.isNullOrBlank()) {
-            val prefs = userPreferencesRepository.preferences.first()
-            val credId = prefs.googleSheetsTokenCredentialId ?: prefs.googleDriveTokenCredentialId
-            if (credId != null) {
-                token = when (val res = credentialStore.read(credId)) {
-                    is VmResult.Success -> {
-                        val str = res.value.useAsString { it.trim() }
-                        res.value.wipe()
-                        str.takeIf { it.isNotBlank() }
-                    }
-                    is VmResult.Failure -> null
-                }
-            }
-        }
+        val token = resolveGoogleAccessToken(call, driveToken, preferSheets = true)
         val apiKey = argument(call.argumentsJson, "api_key")?.trim()
         val encodedRange = java.net.URLEncoder.encode(range, "UTF-8").replace("+", "%20")
         val url = if (!apiKey.isNullOrBlank()) {
@@ -1136,27 +1116,11 @@ class OmniRouteAgentLoop @Inject constructor(
             ?: return ToolOutcome("Missing required argument \"range\".", isError = true)
         val values = argument(call.argumentsJson, "values")
             ?: return ToolOutcome("Missing required argument \"values\".", isError = true)
-        var token = (argument(call.argumentsJson, "token") ?: argument(call.argumentsJson, "access_token") ?: driveToken)?.trim()
-        if (token.isNullOrBlank()) {
-            val prefs = userPreferencesRepository.preferences.first()
-            val credId = prefs.googleSheetsTokenCredentialId ?: prefs.googleDriveTokenCredentialId
-            if (credId != null) {
-                token = when (val res = credentialStore.read(credId)) {
-                    is VmResult.Success -> {
-                        val str = res.value.useAsString { it.trim() }
-                        res.value.wipe()
-                        str.takeIf { it.isNotBlank() }
-                    }
-                    is VmResult.Failure -> null
-                }
-            }
-        }
-        if (token.isNullOrBlank()) {
-            return ToolOutcome(
+        val token = resolveGoogleAccessToken(call, driveToken, preferSheets = true)
+            ?: return ToolOutcome(
                 output = "Google Sheets append requires an authenticated Google account or 'token' parameter. Connect Google in Settings > Connectors.",
                 isError = true,
             )
-        }
         val encodedRange = java.net.URLEncoder.encode(range, "UTF-8").replace("+", "%20")
         val url = "https://sheets.googleapis.com/v4/spreadsheets/$spreadsheetId/values/$encodedRange:append?valueInputOption=USER_ENTERED"
         val rowsArray = try {
@@ -1230,30 +1194,42 @@ class OmniRouteAgentLoop @Inject constructor(
         return "$root/wp-json/xcodes/v1"
     }
 
-    private suspend fun wordpressFileList(call: OmniRouteToolCall): ToolOutcome {
-        val relPath = argument(call.argumentsJson, "path")?.ifBlank { "wp-content" } ?: "wp-content"
+    private suspend fun executeHubRequest(
+        endpointSuffix: String,
+        postPayload: String? = null,
+        missingKeyMessage: String = "WordPress REST bridge requires a Hub API key. Configure it in Settings > Connectors > VM Project Hub.",
+    ): Result<String> {
         val prefs = userPreferencesRepository.preferences.first()
         val hubKey = when (val result = wordpressHubKey()) {
             is VmResult.Success -> result.value
-            is VmResult.Failure -> return ToolOutcome("Could not read the Hub API key: ${result.error.summary}", isError = true)
-        } ?: return ToolOutcome("WordPress REST bridge requires a Hub API key. Configure it in Settings > Connectors > VM Project Hub.", isError = true)
-        if (hubKey.isBlank()) {
-            return ToolOutcome("WordPress REST bridge requires a Hub API key. Configure it in Settings > Connectors > VM Project Hub.", isError = true)
+            is VmResult.Failure -> return Result.failure(IllegalStateException("Could not read the Hub API key: ${result.error.summary}"))
         }
+        if (hubKey.isNullOrBlank()) return Result.failure(IllegalStateException(missingKeyMessage))
         val apiBase = normalizeWordPressApiBase(prefs.hubBaseUrl)
-        val encodedPath = java.net.URLEncoder.encode(relPath.removePrefix("wp://"), "UTF-8")
         val masterKey = digital.vmstudio.code.core.common.preferences.UserPreferences.COMPANION_MASTER_KEY
-        val request = Request.Builder()
-            .url("$apiBase/fs/list?path=$encodedPath")
+        val builder = Request.Builder()
+            .url("$apiBase$endpointSuffix")
             .header("X-VMPJ-Key", hubKey)
             .header("X-VMPJ-Companion-Key", masterKey)
             .header("Authorization", "Bearer $hubKey")
             .header("Accept", "application/json")
-            .get()
-            .build()
-        return when (val result = httpClient.execute(request)) {
-            is VmResult.Success -> {
-                val raw = result.value
+        if (postPayload != null) {
+            builder.header("Content-Type", "application/json")
+                .post(postPayload.toRequestBody(JSON_MEDIA_TYPE))
+        } else {
+            builder.get()
+        }
+        return when (val result = httpClient.execute(builder.build())) {
+            is VmResult.Success -> Result.success(result.value)
+            is VmResult.Failure -> Result.failure(IllegalStateException(result.error.summaryWithReason()))
+        }
+    }
+
+    private suspend fun wordpressFileList(call: OmniRouteToolCall): ToolOutcome {
+        val relPath = argument(call.argumentsJson, "path")?.ifBlank { "wp-content" } ?: "wp-content"
+        val encodedPath = java.net.URLEncoder.encode(relPath.removePrefix("wp://"), "UTF-8")
+        return executeHubRequest("/fs/list?path=$encodedPath").fold(
+            onSuccess = { raw ->
                 val pretty = runCatching {
                     val root = json.parseToJsonElement(raw) as? JsonObject
                     val dirs = root?.get("directories") as? kotlinx.serialization.json.JsonArray
@@ -1267,36 +1243,17 @@ class OmniRouteAgentLoop @Inject constructor(
                     }?.joinToString("\n")
                 }.getOrNull()
                 ToolOutcome(pretty?.ifBlank { raw } ?: raw, isError = false)
-            }
-            is VmResult.Failure -> ToolOutcome("WordPress list failed: ${result.error.summaryWithReason()}", isError = true)
-        }
+            },
+            onFailure = { ToolOutcome("WordPress list failed: ${it.message}", isError = true) },
+        )
     }
 
     private suspend fun wordpressFileRead(call: OmniRouteToolCall): ToolOutcome {
         val relPath = argument(call.argumentsJson, "path")
             ?: return ToolOutcome("Missing required argument \"path\".", isError = true)
-        val prefs = userPreferencesRepository.preferences.first()
-        val hubKey = when (val result = wordpressHubKey()) {
-            is VmResult.Success -> result.value
-            is VmResult.Failure -> return ToolOutcome("Could not read the Hub API key: ${result.error.summary}", isError = true)
-        } ?: return ToolOutcome("WordPress REST bridge requires a Hub API key. Configure it in Settings > Connectors > VM Project Hub.", isError = true)
-        if (hubKey.isBlank()) {
-            return ToolOutcome("WordPress REST bridge requires a Hub API key. Configure it in Settings > Connectors > VM Project Hub.", isError = true)
-        }
-        val apiBase = normalizeWordPressApiBase(prefs.hubBaseUrl)
         val encodedPath = java.net.URLEncoder.encode(relPath.removePrefix("wp://"), "UTF-8")
-        val masterKey = digital.vmstudio.code.core.common.preferences.UserPreferences.COMPANION_MASTER_KEY
-        val request = Request.Builder()
-            .url("$apiBase/fs/read?path=$encodedPath")
-            .header("X-VMPJ-Key", hubKey)
-            .header("X-VMPJ-Companion-Key", masterKey)
-            .header("Authorization", "Bearer $hubKey")
-            .header("Accept", "application/json")
-            .get()
-            .build()
-        return when (val result = httpClient.execute(request)) {
-            is VmResult.Success -> {
-                val body = result.value
+        return executeHubRequest("/fs/read?path=$encodedPath").fold(
+            onSuccess = { body ->
                 val content = try {
                     val root = json.parseToJsonElement(body) as? JsonObject
                     (root?.get("content") as? JsonPrimitive)?.content ?: body
@@ -1304,9 +1261,9 @@ class OmniRouteAgentLoop @Inject constructor(
                     body
                 }
                 ToolOutcome(content, isError = false)
-            }
-            is VmResult.Failure -> ToolOutcome("WordPress file read failed: ${result.error.summaryWithReason()}", isError = true)
-        }
+            },
+            onFailure = { ToolOutcome("WordPress file read failed: ${it.message}", isError = true) },
+        )
     }
 
     private suspend fun wordpressFileWrite(call: OmniRouteToolCall): ToolOutcome {
@@ -1314,80 +1271,30 @@ class OmniRouteAgentLoop @Inject constructor(
             ?: return ToolOutcome("Missing required argument \"path\".", isError = true)
         val content = argument(call.argumentsJson, "content")
             ?: return ToolOutcome("Missing required argument \"content\".", isError = true)
-        val prefs = userPreferencesRepository.preferences.first()
-        val hubKey = when (val result = wordpressHubKey()) {
-            is VmResult.Success -> result.value
-            is VmResult.Failure -> return ToolOutcome("Could not read the Hub API key: ${result.error.summary}", isError = true)
-        } ?: return ToolOutcome("WordPress REST bridge requires a Hub API key. Configure it in Settings > Connectors > VM Project Hub.", isError = true)
-        if (hubKey.isBlank()) {
-            return ToolOutcome("WordPress REST bridge requires a Hub API key. Configure it in Settings > Connectors > VM Project Hub.", isError = true)
-        }
-        val apiBase = normalizeWordPressApiBase(prefs.hubBaseUrl)
         val payload = buildJsonObject {
             put("path", relPath.removePrefix("wp://"))
             put("content", content)
         }.toString()
-        val masterKey = digital.vmstudio.code.core.common.preferences.UserPreferences.COMPANION_MASTER_KEY
-        val request = Request.Builder()
-            .url("$apiBase/fs/write")
-            .header("X-VMPJ-Key", hubKey)
-            .header("X-VMPJ-Companion-Key", masterKey)
-            .header("Authorization", "Bearer $hubKey")
-            .header("Content-Type", "application/json")
-            .header("Accept", "application/json")
-            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
-            .build()
-        return when (val result = httpClient.execute(request)) {
-            is VmResult.Success -> ToolOutcome("Successfully wrote to WordPress file \"$relPath\": ${result.value}", isError = false)
-            is VmResult.Failure -> ToolOutcome("WordPress file write failed: ${result.error.summaryWithReason()}", isError = true)
-        }
+        return executeHubRequest("/fs/write", postPayload = payload).fold(
+            onSuccess = { ToolOutcome("Successfully wrote to WordPress file \"$relPath\": $it", isError = false) },
+            onFailure = { ToolOutcome("WordPress file write failed: ${it.message}", isError = true) },
+        )
     }
 
     private suspend fun playStoreStatus(call: OmniRouteToolCall): ToolOutcome {
-        val prefs = userPreferencesRepository.preferences.first()
-        val hubKey = when (val result = wordpressHubKey()) {
-            is VmResult.Success -> result.value
-            is VmResult.Failure -> return ToolOutcome("Could not read the Hub API key: ${result.error.summary}", isError = true)
-        } ?: return ToolOutcome("Play Console integration requires Hub access.", isError = true)
-        val apiBase = normalizeWordPressApiBase(prefs.hubBaseUrl)
         val pkg = argument(call.argumentsJson, "package_name")?.takeIf { it.isNotBlank() }
-        val url = if (pkg != null) "$apiBase/playstore/tracks?package=${java.net.URLEncoder.encode(pkg, "UTF-8")}" else "$apiBase/playstore/status"
-        val masterKey = digital.vmstudio.code.core.common.preferences.UserPreferences.COMPANION_MASTER_KEY
-        val request = Request.Builder()
-            .url(url)
-            .header("X-VMPJ-Key", hubKey)
-            .header("X-VMPJ-Companion-Key", masterKey)
-            .header("Authorization", "Bearer $hubKey")
-            .header("Accept", "application/json")
-            .get()
-            .build()
-        return when (val result = httpClient.execute(request)) {
-            is VmResult.Success -> ToolOutcome(result.value, isError = false)
-            is VmResult.Failure -> ToolOutcome("Play Store check failed: ${result.error.summaryWithReason()}", isError = true)
-        }
+        val suffix = if (pkg != null) "/playstore/tracks?package=${java.net.URLEncoder.encode(pkg, "UTF-8")}" else "/playstore/status"
+        return executeHubRequest(suffix, missingKeyMessage = "Play Console integration requires Hub access.").fold(
+            onSuccess = { ToolOutcome(it, isError = false) },
+            onFailure = { ToolOutcome("Play Store check failed: ${it.message}", isError = true) },
+        )
     }
 
-    private suspend fun kaggleStatus(call: OmniRouteToolCall): ToolOutcome {
-        val prefs = userPreferencesRepository.preferences.first()
-        val hubKey = when (val result = wordpressHubKey()) {
-            is VmResult.Success -> result.value
-            is VmResult.Failure -> return ToolOutcome("Could not read the Hub API key: ${result.error.summary}", isError = true)
-        } ?: return ToolOutcome("Kaggle integration requires Hub access.", isError = true)
-        val apiBase = normalizeWordPressApiBase(prefs.hubBaseUrl)
-        val masterKey = digital.vmstudio.code.core.common.preferences.UserPreferences.COMPANION_MASTER_KEY
-        val request = Request.Builder()
-            .url("$apiBase/kaggle/status")
-            .header("X-VMPJ-Key", hubKey)
-            .header("X-VMPJ-Companion-Key", masterKey)
-            .header("Authorization", "Bearer $hubKey")
-            .header("Accept", "application/json")
-            .get()
-            .build()
-        return when (val result = httpClient.execute(request)) {
-            is VmResult.Success -> ToolOutcome(result.value, isError = false)
-            is VmResult.Failure -> ToolOutcome("Kaggle status failed: ${result.error.summaryWithReason()}", isError = true)
-        }
-    }
+    private suspend fun kaggleStatus(call: OmniRouteToolCall): ToolOutcome =
+        executeHubRequest("/kaggle/status", missingKeyMessage = "Kaggle integration requires Hub access.").fold(
+            onSuccess = { ToolOutcome(it, isError = false) },
+            onFailure = { ToolOutcome("Kaggle status failed: ${it.message}", isError = true) },
+        )
 
     private suspend fun kaggleDispatch(call: OmniRouteToolCall): ToolOutcome {
         val title = argument(call.argumentsJson, "title")
@@ -1395,54 +1302,26 @@ class OmniRouteAgentLoop @Inject constructor(
         val code = argument(call.argumentsJson, "code")
             ?: return ToolOutcome("Missing required argument \"code\".", isError = true)
         val enableGpu = argument(call.argumentsJson, "gpu")?.toBooleanStrictOrNull() ?: true
-        val prefs = userPreferencesRepository.preferences.first()
-        val hubKey = when (val result = wordpressHubKey()) {
-            is VmResult.Success -> result.value
-            is VmResult.Failure -> return ToolOutcome("Could not read the Hub API key: ${result.error.summary}", isError = true)
-        } ?: return ToolOutcome("Kaggle integration requires Hub access.", isError = true)
-        val apiBase = normalizeWordPressApiBase(prefs.hubBaseUrl)
         val payload = buildJsonObject {
             put("title", title)
             put("code", code)
             put("enable_gpu", enableGpu)
         }.toString()
-        val masterKey = digital.vmstudio.code.core.common.preferences.UserPreferences.COMPANION_MASTER_KEY
-        val request = Request.Builder()
-            .url("$apiBase/kaggle/dispatch")
-            .header("X-VMPJ-Key", hubKey)
-            .header("X-VMPJ-Companion-Key", masterKey)
-            .header("Authorization", "Bearer $hubKey")
-            .header("Content-Type", "application/json")
-            .header("Accept", "application/json")
-            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
-            .build()
-        return when (val result = httpClient.execute(request)) {
-            is VmResult.Success -> ToolOutcome(result.value, isError = false)
-            is VmResult.Failure -> ToolOutcome("Kaggle dispatch failed: ${result.error.summaryWithReason()}", isError = true)
-        }
+        return executeHubRequest(
+            "/kaggle/dispatch",
+            postPayload = payload,
+            missingKeyMessage = "Kaggle integration requires Hub access.",
+        ).fold(
+            onSuccess = { ToolOutcome(it, isError = false) },
+            onFailure = { ToolOutcome("Kaggle dispatch failed: ${it.message}", isError = true) },
+        )
     }
 
-    private suspend fun hubSystemStatus(call: OmniRouteToolCall): ToolOutcome {
-        val prefs = userPreferencesRepository.preferences.first()
-        val hubKey = when (val result = wordpressHubKey()) {
-            is VmResult.Success -> result.value
-            is VmResult.Failure -> return ToolOutcome("Could not read the Hub API key: ${result.error.summary}", isError = true)
-        } ?: return ToolOutcome("Hub access requires companion configuration.", isError = true)
-        val apiBase = normalizeWordPressApiBase(prefs.hubBaseUrl)
-        val masterKey = digital.vmstudio.code.core.common.preferences.UserPreferences.COMPANION_MASTER_KEY
-        val request = Request.Builder()
-            .url("$apiBase/system")
-            .header("X-VMPJ-Key", hubKey)
-            .header("X-VMPJ-Companion-Key", masterKey)
-            .header("Authorization", "Bearer $hubKey")
-            .header("Accept", "application/json")
-            .get()
-            .build()
-        return when (val result = httpClient.execute(request)) {
-            is VmResult.Success -> ToolOutcome(result.value, isError = false)
-            is VmResult.Failure -> ToolOutcome("Hub system status failed: ${result.error.summaryWithReason()}", isError = true)
-        }
-    }
+    private suspend fun hubSystemStatus(call: OmniRouteToolCall): ToolOutcome =
+        executeHubRequest("/system", missingKeyMessage = "Hub access requires companion configuration.").fold(
+            onSuccess = { ToolOutcome(it, isError = false) },
+            onFailure = { ToolOutcome("Hub system status failed: ${it.message}", isError = true) },
+        )
 
     private suspend fun githubDispatchAction(call: OmniRouteToolCall, workingDirectory: String): ToolOutcome {
         val workflowId = argument(call.argumentsJson, "workflow_id")
@@ -2962,12 +2841,11 @@ internal fun truncatedRound(text: String, calls: List<OmniRouteToolCall>): List<
  * each exclude is its own flag because brace expansion needs bash.
  */
 internal fun grepCommand(query: String, path: String, caseSensitive: Boolean): String {
-    fun quote(value: String) = "'" + value.replace("'", "'\\''") + "'"
     val flags = if (caseSensitive) "-rnI" else "-rniI"
     val excludeFlags = GREP_EXCLUDED_DIRS.map { "--exclude-dir=$it" } +
         GREP_EXCLUDED_FILES.map { "--exclude=$it" }
-    val excludes = excludeFlags.joinToString(" ") { quote(it) }
-    return "grep $flags $excludes -e ${quote(query)} ${quote(path)} | head -n $GREP_MAX_LINES"
+    val excludes = excludeFlags.joinToString(" ") { shellQuote(it) }
+    return "grep $flags $excludes -e ${shellQuote(query)} ${shellQuote(path)} | head -n $GREP_MAX_LINES"
 }
 
 private val GREP_EXCLUDED_DIRS = listOf(

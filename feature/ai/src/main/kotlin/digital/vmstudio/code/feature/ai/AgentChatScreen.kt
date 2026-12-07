@@ -28,7 +28,10 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -108,13 +111,13 @@ fun AgentChatScreen(
     val spacing = VmTheme.spacing
     val listState = rememberLazyListState()
     val composerFocusRequester = remember { FocusRequester() }
-    var composerText by remember { mutableStateOf(state.initialPrompt.orEmpty()) }
+    val composerTextState = remember { ComposerTextState(state.initialPrompt.orEmpty()) }
     val lastUserPrompt = remember(state.transcript) {
         state.transcript.filterIsInstance<TranscriptItem.UserPrompt>().lastOrNull()?.text
     }
     androidx.compose.runtime.LaunchedEffect(state.initialPrompt) {
-        if (!state.initialPrompt.isNullOrBlank() && composerText.isBlank()) {
-            composerText = state.initialPrompt.orEmpty()
+        if (!state.initialPrompt.isNullOrBlank() && composerTextState.text.isBlank()) {
+            composerTextState.text = state.initialPrompt.orEmpty()
         }
     }
     var showDirectoryDialog by remember { mutableStateOf(false) }
@@ -150,8 +153,13 @@ fun AgentChatScreen(
         }
     }
     val chats by conversationsViewModel.uiState.collectAsStateWithLifecycle()
-    val currentChat = chats.conversations.firstOrNull { it.id == state.conversationId }
+    val currentChat = remember(chats.conversations, state.conversationId) {
+        chats.conversations.firstOrNull { it.id == state.conversationId }
+    }
     val chatTitle = currentChat?.title?.takeIf { it.isNotBlank() }
+    val activeBubbleColorHex = remember(currentChat?.id, chats.chatColors, state.chatBubbleColorHex) {
+        currentChat?.id?.let { chats.chatColors[it] } ?: state.chatBubbleColorHex
+    }
     var pendingChatAction by remember {
         mutableStateOf<Pair<ConversationSummary, ConversationAction>?>(null)
     }
@@ -176,9 +184,11 @@ fun AgentChatScreen(
         }
     }
 
-    LaunchedEffect(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset) {
-        if (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset <= 10) {
-            isHeaderVisible = true
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset <= 10
+        }.distinctUntilChanged().collect { atTop ->
+            if (atTop) isHeaderVisible = true
         }
     }
 
@@ -255,7 +265,9 @@ fun AgentChatScreen(
     val canSwitchProject = !state.isRunning
     val previewTarget = rememberHtmlPreview(state.serverId, onOpenBrowser)
     // A reopened chat learns its server only once restored, so it is read at tap time.
-    val openDiff: (String) -> Unit = { path -> state.serverId?.let { onOpenDiff(it, path) } }
+    val openDiff: (String) -> Unit = remember(state.serverId) {
+        { path -> state.serverId?.let { onOpenDiff(it, path) } }
+    }
     var attachments by remember { mutableStateOf(emptyList<Uri>()) }
     var showGithubTreeSheet by remember { mutableStateOf(false) }
     val githubRepoFullName = remember(state.workingDirectory) {
@@ -299,7 +311,8 @@ fun AgentChatScreen(
             isLoading = state.isLoadingGithubFileTree,
             onRefresh = { viewModel.loadGithubFileTree(githubRepoFullName) },
             onSelectFile = { path ->
-                composerText = if (composerText.isBlank()) "@file: $path " else "$composerText @file: $path "
+                val cur = composerTextState.text
+                composerTextState.text = if (cur.isBlank()) "@file: $path " else "$cur @file: $path "
             },
             onDismiss = { showGithubTreeSheet = false },
         )
@@ -438,7 +451,10 @@ fun AgentChatScreen(
                     isLoadingGithubRepositories = state.isLoadingGithubRepositories,
                     githubError = state.githubError,
                     availableServers = state.availableServers,
-                    onOpenGithubPicker = viewModel::loadGithubRepositories,
+                    onOpenGithubPicker = {
+                        viewModel.loadGithubRepositories()
+                        viewModel.scanServerGitReposIfNeeded()
+                    },
                     onRefreshGithubRepositories = viewModel::refreshGithubRepositories,
                     onChooseDirectory = {
                         directoryServerId = null
@@ -537,9 +553,10 @@ fun AgentChatScreen(
 
                 Column {
                     if (hasActiveContext) {
+                        val activeServer = state.availableServers.firstOrNull { it.id == state.serverId }
                         EnvironmentContextBar(
                             workingDirectory = state.workingDirectory,
-                            serverName = state.availableServers.firstOrNull { it.id == state.serverId }?.name,
+                            serverName = activeServer?.name,
                             githubRepoName = when {
                                 state.workingDirectory.startsWith("/github/") -> state.workingDirectory.removePrefix("/github/")
                                 else -> state.githubRepositories.firstOrNull { repo ->
@@ -548,6 +565,7 @@ fun AgentChatScreen(
                             },
                             onOpenProjectPicker = {
                                 viewModel.loadGithubRepositories()
+                                viewModel.scanServerGitReposIfNeeded()
                                 requestOpenProjects = true
                             },
                             onOpenServerPicker = {
@@ -556,6 +574,7 @@ fun AgentChatScreen(
                             onOpenConnectors = onOpenConnectors,
                             clusterNodes = state.clusterNodes,
                             onRefreshCluster = viewModel::refreshClusterNodes,
+                            activeServer = activeServer,
                         )
                     }
 
@@ -596,14 +615,16 @@ fun AgentChatScreen(
                     EmptyChatHero(
                         workingDirectory = state.workingDirectory,
                         currentServerId = state.serverId,
+                        availableServers = state.availableServers,
                         onSuggestionClick = { prompt ->
-                            composerText = prompt
+                            composerTextState.text = prompt
                         },
                         onSelectTargetServer = { srvId ->
                             viewModel.switchTargetServer(srvId)
                         },
                         onSelectProjectClick = {
                             viewModel.loadGithubRepositories()
+                            viewModel.scanServerGitReposIfNeeded()
                             requestOpenProjects = true
                         },
                         onOpenServerPicker = {
@@ -653,7 +674,7 @@ fun AgentChatScreen(
                                         onRollback = viewModel::rollbackFile,
                                         onPreview = previewTarget,
                                         onEditPrompt = { text, promptId ->
-                                            composerText = text
+                                            composerTextState.text = text
                                             coroutineScope.launch {
                                                 listState.animateScrollToItem(groupedTranscript.size)
                                                 composerFocusRequester.requestFocus()
@@ -661,7 +682,7 @@ fun AgentChatScreen(
                                         },
                                         onDeletePrompt = { promptId, text ->
                                             viewModel.rewindToPrompt(promptId)
-                                            composerText = text
+                                            composerTextState.text = text
                                             coroutineScope.launch {
                                                 listState.animateScrollToItem(groupedTranscript.size)
                                                 composerFocusRequester.requestFocus()
@@ -670,8 +691,7 @@ fun AgentChatScreen(
                                         },
                                         onFixError = viewModel::fixErrorWithAi,
                                         onInstallApk = viewModel::installApk,
-                                        chatBubbleColorHex = currentChat?.id?.let { chats.chatColors[it] }
-                                            ?: state.chatBubbleColorHex,
+                                        chatBubbleColorHex = activeBubbleColorHex,
                                     )
                                     is TranscriptRowItem.ToolBatch -> ToolBatchRow(
                                         batch = rowItem,
@@ -687,9 +707,10 @@ fun AgentChatScreen(
                         }
                     }
 
-                    val showScrollToBottom by remember {
+                    val groupedSizeState = rememberUpdatedState(groupedTranscript.size)
+                    val showScrollToBottom by remember(listState) {
                         derivedStateOf {
-                            val total = groupedTranscript.size
+                            val total = groupedSizeState.value
                             val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
                             total > 2 && lastVisible < total - 1
                         }
@@ -826,8 +847,7 @@ fun AgentChatScreen(
             }
 
             ModernComposer(
-                text = composerText,
-                onTextChange = { composerText = it },
+                textState = composerTextState,
                 enabled = state.canAcceptInput,
                 isRunning = state.isRunning,
                 isStartingBackgroundRun = state.isStartingBackgroundRun,
@@ -879,7 +899,7 @@ fun AgentChatScreen(
                 lastUserPrompt = lastUserPrompt,
                 onRecallLastPrompt = lastUserPrompt?.let { prompt ->
                     {
-                        composerText = prompt
+                        composerTextState.text = prompt
                         coroutineScope.launch {
                             composerFocusRequester.requestFocus()
                         }
@@ -944,16 +964,9 @@ private fun ServerPickerDialog(
             )
             servers.forEach { server ->
                 val isSelected = server.id == currentServerId
-                val isLaptopOrPc = server.name.contains("Laptop", ignoreCase = true) ||
-                    server.name.contains("PC", ignoreCase = true) ||
-                    server.name.contains("MSI", ignoreCase = true) ||
-                    server.host.startsWith("192.168.")
                 val isPhone = RemoteFileSystem.isLocalServer(server.id)
-                val (tag, color, icon) = when {
-                    isPhone -> Triple("PHONE", Color(0xFF06B6D4), Icons.Default.Smartphone)
-                    isLaptopOrPc -> Triple("PC/LAN", Color(0xFFF59E0B), Icons.Default.Computer)
-                    else -> Triple("VPS", Color(0xFF10B981), Icons.Default.Dns)
-                }
+                val visual = server.toTargetVisual()
+                val (tag, color, icon) = Triple(visual.tag, visual.color, visual.icon)
 
                 Surface(
                     shape = RoundedCornerShape(12.dp),

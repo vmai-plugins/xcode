@@ -187,4 +187,5 @@ private fun <T, R> GitResult<T>.map(transform: (T) -> R): GitResult<R> = when (t
  * that needs escaping inside single quotes is a single quote itself, which is
  * closed, escaped, and reopened (`'\''`).
  */
-private fun String.shellQuoted(): String = "'" + replace("'", "'\\''") + "'"
+private fun String.shellQuoted(): String =
+    digital.vmstudio.code.core.common.format.shellQuote(this)
