@@ -64,8 +64,11 @@ class VmHttpClient @Inject constructor(
     suspend fun execute(
         request: Request,
         policy: RetryPolicy = RetryPolicy(),
+        bypassOfflineCheck: Boolean = false,
     ): VmResult<String> = withContext(ioDispatcher) {
-        offlineCheck()?.let { return@withContext VmResult.Failure(it) }
+        if (!bypassOfflineCheck) {
+            offlineCheck()?.let { return@withContext VmResult.Failure(it) }
+        }
 
         var lastError: VmError? = null
         repeat(policy.maxAttempts) { attempt ->
@@ -104,8 +107,11 @@ class VmHttpClient @Inject constructor(
         request: Request,
         destination: File,
         policy: RetryPolicy = RetryPolicy(maxAttempts = 2),
+        bypassOfflineCheck: Boolean = false,
     ): VmResult<File> = withContext(ioDispatcher) {
-        offlineCheck()?.let { return@withContext VmResult.Failure(it) }
+        if (!bypassOfflineCheck) {
+            offlineCheck()?.let { return@withContext VmResult.Failure(it) }
+        }
 
         var lastError: VmError? = null
         repeat(policy.maxAttempts) { attempt ->

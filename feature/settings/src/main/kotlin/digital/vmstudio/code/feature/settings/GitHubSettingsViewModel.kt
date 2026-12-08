@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import digital.vmstudio.code.core.common.result.VmResult
 import digital.vmstudio.code.core.git.GitHubAuthCoordinator
+import digital.vmstudio.code.core.git.GitHubConnectionDiagnostics
 import digital.vmstudio.code.core.git.GitHubDeviceAuth
 import digital.vmstudio.code.core.git.GitHubRepository
 import digital.vmstudio.code.core.git.GitHubRepositoryClient
@@ -55,6 +56,9 @@ data class GitHubSettingsUiState(
     val phoneProjects: List<PhoneClonedProject> = emptyList(),
     val isSyncingPhoneProject: Boolean = false,
     val phoneSyncProgressMessage: String? = null,
+    val connectionDiagnostics: GitHubConnectionDiagnostics? = null,
+    val isTestingConnection: Boolean = false,
+    val connectionTestError: String? = null,
 )
 
 @HiltViewModel
@@ -254,6 +258,24 @@ class GitHubSettingsViewModel @Inject constructor(
 
     fun cancelDeviceAuth() {
         authCoordinator.cancelSignIn()
+    }
+
+    fun testConnection() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isTestingConnection = true, connectionTestError = null, connectionDiagnostics = null) }
+            try {
+                val diagnostics = authCoordinator.testGitHubConnection(bypassOfflineCheck = true)
+                _uiState.update { it.copy(isTestingConnection = false, connectionDiagnostics = diagnostics) }
+                if (!diagnostics.allOk) {
+                    val first = diagnostics.firstFailure
+                    _uiState.update { it.copy(connectionTestError = first?.let { "Connection failed at ${it.name}: ${it.result.summary}" } ?: "Connection test failed") }
+                }
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (e: Exception) {
+                _uiState.update { it.copy(isTestingConnection = false, connectionTestError = e.message ?: "Connection test failed") }
+            }
+        }
     }
 
     fun signOut(onCleared: () -> Unit = {}) {

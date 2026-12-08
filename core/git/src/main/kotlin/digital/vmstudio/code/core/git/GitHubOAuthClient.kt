@@ -61,6 +61,9 @@ class GitHubOAuthClient @Inject constructor(
     @Volatile
     private var activeRedirectUri: String = GitHubOAuthConfig.DEFAULT_REDIRECT_URI
 
+    /** Exposed so callers (e.g. connection diagnostics) can determine the hub base URL being used. */
+    suspend fun hubApiBase(): String = effectiveHubApiBase()
+
     private suspend fun effectiveHubApiBase(): String {
         val raw = preferencesRepository.preferences.first().hubBaseUrl.trim()
         val base = if (raw.isNotBlank() && !raw.contains("saketdhamashram.org")) {
@@ -75,7 +78,7 @@ class GitHubOAuthClient @Inject constructor(
         return "$root/wp-json/xcodes/v1"
     }
 
-    suspend fun fetchOAuthConfig(): VmResult<GitHubOAuthConfig> = withContext(ioDispatcher) {
+    suspend fun fetchOAuthConfig(bypassOfflineCheck: Boolean = false): VmResult<GitHubOAuthConfig> = withContext(ioDispatcher) {
         val url = "${effectiveHubApiBase()}/auth/github/config"
         val request = Request.Builder()
             .url(url)
@@ -83,7 +86,7 @@ class GitHubOAuthClient @Inject constructor(
             .get()
             .build()
 
-        when (val response = httpClient.execute(request, RetryPolicy.NONE)) {
+        when (val response = httpClient.execute(request, RetryPolicy.NONE, bypassOfflineCheck)) {
             is VmResult.Failure -> response
             is VmResult.Success -> {
                 val json = runCatching { JSONObject(response.value) }.getOrNull()

@@ -165,7 +165,7 @@ class GitHubRepositoryClient @Inject constructor(
         return VmResult.Success(Unit)
     }
 
-    suspend fun refreshUsername(): VmResult<String?> {
+    suspend fun refreshUsername(bypassOfflineCheck: Boolean = false): VmResult<String?> {
         val currentPrefs = preferences.preferences.first()
         val credId = currentPrefs.githubTokenCredentialId ?: return VmResult.Success(null)
         val secret = when (val res = readToken()) {
@@ -174,7 +174,7 @@ class GitHubRepositoryClient @Inject constructor(
         }
         return try {
             val token = secret.useAsString { it.trim() }
-            val username = fetchAuthenticatedUsername(token) ?: currentPrefs.githubUsername
+            val username = fetchAuthenticatedUsername(token, bypassOfflineCheck) ?: currentPrefs.githubUsername
             if (username != null && username != currentPrefs.githubUsername) {
                 preferences.setGithubConnection(credId, username)
             }
@@ -184,7 +184,7 @@ class GitHubRepositoryClient @Inject constructor(
         }
     }
 
-    private suspend fun fetchAuthenticatedUsername(token: String): String? {
+    private suspend fun fetchAuthenticatedUsername(token: String, bypassOfflineCheck: Boolean = false): String? {
         if (token.isBlank()) return null
         val request = Request.Builder()
             .url(USER_URL)
@@ -192,7 +192,7 @@ class GitHubRepositoryClient @Inject constructor(
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28")
             .build()
-        return when (val response = httpClient.execute(request, RetryPolicy.NONE)) {
+        return when (val response = httpClient.execute(request, RetryPolicy.NONE, bypassOfflineCheck)) {
             is VmResult.Success -> runCatching {
                 org.json.JSONObject(response.value).optString("login").takeIf { it.isNotBlank() }
             }.getOrNull()
@@ -1485,7 +1485,10 @@ class GitHubRepositoryClient @Inject constructor(
         } ?: emptyList()
     }
 
-    suspend fun requestDeviceCode(clientId: String = DEFAULT_DEVICE_CLIENT_ID): VmResult<GitHubDeviceAuth> {
+    suspend fun requestDeviceCode(
+        clientId: String = DEFAULT_DEVICE_CLIENT_ID,
+        bypassOfflineCheck: Boolean = false,
+    ): VmResult<GitHubDeviceAuth> {
         val formBody = okhttp3.FormBody.Builder()
             .add("client_id", clientId)
             .add("scope", "repo read:user workflow")
@@ -1496,7 +1499,7 @@ class GitHubRepositoryClient @Inject constructor(
             .header("Accept", "application/json")
             .build()
 
-        return when (val response = httpClient.execute(request, RetryPolicy.NONE)) {
+        return when (val response = httpClient.execute(request, RetryPolicy.NONE, bypassOfflineCheck)) {
             is VmResult.Failure -> response
             is VmResult.Success -> {
                 try {

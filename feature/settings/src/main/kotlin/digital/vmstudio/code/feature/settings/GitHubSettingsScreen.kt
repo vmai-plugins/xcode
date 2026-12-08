@@ -68,6 +68,8 @@ import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import digital.vmstudio.code.core.git.codespacesUrl
+import digital.vmstudio.code.core.git.GitHubConnectionDiagnostics
+import digital.vmstudio.code.core.git.GitHubConnectionResult
 import digital.vmstudio.code.core.ui.component.VmDialog
 import digital.vmstudio.code.core.ui.component.openOAuthBrowser
 import digital.vmstudio.code.core.ui.theme.VmTheme

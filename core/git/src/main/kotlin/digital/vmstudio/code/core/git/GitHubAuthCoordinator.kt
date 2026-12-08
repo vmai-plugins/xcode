@@ -126,7 +126,7 @@ class GitHubAuthCoordinator @Inject constructor(
                                 openUrl(authUri)
                             }
                         }
-                        is VmResult.Failure -> failSignIn(codeResult.error)
+                        is VmResult.Failure -> failSignIn(configResult.error)
                     }
                 }
             }
@@ -403,6 +403,59 @@ class GitHubAuthCoordinator @Inject constructor(
         }
     }
 
+    /** Diagnostics: tests each GitHub connection hop and returns which one fails and why. */
+    suspend fun testGitHubConnection(bypassOfflineCheck: Boolean = false): GitHubConnectionDiagnostics {
+        val checks = mutableListOf<GitHubConnectionCheck>()
+
+        // 1. GitHub device code endpoint (Path A)
+        checks.add(
+            GitHubConnectionCheck(
+                name = "GitHub Device Code (github.com/login/device/code)",
+                url = "https://github.com/login/device/code",
+                result = when (val res = githubClient.requestDeviceCode(bypassOfflineCheck = bypassOfflineCheck)) {
+                    is VmResult.Success -> GitHubConnectionResult.Ok("Device flow endpoint reachable")
+                    is VmResult.Failure -> GitHubConnectionResult.Failed(res.error.summary, res.error.reason)
+                },
+            )
+        )
+
+        // 2. Hub OAuth config endpoint (Path B fallback)
+        checks.add(
+            GitHubConnectionCheck(
+                name = "Hub OAuth Config (${oauthClient.hubApiBase()}/auth/github/config)",
+                url = "${oauthClient.hubApiBase()}/auth/github/config",
+                result = when (val res = oauthClient.fetchOAuthConfig(bypassOfflineCheck = bypassOfflineCheck)) {
+                    is VmResult.Success -> GitHubConnectionResult.Ok("Hub OAuth config reachable (clientId=${res.value.clientId.take(6)}…)")
+                    is VmResult.Failure -> GitHubConnectionResult.Failed(res.error.summary, res.error.reason)
+                },
+            )
+        )
+
+        // 3. GitHub API (requires token)
+        if (githubClient.hasToken()) {
+            checks.add(
+                GitHubConnectionCheck(
+                    name = "GitHub API (api.github.com/user)",
+                    url = "https://api.github.com/user",
+                    result = when (val res = githubClient.refreshUsername(bypassOfflineCheck = bypassOfflineCheck)) {
+                        is VmResult.Success -> GitHubConnectionResult.Ok("GitHub API reachable (user=${res.value ?: "unknown"})")
+                        is VmResult.Failure -> GitHubConnectionResult.Failed(res.error.summary, res.error.reason)
+                    },
+                )
+            )
+        } else {
+            checks.add(
+                GitHubConnectionCheck(
+                    name = "GitHub API (api.github.com/user)",
+                    url = "https://api.github.com/user",
+                    result = GitHubConnectionResult.Skipped("No token stored; skipped"),
+                )
+            )
+        }
+
+        return GitHubConnectionDiagnostics(checks)
+    }
+
     fun signOut(onComplete: (() -> Unit)? = null) {
         authPollingJob?.cancel()
         authPollingJob = null
@@ -419,4 +472,25 @@ class GitHubAuthCoordinator @Inject constructor(
             }
         }
     }
+}
+
+/** Result of a single connectivity check. */
+sealed class GitHubConnectionResult {
+    data class Ok(val detail: String) : GitHubConnectionResult()
+    data class Failed(val summary: String, val reason: String?) : GitHubConnectionResult()
+    data class Skipped(val reason: String) : GitHubConnectionResult()
+}
+
+/** One hop tested by [GitHubAuthCoordinator.testGitHubConnection]. */
+data class GitHubConnectionCheck(
+    val name: String,
+    val url: String,
+    val result: GitHubConnectionResult,
+)
+
+/** Aggregated results of all GitHub connection hops. */
+data class GitHubConnectionDiagnostics(val checks: List<GitHubConnectionCheck>) {
+    val allOk: Boolean get() = checks.all { it.result is GitHubConnectionResult.Ok }
+    val firstFailure: GitHubConnectionCheck?
+        get() = checks.firstOrNull { it.result is GitHubConnectionResult.Failed }
 }
