@@ -447,11 +447,12 @@ private fun ProjectActionsRow(
 ) {
     val spacing = VmTheme.spacing
     val isLinuxPath = project.remotePath.startsWith("/home/") || project.remotePath.startsWith("/var/") || project.remotePath.startsWith("/opt/") || project.remotePath.startsWith("/etc/")
+    val projectServerId = project.serverId
     val effectiveServerId: String = when {
-        project.serverId != null && !RemoteFileSystem.isLocalServer(project.serverId) -> project.serverId!!
+        projectServerId != null && !RemoteFileSystem.isLocalServer(projectServerId) -> projectServerId
         isLinuxPath && server != null && !RemoteFileSystem.isLocalServer(server.id) -> server.id
         project.remotePath.startsWith("/github/") -> RemoteFileSystem.LOCAL_SERVER_ID
-        else -> project.serverId ?: RemoteFileSystem.LOCAL_SERVER_ID
+        else -> projectServerId ?: RemoteFileSystem.LOCAL_SERVER_ID
     }
     val hasTerminal = (project.isRemote || (isLinuxPath && server != null)) && !effectiveServerId.isNullOrBlank()
 

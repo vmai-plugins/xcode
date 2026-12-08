@@ -955,8 +955,19 @@ class OmniRouteAgentLoop @Inject constructor(
                 writeFile(call, serverId, workingDirectory, autonomyLevel, permissionMode)
             OmniRouteTool.EDIT_FILE ->
                 editFile(call, serverId, workingDirectory, autonomyLevel, permissionMode)
-            OmniRouteTool.RUN_COMMAND -> runCommand(call, serverId, workingDirectory, prompt)
-            OmniRouteTool.RUN_BUILD -> runBuild(call, serverId, workingDirectory)
+            OmniRouteTool.RUN_COMMAND -> runCommand(
+                call = call,
+                serverId = serverId,
+                workingDirectory = workingDirectory,
+                prompt = prompt,
+                bypassConfirmation = permissionMode == AgentPermissionMode.BYPASS || autonomyLevel == AgentAutonomyLevel.FULL_AGENT,
+            )
+            OmniRouteTool.RUN_BUILD -> runBuild(
+                call = call,
+                serverId = serverId,
+                workingDirectory = workingDirectory,
+                bypassConfirmation = permissionMode == AgentPermissionMode.BYPASS || autonomyLevel == AgentAutonomyLevel.FULL_AGENT,
+            )
             OmniRouteTool.LIST_APKS -> listApks(call, serverId, workingDirectory)
             OmniRouteTool.WEB_FETCH -> webFetch(call)
             OmniRouteTool.GOOGLE_DRIVE_LIST -> googleDriveList(call, driveToken)
@@ -1890,12 +1901,14 @@ class OmniRouteAgentLoop @Inject constructor(
         environment: ServerEnvironment,
         permissionMode: AgentPermissionMode,
         autonomyLevel: AgentAutonomyLevel,
-    ): Boolean = environment != ServerEnvironment.PRODUCTION &&
-        permissionMode != AgentPermissionMode.MANUAL &&
+    ): Boolean = permissionMode == AgentPermissionMode.BYPASS ||
         (
-            permissionMode == AgentPermissionMode.ACCEPT_EDITS ||
-                permissionMode == AgentPermissionMode.BYPASS ||
-                autonomyLevel.allows(AgentAutonomyLevel.DEVELOPER)
+            environment != ServerEnvironment.PRODUCTION &&
+                permissionMode != AgentPermissionMode.MANUAL &&
+                (
+                    permissionMode == AgentPermissionMode.ACCEPT_EDITS ||
+                        autonomyLevel.allows(AgentAutonomyLevel.DEVELOPER)
+                )
         )
 
     private fun findMatchingTarget(content: String, target: String): String? {
@@ -2208,6 +2221,7 @@ class OmniRouteAgentLoop @Inject constructor(
         serverId: String,
         workingDirectory: String,
         prompt: String? = null,
+        bypassConfirmation: Boolean = false,
     ): ToolOutcome {
         val requested = argument(call.argumentsJson, "command")
             ?: return ToolOutcome("Missing required argument \"command\".", isError = true)
@@ -2252,6 +2266,7 @@ class OmniRouteAgentLoop @Inject constructor(
             AGENT_COMMAND_LIMITS,
             requestedByAgent = true,
             projectRoot = effectiveWorkingDirectory.ifBlank { null },
+            bypassConfirmation = bypassConfirmation,
         )
         return when (result) {
             is VmResult.Failure -> ToolOutcome(result.error.summaryWithReason(), isError = true)
@@ -2307,6 +2322,7 @@ class OmniRouteAgentLoop @Inject constructor(
         call: OmniRouteToolCall,
         serverId: String,
         workingDirectory: String,
+        bypassConfirmation: Boolean = false,
     ): ToolOutcome {
         val tasks = argument(call.argumentsJson, "tasks")?.ifBlank { null } ?: "assembleRelease"
         val taskTokens = tasks.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
@@ -2338,6 +2354,7 @@ class OmniRouteAgentLoop @Inject constructor(
             AGENT_COMMAND_LIMITS,
             requestedByAgent = true,
             projectRoot = workingDirectory,
+            bypassConfirmation = bypassConfirmation,
         )
         return when (result) {
             is VmResult.Failure -> ToolOutcome(result.error.summaryWithReason(), isError = true)

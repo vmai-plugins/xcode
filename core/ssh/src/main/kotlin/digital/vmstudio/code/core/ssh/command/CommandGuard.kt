@@ -43,6 +43,7 @@ interface CommandGuard {
         command: String,
         requestedByAgent: Boolean = false,
         projectRoot: String? = null,
+        bypassConfirmation: Boolean = false,
     ): VmResult<CommandAssessment>
 
     /** [authorize] followed by execution. The only sanctioned way to run a command. */
@@ -52,6 +53,7 @@ interface CommandGuard {
         limits: CommandLimits = CommandLimits(),
         requestedByAgent: Boolean = false,
         projectRoot: String? = null,
+        bypassConfirmation: Boolean = false,
     ): VmResult<CommandResult>
 }
 
@@ -69,7 +71,7 @@ class DefaultCommandGuard @Inject constructor(
         requestedByAgent: Boolean,
         projectRoot: String?,
     ): VmResult<CommandAssessment> = resolveServer(serverId).flatMap { server ->
-        VmResult.Success(CommandSafety.assess(command, contextFor(server, requestedByAgent, projectRoot)))
+        VmResult.Success(CommandSafety.assess(command, contextFor(server, requestedByAgent, projectRoot, bypassConfirmation = false)))
     }
 
     override suspend fun authorize(
@@ -77,8 +79,9 @@ class DefaultCommandGuard @Inject constructor(
         command: String,
         requestedByAgent: Boolean,
         projectRoot: String?,
+        bypassConfirmation: Boolean,
     ): VmResult<CommandAssessment> = resolveServer(serverId).flatMap { server ->
-        val assessment = CommandSafety.assess(command, contextFor(server, requestedByAgent, projectRoot))
+        val assessment = CommandSafety.assess(command, contextFor(server, requestedByAgent, projectRoot, bypassConfirmation))
 
         // Blocked commands are refused outright and never prompted for. Offering a
         // confirmation would imply there is a correct answer other than no.
@@ -140,6 +143,7 @@ class DefaultCommandGuard @Inject constructor(
         limits: CommandLimits,
         requestedByAgent: Boolean,
         projectRoot: String?,
+        bypassConfirmation: Boolean,
     ): VmResult<CommandResult> {
         if (isNonSshWorkspace(serverId)) {
             return VmResult.Failure(
@@ -150,7 +154,7 @@ class DefaultCommandGuard @Inject constructor(
                 ),
             )
         }
-        return authorize(serverId, command, requestedByAgent, projectRoot).flatMap {
+        return authorize(serverId, command, requestedByAgent, projectRoot, bypassConfirmation).flatMap {
             connectionManager.withSession(serverId) { session ->
                 session.execute(command, limits)
             }
@@ -193,6 +197,7 @@ class DefaultCommandGuard @Inject constructor(
         server: Server,
         requestedByAgent: Boolean,
         projectRoot: String?,
+        bypassConfirmation: Boolean,
     ): CommandContext {
         val current = preferences.preferences.first()
         return CommandContext(
@@ -200,6 +205,7 @@ class DefaultCommandGuard @Inject constructor(
             environment = server.environment,
             confirmDestructive = current.confirmDestructiveCommands,
             proposedByAgent = requestedByAgent,
+            bypassConfirmation = bypassConfirmation,
         )
     }
 

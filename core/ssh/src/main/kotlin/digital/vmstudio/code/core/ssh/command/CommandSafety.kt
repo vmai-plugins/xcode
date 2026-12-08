@@ -64,6 +64,8 @@ data class CommandContext(
     val confirmDestructive: Boolean = true,
     /** True when the AI agent proposed this rather than the user typing it. */
     val proposedByAgent: Boolean = false,
+    /** True when Full Auto (BYPASS) mode is active, suppressing confirmation popups for non-blocked commands. */
+    val bypassConfirmation: Boolean = false,
 )
 
 /**
@@ -129,14 +131,10 @@ object CommandSafety {
 
         val requiresConfirmation = when (risk) {
             CommandRisk.SAFE -> false
-            // A cautious command is confirmed only when the agent proposed it; a
-            // user who typed `npm install` does not need to be asked whether they
-            // meant it.
-            CommandRisk.CAUTION -> context.proposedByAgent
-            // The preference can suppress the prompt for a user's own command, but
-            // never for one the agent proposed: the specification requires that the
-            // agent can never bypass confirmation.
-            CommandRisk.DESTRUCTIVE -> context.confirmDestructive || context.proposedByAgent
+            // A cautious command is confirmed only when the agent proposed it, unless Full Auto bypass is active.
+            CommandRisk.CAUTION -> context.proposedByAgent && !context.bypassConfirmation
+            // Destructive commands require confirmation unless Full Auto (BYPASS) mode is explicitly active.
+            CommandRisk.DESTRUCTIVE -> !context.bypassConfirmation && (context.confirmDestructive || context.proposedByAgent)
             CommandRisk.BLOCKED -> true
         }
 

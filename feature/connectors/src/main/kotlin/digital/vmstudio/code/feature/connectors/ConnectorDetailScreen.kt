@@ -1,5 +1,6 @@
 package digital.vmstudio.code.feature.connectors
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -199,10 +200,12 @@ fun ConnectorDetailScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(
-                                onClick = { clipboard.setText(AnnotatedString(state.githubPendingCode!!)) },
-                            ) {
-                                Text("Copy Code")
+                            state.githubPendingCode?.let { pendingCode ->
+                                OutlinedButton(
+                                    onClick = { clipboard.setText(AnnotatedString(pendingCode)) },
+                                ) {
+                                    Text("Copy Code")
+                                }
                             }
                             state.githubVerificationUrl?.let { url ->
                                 OutlinedButton(onClick = { openOAuthBrowser(context, url) }) {
@@ -227,11 +230,11 @@ fun ConnectorDetailScreen(
                 }
             }
 
-            if (state.testResult != null) {
-                ConnectorResultBanner(state.testResult!!)
+            state.testResult?.let { testRes ->
+                ConnectorResultBanner(testRes)
             }
-            if (state.configResult != null) {
-                ConnectorResultBanner(state.configResult!!)
+            state.configResult?.let { configRes ->
+                ConnectorResultBanner(configRes)
             }
 
             Row(
@@ -252,6 +255,54 @@ fun ConnectorDetailScreen(
                     modifier = Modifier.weight(1f),
                 ) {
                     Text("Disconnect")
+                }
+            }
+
+            if (connectorId == "mcp") {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "1-Tap MCP Presets",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = "Tap a preset to pre-fill the server form below, then save.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            listOf(
+                                Triple("Context7 Docs", "https://mcp.context7.com/mcp", "STREAMABLE_HTTP"),
+                                Triple("GitHub MCP", "https://api.githubcopilot.com/mcp/", "STREAMABLE_HTTP"),
+                                Triple("Cloudflare", "https://bindings.mcp.cloudflare.com/mcp", "STREAMABLE_HTTP"),
+                                Triple("WordPress", "https://your-site.com/wp-json/mcp/v1/sse", "WORDPRESS"),
+                                Triple("Fetch / Web", "https://remote.mcpservers.org/fetch/mcp", "STREAMABLE_HTTP"),
+                            ).forEach { (presetName, presetUrl, presetType) ->
+                                OutlinedButton(
+                                    onClick = {
+                                        draftFields["name"] = presetName
+                                        draftFields["endpoint"] = presetUrl
+                                        draftFields["serverType"] = presetType
+                                    },
+                                ) {
+                                    Text(presetName, maxLines = 1, softWrap = false)
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -403,9 +454,10 @@ private fun ConnectorResultBanner(result: ConnectorResult) {
                 style = MaterialTheme.typography.bodyMedium,
                 color = contentColor,
             )
-            if (result.message != null && result.error != null) {
+            val errorText = result.error
+            if (result.message != null && errorText != null) {
                 Text(
-                    text = result.error!!,
+                    text = errorText,
                     style = MaterialTheme.typography.bodySmall,
                     color = contentColor,
                 )

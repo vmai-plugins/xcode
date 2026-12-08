@@ -169,6 +169,7 @@ internal fun ModernComposer(
     var showSwarmGuide by remember { mutableStateOf(false) }
     var showPromptLibrary by remember { mutableStateOf(false) }
     var lastClearedText by remember { mutableStateOf<String?>(null) }
+    var showVoiceRefineChip by remember { mutableStateOf(false) }
 
     // Detect if user is actively typing a mention (e.g. "@", "@web", @"My Proj")
     val activeMentionQuery by remember(textState) {
@@ -206,6 +207,7 @@ internal fun ModernComposer(
             if (!spokenText.isNullOrBlank()) {
                 val updated = if (textState.text.isBlank()) spokenText else "${textState.text} $spokenText"
                 textState.text = updated
+                showVoiceRefineChip = true
             }
         }
     }
@@ -272,8 +274,42 @@ internal fun ModernComposer(
         // Attachments
         AttachmentChips(attachments = attachments, onRemove = onRemoveAttachment)
 
-        // Quick Slash Actions Bar (/preview, /files, /diff, /terminal, /clear) - only when user types /
+        // Voice-to-Task structuring chip after dictation
+        if (showVoiceRefineChip && textState.text.isNotBlank()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                MentionChip(
+                    label = "✨ Structure as Task",
+                    icon = Icons.Default.AutoAwesome,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        val raw = textState.text.trim()
+                        val ctx = workingDirectory.ifBlank { "active workspace" }
+                        textState.text = "Context: $ctx\nObjective: $raw\nRequirements: Inspect relevant files, implement cleanly, verify with tests/checks, and summarize changes."
+                        showVoiceRefineChip = false
+                    },
+                )
+                MentionChip(
+                    label = "Dismiss",
+                    icon = Icons.Default.Close,
+                    onClick = { showVoiceRefineChip = false },
+                )
+            }
+        }
+
+        // Quick Slash Actions Bar (/preview, /files, /build, /test, /fix, /audit, /actions, /clear) - only when user types /
         if (showQuickActions) {
+            val slashQuery = if (textState.text.startsWith("/") && !textState.text.contains(' ')) {
+                textState.text.removePrefix("/").trim()
+            } else ""
+            val matchesSlash: (String) -> Boolean = { cmd ->
+                slashQuery.isBlank() || cmd.removePrefix("/").contains(slashQuery, ignoreCase = true)
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -281,7 +317,7 @@ internal fun ModernComposer(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (onOpenPreview != null) {
+                if (onOpenPreview != null && matchesSlash("/preview")) {
                     MentionChip(
                         label = "/preview",
                         icon = Icons.Default.Code,
@@ -291,7 +327,7 @@ internal fun ModernComposer(
                         },
                     )
                 }
-                if (onOpenFiles != null) {
+                if (onOpenFiles != null && matchesSlash("/files")) {
                     MentionChip(
                         label = "/files",
                         icon = Icons.Default.Folder,
@@ -301,7 +337,7 @@ internal fun ModernComposer(
                         },
                     )
                 }
-                if (onTriggerCloudBuild != null) {
+                if (onTriggerCloudBuild != null && matchesSlash("/build")) {
                     MentionChip(
                         label = "/build",
                         icon = Icons.Default.Build,
@@ -311,28 +347,52 @@ internal fun ModernComposer(
                         },
                     )
                 }
-                MentionChip(
-                    label = "/test",
-                    icon = Icons.Default.Check,
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        val cur = textState.text
-                        val prefix = if (cur.endsWith("/")) cur.dropLast(1) else cur
-                        val updated = if (prefix.isBlank()) "Run all unit tests and report any failures with suggested fixes." else "$prefix Run unit tests and report failures."
-                        textState.text = updated.trimStart()
-                    },
-                )
-                MentionChip(
-                    label = "/fix",
-                    icon = Icons.Default.Build,
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        val cur = textState.text
-                        val prefix = if (cur.endsWith("/")) cur.dropLast(1) else cur
-                        val updated = if (prefix.isBlank()) "Analyze recent errors or warnings and apply the minimal correct fix." else "$prefix Fix errors and apply minimal fix."
-                        textState.text = updated.trimStart()
-                    },
-                )
+                if (matchesSlash("/test")) {
+                    MentionChip(
+                        label = "/test",
+                        icon = Icons.Default.Check,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            val cur = textState.text
+                            val prefix = if (cur.startsWith("/") && !cur.contains(' ')) "" else if (cur.endsWith("/")) cur.dropLast(1) else cur
+                            val updated = if (prefix.isBlank()) "Run all unit tests and report any failures with suggested fixes." else "$prefix Run unit tests and report failures."
+                            textState.text = updated.trimStart()
+                        },
+                    )
+                }
+                if (matchesSlash("/fix")) {
+                    MentionChip(
+                        label = "/fix",
+                        icon = Icons.Default.Build,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            val cur = textState.text
+                            val prefix = if (cur.startsWith("/") && !cur.contains(' ')) "" else if (cur.endsWith("/")) cur.dropLast(1) else cur
+                            val updated = if (prefix.isBlank()) "Analyze recent errors or warnings and apply the minimal correct fix." else "$prefix Fix errors and apply minimal fix."
+                            textState.text = updated.trimStart()
+                        },
+                    )
+                }
+                if (matchesSlash("/audit")) {
+                    MentionChip(
+                        label = "/audit",
+                        icon = Icons.Default.Search,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            textState.text = "Audit this project for security, performance, stability, and production-readiness issues, and fix critical findings."
+                        },
+                    )
+                }
+                if (matchesSlash("/actions")) {
+                    MentionChip(
+                        label = "/actions",
+                        icon = Icons.Default.Bolt,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            textState.text = "Check GitHub Actions workflows and recent CI runs using github_list_workflows and github_list_runs."
+                        },
+                    )
+                }
                 MentionChip(
                     label = "/review",
                     icon = Icons.Default.Source,
@@ -507,6 +567,13 @@ internal fun ModernComposer(
                         label = "@terminal",
                         icon = Icons.Default.Terminal,
                         onClick = { replaceAtTag("@terminal ") },
+                    )
+                }
+                if (query.isBlank() || "actions".contains(query, ignoreCase = true)) {
+                    MentionChip(
+                        label = "@actions",
+                        icon = Icons.Default.Bolt,
+                        onClick = { replaceAtTag("@actions ") },
                     )
                 }
 

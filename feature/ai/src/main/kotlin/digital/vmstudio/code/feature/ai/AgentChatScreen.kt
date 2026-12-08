@@ -8,6 +8,7 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.TopAppBarDefaults
@@ -845,6 +847,89 @@ fun AgentChatScreen(
                                 contentDescription = "Dismiss",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(14.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            val detectedLocalPreviewUrl = remember(state.transcript) {
+                val urlRegex = Regex("https?://(?:localhost|127\\.0\\.0\\.1):(\\d{2,5})(?:/[^\\s)\\]`\"']*)?")
+                state.transcript.asReversed().take(8).firstNotNullOfOrNull { item ->
+                    val text = when (item) {
+                        is TranscriptItem.AssistantText -> item.text
+                        is TranscriptItem.ToolCall -> item.output ?: item.summary
+                        is TranscriptItem.Diagnostic -> item.text
+                        else -> null
+                    }
+                    text?.let { urlRegex.find(it)?.value }
+                }
+            }
+            val latestFailedTool = remember(state.transcript, state.isRunning) {
+                if (state.isRunning) null
+                else state.transcript.lastOrNull { it is TranscriptItem.ToolCall && it.isError } as? TranscriptItem.ToolCall
+            }
+            if (artifacts.isNotEmpty() || (onOpenBrowser != null && detectedLocalPreviewUrl != null) || latestFailedTool != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (artifacts.isNotEmpty()) {
+                        Surface(
+                            onClick = { showArtifactsSheet = true },
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                        ) {
+                            Text(
+                                text = "📝 ${artifacts.size} file${if (artifacts.size == 1) "" else "s"} changed · Review",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                    if (onOpenBrowser != null && detectedLocalPreviewUrl != null) {
+                        val port = Regex(":(\\d{2,5})").find(detectedLocalPreviewUrl)?.groupValues?.getOrNull(1) ?: "web"
+                        Surface(
+                            onClick = { onOpenBrowser.invoke(detectedLocalPreviewUrl) },
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.12f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f)),
+                        ) {
+                            Text(
+                                text = "🌐 Preview :$port",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.tertiary,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                    if (latestFailedTool != null) {
+                        Surface(
+                            onClick = {
+                                val detail = latestFailedTool.output?.take(800) ?: latestFailedTool.summary
+                                viewModel.fixErrorWithAi("${latestFailedTool.name}: $detail")
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.error.copy(alpha = 0.12f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
+                        ) {
+                            Text(
+                                text = "🔧 Auto-Fix Error",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.error,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                             )
                         }
                     }
