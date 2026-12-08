@@ -1,89 +1,97 @@
 package digital.vmstudio.code.core.connectors
 
+import digital.vmstudio.code.core.common.error.displayText
 import digital.vmstudio.code.core.common.preferences.UserPreferencesRepository
 import digital.vmstudio.code.core.common.result.VmResult
+import digital.vmstudio.code.core.git.GitHubAuthCoordinator
 import digital.vmstudio.code.core.git.GitHubRepositoryClient
-import digital.vmstudio.code.core.security.store.SecureCredentialStore
+import kotlinx.coroutines.flow.first
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
  * Connector adapter for GitHub.
  *
- * Wraps GitHubRepositoryClient and GitHubAuthCoordinator-owned state so the
- * connectors screen can test GitHub access generically.
+ * Wraps [GitHubAuthCoordinator] (1-click browser OAuth) and [GitHubRepositoryClient].
  */
 @Singleton
 class GitHubConnector @Inject constructor(
     private val githubClient: GitHubRepositoryClient,
+    private val authCoordinator: GitHubAuthCoordinator,
     private val preferencesRepository: UserPreferencesRepository,
-    private val credentialStore: SecureCredentialStore,
 ) : Connector {
+
+    @Volatile
+    private var cachedStatus: ConnectorStatus = ConnectorStatus.NOT_CONFIGURED
 
     override val info = ConnectorInfo(
         id = "github",
         name = "GitHub",
         category = ConnectorCategory.DEV_TOOLS,
-        description = "Clone repositories, read files, and sync project sources from GitHub.",
+        description = "VS Code-style 1-click OAuth to clone repos, run GitHub Actions, and sync project sources.",
         capabilities = setOf(ConnectorCapability.LIST_FILES, ConnectorCapability.READ_FILE, ConnectorCapability.TEST_CONNECTION),
         requiresConfiguration = true,
+        configFields = emptyList(),
+        primaryOAuthLabel = "Continue with GitHub",
     )
 
     override val status: ConnectorStatus
-        get() = when {
-            preferencesRepository.preferences.first().githubTokenCredentialId != null ->
-                ConnectorStatus.CONNECTED
-            else -> ConnectorStatus.NOT_CONFIGURED
-        }
+        get() = cachedStatus
 
-    override suspend fun status(): ConnectorStatus = this.status
+    override suspend fun status(): ConnectorStatus {
+        val next = if (githubClient.hasToken()) {
+            ConnectorStatus.CONNECTED
+        } else {
+            ConnectorStatus.NOT_CONFIGURED
+        }
+        cachedStatus = next
+        return next
+    }
+
+    override suspend fun currentFieldValues(): Map<String, String> {
+        val username = preferencesRepository.preferences.first().githubUsername
+        return if (!username.isNullOrBlank()) mapOf("username" to username) else emptyMap()
+    }
+
+    override suspend fun startOneClickOAuth(openUrl: (String) -> Unit): ConnectorResult {
+        cachedStatus = ConnectorStatus.CONNECTING
+        authCoordinator.startOneClickSignIn(
+            openUrl = openUrl,
+            onSignedIn = { cachedStatus = ConnectorStatus.CONNECTED },
+        )
+        return ConnectorResult(
+            success = true,
+            message = "Approve authorization in your browser (code pre-filled)…",
+        )
+    }
 
     override suspend fun testConnection(): ConnectorResult {
-        val prefs = preferencesRepository.preferences.first()
-        val credId = prefs.githubTokenCredentialId
-        if (credId.isNullOrBlank()) {
-            return ConnectorResult(false, null, "No GitHub token configured")
+        if (!githubClient.hasToken()) {
+            cachedStatus = ConnectorStatus.NOT_CONFIGURED
+            return ConnectorResult(false, null, "Not signed in to GitHub. Tap Continue with GitHub.")
         }
-        return when (val res = credentialStore.read(credId)) {
+        return when (val res = authCoordinator.refreshRepositories(forceRefresh = true)) {
             is VmResult.Success -> {
-                val token = res.value.useAsString { it.trim().takeIf { it.isNotBlank() } }
-                res.value.wipe()
-                if (token.isNullOrBlank()) {
-                    ConnectorResult(false, null, "Stored GitHub token is empty")
-                } else {
-                    when (val res = githubClient.hasToken()) {
-                        true -> ConnectorResult(true, "GitHub connected")
-                        false -> ConnectorResult(false, null, "GitHub token rejected")
-                    }
-                }
+                cachedStatus = ConnectorStatus.CONNECTED
+                val user = preferencesRepository.preferences.first().githubUsername
+                val prefix = user?.let { "@$it · " }.orEmpty()
+                ConnectorResult(true, "${prefix}${res.value.size} repositories accessible")
             }
-            is VmResult.Failure -> ConnectorResult(false, null, res.error.summary ?: "Could not read stored token")
+            is VmResult.Failure -> {
+                val disconnected = !githubClient.hasToken()
+                cachedStatus = if (disconnected) ConnectorStatus.NOT_CONFIGURED else ConnectorStatus.ERROR
+                ConnectorResult(false, null, res.error.displayText())
+            }
         }
     }
 
-    override suspend fun configure(settings: Map<String, String>): ConnectorResult {
-        val token = settings["token"]?.trim()?.takeIf { it.isNotBlank() }
-        if (token == null) {
-            return ConnectorResult(false, null, "GitHub personal access token is required")
-        }
-        val secret = digital.vmstudio.code.core.security.model.Secret.of(token)
-        return when (val stored = credentialStore.put(
-            type = digital.vmstudio.code.core.security.model.SecretType.GENERIC,
-            label = "GitHub Token",
-            secret = secret,
-        )) {
-            is VmResult.Success -> {
-                preferencesRepository.setGithubConnection(stored.value.id, settings["username"]?.trim().orNull())
-                ConnectorResult(true, "GitHub configured")
-            }
-            is VmResult.Failure -> ConnectorResult(false, null, stored.error.summary ?: "Could not save token")
-        }
-    }
+    override suspend fun configure(settings: Map<String, String>): ConnectorResult =
+        ConnectorResult(false, null, "Manual token entry is disabled. Tap 'Continue with GitHub' to sign in via OAuth.")
 
     override suspend fun disconnect(): ConnectorResult {
-        val prefs = preferencesRepository.preferences.first()
-        prefs.githubTokenCredentialId?.let { credentialStore.delete(it) }
-        preferencesRepository.setGithubConnection(null, null)
+        authCoordinator.signOut()
+        githubClient.clearToken()
+        cachedStatus = ConnectorStatus.NOT_CONFIGURED
         return ConnectorResult(true, "GitHub disconnected")
     }
 }

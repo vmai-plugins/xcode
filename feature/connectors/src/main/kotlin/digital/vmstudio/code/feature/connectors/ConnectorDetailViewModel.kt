@@ -3,15 +3,22 @@ package digital.vmstudio.code.feature.connectors
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
-import digital.vmstudio.code.core.common.error.VmError
+import digital.vmstudio.code.core.ai.mcp.McpManager
+import digital.vmstudio.code.core.ai.mcp.McpServerConfig
+import digital.vmstudio.code.core.common.error.displayText
+import digital.vmstudio.code.core.common.preferences.UserPreferencesRepository
 import digital.vmstudio.code.core.common.result.VmResult
-import digital.vmstudio.code.core.connectors.Connector
+import digital.vmstudio.code.core.connectors.ConnectorFieldSpec
 import digital.vmstudio.code.core.connectors.ConnectorRegistry
 import digital.vmstudio.code.core.connectors.ConnectorResult
 import digital.vmstudio.code.core.connectors.ConnectorStatus
+import digital.vmstudio.code.core.connectors.HubConnector
+import digital.vmstudio.code.core.git.GitHubAuthCoordinator
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -23,92 +30,240 @@ data class ConnectorDetailUiState(
     val category: String = "",
     val status: ConnectorStatus = ConnectorStatus.DISCONNECTED,
     val capabilities: List<String> = emptyList(),
+    val configFields: List<ConnectorFieldSpec> = emptyList(),
+    val fieldValues: Map<String, String> = emptyMap(),
+    val primaryOAuthLabel: String? = null,
     val isConfiguring: Boolean = false,
     val isTesting: Boolean = false,
+    val isSyncingHub: Boolean = false,
     val testResult: ConnectorResult? = null,
     val configResult: ConnectorResult? = null,
+    val mcpServers: List<McpServerConfig> = emptyList(),
+    val githubPendingCode: String? = null,
+    val githubVerificationUrl: String? = null,
     val error: String? = null,
-)
-
-/** User-facing configuration fields for a connector. */
-data class ConnectorConfigField(
-    val key: String,
-    val label: String,
-    val placeholder: String = "",
-    val isSecret: Boolean = false,
-    val defaultValue: String = "",
 )
 
 @HiltViewModel
 class ConnectorDetailViewModel @Inject constructor(
     private val registry: ConnectorRegistry,
+    private val gitHubAuthCoordinator: GitHubAuthCoordinator,
+    private val mcpManager: McpManager,
+    private val preferencesRepository: UserPreferencesRepository,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(ConnectorDetailUiState())
     val uiState: StateFlow<ConnectorDetailUiState> = _uiState.asStateFlow()
 
+    private var observationJob: Job? = null
+
     fun load(connectorId: String) {
-        val connector = registry.find(connectorId) ?: return
+        val connector = registry.find(connectorId)
+        if (connector == null) {
+            _uiState.update { it.copy(connectorId = connectorId, error = "Connector '$connectorId' not found.") }
+            return
+        }
+        val info = connector.info
+        val initialDefaults = info.configFields.associate { it.key to it.defaultValue }
         _uiState.update {
             it.copy(
-                connectorId = connector.info.id,
-                connectorName = connector.info.name,
-                description = connector.info.description,
-                category = connector.info.category.name,
+                connectorId = info.id,
+                connectorName = info.name,
+                description = info.description,
+                category = info.category.name.replace('_', ' '),
                 status = connector.status,
-                capabilities = connector.info.capabilities.map { it.name },
+                capabilities = info.capabilities.map { cap -> cap.name.replace('_', ' ') },
+                configFields = info.configFields,
+                fieldValues = if (it.connectorId == info.id && it.fieldValues.isNotEmpty()) it.fieldValues else initialDefaults,
+                primaryOAuthLabel = info.primaryOAuthLabel,
+                error = null,
             )
         }
         viewModelScope.launch {
             val status = connector.status()
-            _uiState.update { it.copy(status = status) }
+            val storedFields = connector.currentFieldValues()
+            _uiState.update { current ->
+                current.copy(
+                    status = status,
+                    fieldValues = initialDefaults + current.fieldValues + storedFields,
+                )
+            }
+        }
+        observationJob?.cancel()
+        observationJob = viewModelScope.launch {
+            when (connectorId) {
+                "github" -> {
+                    gitHubAuthCoordinator.state.collect { gh ->
+                        _uiState.update { cur ->
+                            cur.copy(
+                                status = when {
+                                    gh.isAuthenticating -> ConnectorStatus.CONNECTING
+                                    gh.isConnected -> ConnectorStatus.CONNECTED
+                                    gh.error != null -> ConnectorStatus.ERROR
+                                    else -> ConnectorStatus.NOT_CONFIGURED
+                                },
+                                githubPendingCode = gh.pendingDeviceAuth?.userCode,
+                                githubVerificationUrl = gh.pendingDeviceAuth?.verificationUrlWithCode,
+                                configResult = gh.statusMessage?.let { msg ->
+                                    ConnectorResult(
+                                        success = gh.error == null,
+                                        message = if (gh.error == null) msg else null,
+                                        error = gh.error?.displayText() ?: if (gh.isConnected) null else msg,
+                                    )
+                                } ?: cur.configResult,
+                            )
+                        }
+                    }
+                }
+                "mcp" -> {
+                    mcpManager.servers.collect { servers ->
+                        _uiState.update { cur ->
+                            cur.copy(
+                                mcpServers = servers,
+                                status = when {
+                                    servers.any { it.isEnabled } -> ConnectorStatus.CONNECTED
+                                    servers.isNotEmpty() -> ConnectorStatus.DISCONNECTED
+                                    else -> ConnectorStatus.NOT_CONFIGURED
+                                },
+                            )
+                        }
+                    }
+                }
+                "vm-hub", "google-drive", "omniroute" -> {
+                    preferencesRepository.preferences.collect {
+                        val liveStatus = connector.status()
+                        val storedFields = connector.currentFieldValues()
+                        _uiState.update { cur ->
+                            cur.copy(
+                                status = if (cur.status == ConnectorStatus.CONNECTING && liveStatus != ConnectorStatus.CONNECTED) {
+                                    ConnectorStatus.CONNECTING
+                                } else {
+                                    liveStatus
+                                },
+                                fieldValues = initialDefaults + cur.fieldValues + storedFields,
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 
-    fun testConnection() {
-        val connector = registry.find(uiState.value.connectorId ?: "") ?: return
+    fun startOneClickOAuth(openUrl: (String) -> Unit) {
+        val connector = registry.find(uiState.value.connectorId.orEmpty()) ?: return
         viewModelScope.launch {
-            _uiState.update { it.copy(isTesting = true, testResult = null) }
+            _uiState.update { it.copy(isConfiguring = true, configResult = null, error = null) }
+            val result = connector.startOneClickOAuth(openUrl)
+            val status = if (connector.status == ConnectorStatus.CONNECTING) {
+                ConnectorStatus.CONNECTING
+            } else {
+                connector.status()
+            }
+            val refreshedFields = connector.currentFieldValues()
+            _uiState.update { current ->
+                current.copy(
+                    isConfiguring = false,
+                    configResult = result,
+                    status = status,
+                    fieldValues = current.fieldValues + refreshedFields,
+                )
+            }
+        }
+    }
+
+    fun cancelGitHubAuth() {
+        gitHubAuthCoordinator.cancelSignIn()
+    }
+
+    fun testConnection() {
+        val connector = registry.find(uiState.value.connectorId.orEmpty()) ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isTesting = true, testResult = null, error = null) }
             val result = connector.testConnection()
+            val refreshedStatus = connector.status()
             _uiState.update {
                 it.copy(
                     isTesting = false,
                     testResult = result,
-                    status = if (result.success) ConnectorStatus.CONNECTED else ConnectorStatus.ERROR,
+                    status = if (result.success) ConnectorStatus.CONNECTED else refreshedStatus.takeUnless { s -> s == ConnectorStatus.CONNECTED } ?: ConnectorStatus.ERROR,
                 )
             }
         }
     }
 
     fun configure(settings: Map<String, String>) {
-        val connector = registry.find(uiState.value.connectorId ?: "") ?: return
+        val connector = registry.find(uiState.value.connectorId.orEmpty()) ?: return
         viewModelScope.launch {
-            _uiState.update { it.copy(isConfiguring = true, configResult = null) }
+            _uiState.update { it.copy(isConfiguring = true, configResult = null, error = null) }
             val result = connector.configure(settings)
+            val liveStatus = connector.status()
             _uiState.update {
                 it.copy(
                     isConfiguring = false,
                     configResult = result,
-                    status = if (result.success) ConnectorStatus.CONNECTED else ConnectorStatus.ERROR,
+                    status = if (result.success) liveStatus else ConnectorStatus.ERROR,
                 )
             }
+        }
+    }
+
+    fun syncHubProjects() {
+        val connector = registry.find("vm-hub") as? HubConnector ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSyncingHub = true, testResult = null) }
+            val res = connector.syncProjects()
+            _uiState.update {
+                it.copy(
+                    isSyncingHub = false,
+                    testResult = when (res) {
+                        is VmResult.Success -> ConnectorResult(true, "Synced ${res.value} X-Brain workspaces & tasks")
+                        is VmResult.Failure -> ConnectorResult(false, null, res.error.displayText())
+                    },
+                )
+            }
+        }
+    }
+
+    fun toggleMcpServer(id: String, enabled: Boolean) {
+        viewModelScope.launch {
+            mcpManager.toggleServer(id, enabled)
+        }
+    }
+
+    fun testMcpServer(server: McpServerConfig) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isTesting = true, testResult = null) }
+            val res = mcpManager.testServer(server)
+            _uiState.update {
+                it.copy(
+                    isTesting = false,
+                    testResult = when (res) {
+                        is VmResult.Success -> ConnectorResult(true, "${server.name}: ${res.value.size} tool(s) discovered")
+                        is VmResult.Failure -> ConnectorResult(false, null, "${server.name}: ${res.error.displayText()}")
+                    },
+                )
+            }
+        }
+    }
+
+    fun deleteMcpServer(id: String) {
+        viewModelScope.launch {
+            mcpManager.removeServer(id)
         }
     }
 
     fun disconnect() {
-        val connector = registry.find(uiState.value.connectorId ?: "") ?: return
+        val connector = registry.find(uiState.value.connectorId.orEmpty()) ?: return
         viewModelScope.launch {
             val result = connector.disconnect()
+            val refreshed = connector.status()
             _uiState.update {
                 it.copy(
-                    status = ConnectorStatus.DISCONNECTED,
+                    status = refreshed,
                     configResult = result,
+                    testResult = null,
                 )
             }
         }
-    }
-
-    fun clearResults() {
-        _uiState.update { it.copy(testResult = null, configResult = null, error = null) }
     }
 }

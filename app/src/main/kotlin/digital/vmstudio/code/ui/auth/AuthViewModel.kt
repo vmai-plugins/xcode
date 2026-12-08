@@ -12,7 +12,6 @@ import digital.vmstudio.code.core.git.GitHubAuthState
 import digital.vmstudio.code.core.security.model.Secret
 import digital.vmstudio.code.core.security.model.SecretType
 import digital.vmstudio.code.core.security.store.SecureCredentialStore
-import digital.vmstudio.code.core.security.store.HubCredentialManager
 import digital.vmstudio.code.core.ui.component.openOAuthBrowser
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -28,7 +27,6 @@ class AuthViewModel @Inject constructor(
     private val googleAuthClient: digital.vmstudio.code.core.connectors.google.GoogleAuthClient,
     private val projectHubClient: digital.vmstudio.code.core.project.VmProjectHubClient,
     private val credentialStore: SecureCredentialStore,
-    private val hubCredentialManager: HubCredentialManager,
     private val driveOAuthState: GoogleDriveOAuthState,
     private val gitHubAuthCoordinator: GitHubAuthCoordinator,
 ) : ViewModel() {
@@ -59,11 +57,16 @@ class AuthViewModel @Inject constructor(
         gitHubAuthCoordinator.cancelSignIn()
     }
 
-    fun handleGitHubDeepLink(token: String?, error: String?, state: String? = null) {
+    fun handleGitHubDeepLink(token: String?, error: String?, state: String? = null, code: String? = null) {
         if (!error.isNullOrBlank()) {
             _uiState.value = _uiState.value.copy(isLoading = false, error = "GitHub authorization failed: $error")
         }
-        gitHubAuthCoordinator.handleDeepLinkCallback(token, error, state) {
+        gitHubAuthCoordinator.handleDeepLinkCallback(
+            accessToken = token,
+            errorMessage = error,
+            state = state,
+            code = code,
+        ) {
             viewModelScope.launch { completeGitHubAppSignIn() }
         }
     }
@@ -90,20 +93,11 @@ class AuthViewModel @Inject constructor(
         if (_uiState.value.isLoading) return
         _uiState.value = _uiState.value.copy(isLoading = true, error = null)
 
-        val uri = googleAuthClient.buildWorkspaceAuthorizationUri()
+        val uri = googleAuthClient.buildAuthorizationUri()
         openOAuthBrowser(context, uri.toString()) { message ->
             _uiState.value = _uiState.value.copy(isLoading = false, error = message)
         }
         if (_uiState.value.error == null) {
-            _uiState.value = _uiState.value.copy(isLoading = false)
-        }
-    }
-
-    /**
-     * Resets loading state if the user dismisses an external browser OAuth flow.
-     */
-    fun resetLoading() {
-        if (_uiState.value.isLoading) {
             _uiState.value = _uiState.value.copy(isLoading = false)
         }
     }
@@ -152,6 +146,9 @@ class AuthViewModel @Inject constructor(
                                             error = null,
                                             isSignedIn = true,
                                         )
+                                        viewModelScope.launch {
+                                            runCatching { projectHubClient.syncHubCredentialsAndVps() }
+                                        }
                                     }
                                     is digital.vmstudio.code.core.common.result.VmResult.Failure -> {
                                         Log.e(TAG, "Could not securely store the VM Project Hub session: ${stored.error.summary}")
@@ -274,39 +271,6 @@ class AuthViewModel @Inject constructor(
                 driveOAuthState.updateStatus(
                     "Google Workspace connection failed: ${exception.localizedMessage ?: "Unexpected error"}",
                 )
-            }
-        }
-    }
-
-    /**
-     * Secondary sign-in using an API token or Hub key.
-     */
-    fun signInWithToken(token: String, onSignedIn: () -> Unit) {
-        val trimmed = token.trim()
-        if (trimmed.isBlank()) {
-            _uiState.value = _uiState.value.copy(error = "Please enter a valid API key or token.")
-            return
-        }
-        viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isLoading = true, error = null)
-            when (val stored = hubCredentialManager.store(trimmed)) {
-                is digital.vmstudio.code.core.common.result.VmResult.Success -> {
-                    preferencesRepository.setUserProfile(
-                        email = "token-user@vmstudio.digital",
-                        name = "API Developer",
-                        avatarUrl = null,
-                        idToken = null,
-                    )
-                    preferencesRepository.setHasSignedIn(true)
-                    _uiState.value = _uiState.value.copy(isLoading = false, error = null, isSignedIn = true)
-                    onSignedIn()
-                }
-                is digital.vmstudio.code.core.common.result.VmResult.Failure -> {
-                    _uiState.value = _uiState.value.copy(
-                        isLoading = false,
-                        error = "Could not securely save the Hub token: ${stored.error.summary}",
-                    )
-                }
             }
         }
     }

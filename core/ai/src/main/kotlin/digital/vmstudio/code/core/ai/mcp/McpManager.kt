@@ -242,50 +242,6 @@ class McpManager @Inject constructor(
         return mcpClient.readResource(targetServer, uri, resolveApiKey(targetServer))
     }
 
-    fun createFromCurated(
-        curated: CuratedConnector,
-        apiKey: String? = null,
-        endpointUrl: String? = null,
-        projectPath: String? = null,
-    ): McpServerConfig {
-        return McpServerConfig(
-            id = UUID.randomUUID().toString(),
-            name = curated.name,
-            endpointUrl = endpointUrl?.trim()?.ifBlank { curated.defaultEndpointUrl } ?: curated.defaultEndpointUrl,
-            apiKey = apiKey?.trim(),
-            isEnabled = true,
-            serverType = curated.serverType,
-            projectPath = projectPath?.trim(),
-            description = curated.description,
-        )
-    }
-
-    fun createWordPressPreset(
-        siteUrl: String,
-        name: String = "WordPress Site",
-        apiKey: String? = null,
-        projectPath: String? = null,
-    ): McpServerConfig {
-        val cleanRoot = McpEndpointNormalizer.cleanWordPressRoot(siteUrl)
-        val hostName = cleanRoot.removePrefix("https://").removePrefix("http://")
-            .substringBefore("/").substringBefore(":")
-        val effectiveName = if (name.isNotBlank() && name != "WordPress Site") name else if (hostName.isNotBlank()) hostName else "WordPress Site"
-
-        val endpoint = McpEndpointNormalizer.normalizeRpcUrl(siteUrl, "WORDPRESS")
-        val effectiveApiKey = apiKey?.trim()?.takeIf { it.isNotBlank() }
-
-        return McpServerConfig(
-            id = UUID.randomUUID().toString(),
-            name = effectiveName,
-            endpointUrl = endpoint,
-            apiKey = effectiveApiKey,
-            isEnabled = true,
-            serverType = "WORDPRESS",
-            projectPath = projectPath?.trim(),
-            description = "WordPress MCP bridge for posts, pages, themes, plugins, and database operations.",
-        )
-    }
-
     private companion object {
         const val TOOLS_CACHE_TTL_MS = 5 * 60_000L
     }

@@ -655,7 +655,8 @@ private fun ProjectMenu(
                                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
-                        if (isLoadingGithubRepositories || isAuthenticatingGithub) {
+                        val showGithubAuthSpinner = isAuthenticatingGithub && !isGithubConnected
+                        if (isLoadingGithubRepositories || showGithubAuthSpinner) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -663,11 +664,11 @@ private fun ProjectMenu(
                             ) {
                                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                                 Text(
-                                    text = if (isAuthenticatingGithub) "Waiting for GitHub approval…" else "Syncing repositories…",
+                                    text = if (showGithubAuthSpinner) "Waiting for GitHub approval…" else "Syncing repositories…",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
-                                if (isAuthenticatingGithub && onCancelGithubAuth != null) {
+                                if (showGithubAuthSpinner && onCancelGithubAuth != null) {
                                     TextButton(onClick = onCancelGithubAuth) {
                                         Text("Cancel")
                                     }

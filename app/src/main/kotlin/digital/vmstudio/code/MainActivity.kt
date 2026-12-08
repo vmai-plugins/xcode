@@ -112,6 +112,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        viewModel.ensureAutoConnect()
+    }
+
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -133,10 +138,11 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 "/github" -> {
+                    val code = uri.getQueryParameter("code")
                     val token = uri.getQueryParameter("token") ?: uri.getQueryParameter("access_token")
                     val state = uri.getQueryParameter("state")
                     val error = uri.getQueryParameter("error_description") ?: uri.getQueryParameter("error")
-                    authViewModel.handleGitHubDeepLink(token, error, state)
+                    authViewModel.handleGitHubDeepLink(token = token, error = error, state = state, code = code)
                 }
             }
         }

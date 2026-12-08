@@ -369,7 +369,7 @@ class OmniRouteProvider @Inject constructor(
         } catch (streamFailure: Throwable) {
             val netError = (streamFailure as? VmHttpException)?.error
             val status = (netError as? VmError.Network)?.statusCode
-            if (isRecoverableFailure(status, netError) || status in setOf(401, 403, 404)) throw streamFailure
+            if (netError is VmError.Authentication || isRecoverableFailure(status, netError) || status in setOf(401, 403, 404)) throw streamFailure
             if (text.isEmpty()) {
                 val fallbackReq = buildChatRequest(
                     baseUrl = baseUrl,

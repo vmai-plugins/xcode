@@ -218,9 +218,20 @@ class VmProjectHubClient @Inject constructor(
         if (trimmed.isBlank()) {
             return@withContext VmResult.Failure(VmError.Validation("Key cannot be empty"))
         }
-        val baseUrl = customBaseUrl?.trim()?.takeIf { it.isNotBlank() } ?: getEffectiveHubBaseUrl()
+        val rawBase = customBaseUrl?.trim()?.takeIf { it.isNotBlank() }
+        val baseUrl = if (rawBase != null) {
+            val root = rawBase
+                .substringBefore("/wp-admin")
+                .substringBefore("/wp-json")
+                .removeSuffix("/")
+            "$root/wp-json/xcodes/v1"
+        } else {
+            getEffectiveHubBaseUrl()
+        }
+        val encKey = java.net.URLEncoder.encode(trimmed, "UTF-8")
+        val sep = if (baseUrl.contains("?")) "&" else "?"
         val request = Request.Builder()
-            .url("$baseUrl/projects")
+            .url("$baseUrl/projects${sep}key=$encKey")
             .header("X-VMPJ-Key", trimmed)
             .header("X-Hub-Key", trimmed)
             .header("Authorization", "Bearer $trimmed")
@@ -479,17 +490,18 @@ class VmProjectHubClient @Inject constructor(
         if (credsRes is VmResult.Failure) return@withContext credsRes
         val creds = (credsRes as VmResult.Success).value
 
-        // 1. Auto-save GitHub Token to Keystore and Preferences
+        // 1. Auto-save GitHub Token to Keystore and Preferences (preserve existing username)
         val ghToken = creds.githubToken?.trim()?.takeIf { it.isNotBlank() }
         if (ghToken != null) {
             val secret = Secret.of(ghToken)
             try {
-                val previous = preferencesRepository.preferences.first().githubTokenCredentialId
+                val curPrefs = preferencesRepository.preferences.first()
+                val previous = curPrefs.githubTokenCredentialId
                 when (val putRes = credentialStore.put(SecretType.GIT_HTTP_TOKEN, "Hub GitHub Token", secret)) {
                     is VmResult.Success -> {
-                        preferencesRepository.setGithubConnection(putRes.value.id, null)
-                        if (previous != null) {
-                            credentialStore.delete(previous)
+                        preferencesRepository.setGithubConnection(putRes.value.id, curPrefs.githubUsername)
+                        if (previous != null && previous != putRes.value.id) {
+                            runCatching { credentialStore.delete(previous) }
                         }
                     }
                     is VmResult.Failure -> {}
@@ -499,7 +511,19 @@ class VmProjectHubClient @Inject constructor(
             }
         }
 
-        // 2. Auto-save OmniRoute AI Key, Endpoint URL & Model
+        // 2. Auto-save OmniRoute AI Key, Endpoint URL & Model from X-Brain plugin
+        val rawAiUrl = creds.omnirouteUrl?.trim()?.trimEnd('/')?.removeSuffix("/v1")?.trimEnd('/')
+            ?.takeIf { it.isNotBlank() }
+        if (rawAiUrl != null) {
+            val withScheme = if ("://" in rawAiUrl) rawAiUrl else "https://$rawAiUrl"
+            if (withScheme.toHttpUrlOrNull() != null) {
+                preferencesRepository.setAiBaseUrl(withScheme)
+            }
+        } else if (preferencesRepository.preferences.first().aiBaseUrl.isBlank()) {
+            preferencesRepository.setAiBaseUrl(
+                digital.vmstudio.code.core.common.preferences.UserPreferences.DEFAULT_AI_BASE_URL,
+            )
+        }
         val aiKey = creds.omnirouteKey?.trim()?.takeIf { it.isNotBlank() }
         if (aiKey != null) {
             val secret = Secret.of(aiKey)
@@ -508,8 +532,8 @@ class VmProjectHubClient @Inject constructor(
                 when (val putRes = credentialStore.put(SecretType.AI_API_KEY, "Hub OmniRoute Key", secret)) {
                     is VmResult.Success -> {
                         preferencesRepository.setAiApiKeyCredentialId(putRes.value.id)
-                        if (previous != null) {
-                            credentialStore.delete(previous)
+                        if (previous != null && previous != putRes.value.id) {
+                            runCatching { credentialStore.delete(previous) }
                         }
                     }
                     is VmResult.Failure -> {}

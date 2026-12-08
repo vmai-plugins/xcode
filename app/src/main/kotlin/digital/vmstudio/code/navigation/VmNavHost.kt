@@ -468,9 +468,10 @@ fun VmNavHost(
             )
         }
 
-        composable(VmDestination.ConnectorDetail.routeFor(connectorId = "{connectorId}")) {
-            val connectorId = navController.currentBackStackEntryAsState().value
-                .arguments!!.getString("connectorId")!!
+        composable(VmDestination.ConnectorDetail.routeFor(connectorId = "{connectorId}")) { backStackEntry ->
+            val connectorId = backStackEntry.arguments
+                ?.getString(VmDestination.ConnectorDetail.ARG_CONNECTOR_ID)
+                .orEmpty()
             digital.vmstudio.code.feature.connectors.ConnectorDetailScreen(
                 connectorId = connectorId,
                 onNavigateBack = { navController.popBackStack() },

@@ -10,6 +10,7 @@ import digital.vmstudio.code.core.common.error.VmError
 import digital.vmstudio.code.core.common.preferences.UserPreferences
 import digital.vmstudio.code.core.common.preferences.UserPreferencesRepository
 import digital.vmstudio.code.core.common.result.VmResult
+import digital.vmstudio.code.core.project.VmProjectHubClient
 import digital.vmstudio.code.core.security.model.Secret
 import digital.vmstudio.code.core.security.model.SecretType
 import digital.vmstudio.code.core.security.store.SecureCredentialStore
@@ -39,6 +40,7 @@ class AiSettingsViewModel @Inject constructor(
     private val preferencesRepository: UserPreferencesRepository,
     private val providers: AiProviderRegistry,
     private val credentialStore: SecureCredentialStore,
+    private val projectHubClient: VmProjectHubClient,
 ) : ViewModel() {
 
     private val health = MutableStateFlow<AiProviderHealth?>(null)
@@ -185,6 +187,14 @@ class AiSettingsViewModel @Inject constructor(
                 } ?: true
                 if (!keyWasSaved) return@launch
                 if (!pendingKey.isNullOrBlank()) onKeySaved()
+
+                val refreshedPrefs = preferencesRepository.preferences.first()
+                val keyMissing = refreshedPrefs.aiApiKeyCredentialId == null ||
+                    credentialStore.reference(refreshedPrefs.aiApiKeyCredentialId!!) is VmResult.Failure
+                if (keyMissing && pendingKey.isNullOrBlank() && !projectHubClient.getEffectiveHubKey().isNullOrBlank()) {
+                    // Auto-pull OmniRoute key, base URL, and model from paired X-Brain Hub plugin
+                    projectHubClient.syncHubCredentialsAndVps()
+                }
 
                 val provider = providers.active()
                 // The user tapped "Run test": always probe live, never the cache the

@@ -31,12 +31,15 @@ class EvolutionApiClient @Inject constructor(
         }
     }
 
+    private fun encodeSegment(value: String): String =
+        java.net.URLEncoder.encode(value.trim(), "UTF-8").replace("+", "%20")
+
     /**
      * Checks if the WhatsApp instance is open and connected to WhatsApp Web.
      */
     suspend fun checkConnection(config: EvolutionConfig): VmResult<Boolean> {
         val base = sanitizeBaseUrl(config.baseUrl)
-        val url = "$base/instance/connectionState/${config.instance}"
+        val url = "$base/instance/connectionState/${encodeSegment(config.instance)}"
         val request = Request.Builder()
             .url(url)
             .header("apikey", config.apiKey)
@@ -70,7 +73,7 @@ class EvolutionApiClient @Inject constructor(
         }
 
         val base = sanitizeBaseUrl(config.baseUrl)
-        val url = "$base/message/sendText/${config.instance}"
+        val url = "$base/message/sendText/${encodeSegment(config.instance)}"
         val payload = EvolutionSendTextRequest(
             number = cleanNumber,
             text = text,
@@ -110,7 +113,7 @@ class EvolutionApiClient @Inject constructor(
         }
 
         val base = sanitizeBaseUrl(config.baseUrl)
-        val url = "$base/message/sendMedia/${config.instance}"
+        val url = "$base/message/sendMedia/${encodeSegment(config.instance)}"
         val payload = EvolutionSendMediaRequest(
             number = cleanNumber,
             mediatype = "document",

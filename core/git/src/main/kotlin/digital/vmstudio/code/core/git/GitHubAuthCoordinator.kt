@@ -1,5 +1,6 @@
 package digital.vmstudio.code.core.git
 
+import digital.vmstudio.code.core.common.dispatcher.IoDispatcher
 import digital.vmstudio.code.core.common.dispatcher.MainDispatcher
 import digital.vmstudio.code.core.common.error.VmError
 import digital.vmstudio.code.core.common.preferences.UserPreferencesRepository
@@ -39,24 +40,34 @@ data class GitHubAuthState(
 @Singleton
 class GitHubAuthCoordinator @Inject constructor(
     private val githubClient: GitHubRepositoryClient,
+    private val oauthClient: GitHubOAuthClient,
     private val preferences: UserPreferencesRepository,
     @MainDispatcher private val mainDispatcher: CoroutineDispatcher,
+    @IoDispatcher private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private var authPollingJob: Job? = null
     @Volatile
     private var pendingDeepLinkState: String? = null
+    @Volatile
+    private var pendingOnSignedIn: (() -> Unit)? = null
 
     private val _state = MutableStateFlow(GitHubAuthState())
     val state: StateFlow<GitHubAuthState> = _state.asStateFlow()
 
     init {
         scope.launch {
+            var previousTokenId: String? = null
             preferences.preferences.collectLatest { prefs ->
-                val connected = prefs.githubTokenCredentialId != null
+                val newTokenId = prefs.githubTokenCredentialId
+                val connected = newTokenId != null
+                val justPaired = connected && newTokenId != previousTokenId
+                previousTokenId = newTokenId
                 _state.update { current ->
                     current.copy(
                         isConnected = connected,
+                        isAuthenticating = if (justPaired) false else current.isAuthenticating,
+                        pendingDeviceAuth = if (justPaired) null else current.pendingDeviceAuth,
                         username = if (connected) prefs.githubUsername ?: current.username else null,
                         repositories = if (connected) current.repositories else emptyList(),
                     )
@@ -66,14 +77,16 @@ class GitHubAuthCoordinator @Inject constructor(
     }
 
     /**
-     * Initiates a 1-click GitHub browser OAuth authorization (with `user_code` pre-filled in URL)
-     * and polls in singleton coordinator scope until GitHub approves or the flow is cancelled.
+     * Initiates VS Code-style 1-click GitHub OAuth sign-in via Chrome Custom Tabs:
+     * uses X-Brain OAuth Authorization Code + PKCE when configured (`/auth/github/config`),
+     * with Device Flow fallback only when Device Flow is enabled for that Client ID.
      */
     fun startOneClickSignIn(
         openUrl: (String) -> Unit,
         onSignedIn: (() -> Unit)? = null,
     ) {
         authPollingJob?.cancel()
+        pendingOnSignedIn = onSignedIn
         pendingDeepLinkState = java.util.UUID.randomUUID().toString()
         authPollingJob = scope.launch {
             _state.update {
@@ -81,25 +94,16 @@ class GitHubAuthCoordinator @Inject constructor(
                     isAuthenticating = true,
                     pendingDeviceAuth = null,
                     error = null,
-                    statusMessage = "Connecting to GitHub…",
+                    statusMessage = "Opening GitHub OAuth…",
                 )
             }
             when (val codeResult = githubClient.requestDeviceCode()) {
-                is VmResult.Failure -> {
-                    _state.update {
-                        it.copy(
-                            isAuthenticating = false,
-                            error = codeResult.error,
-                            statusMessage = codeResult.error.summary,
-                        )
-                    }
-                }
                 is VmResult.Success -> {
                     val auth = codeResult.value
                     _state.update {
                         it.copy(
                             pendingDeviceAuth = auth,
-                            statusMessage = "Approve authorization in your browser (code ${auth.userCode} pre-filled)…",
+                            statusMessage = "Approve authorization in your browser (code ${auth.userCode})…",
                         )
                     }
                     withContext(mainDispatcher) {
@@ -107,7 +111,36 @@ class GitHubAuthCoordinator @Inject constructor(
                     }
                     pollUntilComplete(auth, onSignedIn)
                 }
+                is VmResult.Failure -> {
+                    when (val configResult = oauthClient.fetchOAuthConfig()) {
+                        is VmResult.Success -> {
+                            val config = configResult.value
+                            val authUri = oauthClient.buildAuthorizationUri(config).toString()
+                            _state.update {
+                                it.copy(
+                                    pendingDeviceAuth = null,
+                                    statusMessage = "Authorize X-Codes in your browser to finish GitHub login…",
+                                )
+                            }
+                            withContext(mainDispatcher) {
+                                openUrl(authUri)
+                            }
+                        }
+                        is VmResult.Failure -> failSignIn(codeResult.error)
+                    }
+                }
             }
+        }
+    }
+
+    private fun failSignIn(error: VmError) {
+        _state.update {
+            it.copy(
+                isAuthenticating = false,
+                pendingDeviceAuth = null,
+                error = error,
+                statusMessage = error.summary,
+            )
         }
     }
 
@@ -195,40 +228,20 @@ class GitHubAuthCoordinator @Inject constructor(
     }
 
     /**
-     * Completes sign-in from a `vmstudio://auth/github` browser callback if an external OAuth
-     * redirect returns an access token or error directly.
+     * Completes sign-in from a `vmstudio://auth/github` browser OAuth callback (`code` + `state`, or direct `token`).
      */
     fun handleDeepLinkCallback(
         accessToken: String?,
         errorMessage: String?,
         state: String? = null,
+        code: String? = null,
         onSignedIn: (() -> Unit)? = null,
     ) {
         scope.launch {
-            val expectedState = pendingDeepLinkState
-            val stateMatches = !expectedState.isNullOrBlank() && !state.isNullOrBlank() &&
-                java.security.MessageDigest.isEqual(
-                    expectedState.toByteArray(Charsets.UTF_8),
-                    state.toByteArray(Charsets.UTF_8),
-                )
-            if (!stateMatches) {
-                val err = VmError.Authentication(
-                    summary = "GitHub authorization rejected (invalid OAuth state)",
-                    reason = "Start sign-in from inside X-Codes.",
-                )
-                _state.update {
-                    it.copy(
-                        isAuthenticating = false,
-                        pendingDeviceAuth = null,
-                        error = err,
-                        statusMessage = err.summary,
-                    )
-                }
-                return@launch
-            }
-            pendingDeepLinkState = null
-            authPollingJob?.cancel()
+            val cleanedCode = code?.trim().orEmpty()
             if (!errorMessage.isNullOrBlank()) {
+                pendingDeepLinkState = null
+                authPollingJob?.cancel()
                 val err = VmError.Network(summary = "GitHub authorization failed", reason = errorMessage)
                 _state.update {
                     it.copy(
@@ -240,31 +253,59 @@ class GitHubAuthCoordinator @Inject constructor(
                 }
                 return@launch
             }
+            if (cleanedCode.isNotBlank()) {
+                authPollingJob?.cancel()
+                pendingDeepLinkState = null
+                _state.update { it.copy(isAuthenticating = true, statusMessage = "Completing GitHub OAuth sign-in…") }
+                when (val tokenRes = oauthClient.exchangeCodeForAccessToken(cleanedCode, state)) {
+                    is VmResult.Failure -> failSignIn(tokenRes.error)
+                    is VmResult.Success -> finalizeGitHubToken(tokenRes.value, onSignedIn ?: pendingOnSignedIn)
+                }
+                return@launch
+            }
+
+            val expectedState = pendingDeepLinkState
+            val legacyMatches = !expectedState.isNullOrBlank() && !state.isNullOrBlank() &&
+                java.security.MessageDigest.isEqual(
+                    expectedState.toByteArray(Charsets.UTF_8),
+                    state.toByteArray(Charsets.UTF_8),
+                )
+            val pkceMatches = oauthClient.consumeStateIfValid(state)
+            if (!legacyMatches && !pkceMatches) {
+                val err = VmError.Authentication(
+                    summary = "GitHub authorization rejected (invalid OAuth state)",
+                    reason = "Start sign-in from inside X-Codes.",
+                )
+                failSignIn(err)
+                return@launch
+            }
+            pendingDeepLinkState = null
+            authPollingJob?.cancel()
             val cleaned = accessToken?.trim().orEmpty()
             if (cleaned.isBlank()) return@launch
-            when (val saved = githubClient.saveToken(cleaned)) {
-                is VmResult.Failure -> {
-                    _state.update {
-                        it.copy(
-                            isAuthenticating = false,
-                            pendingDeviceAuth = null,
-                            error = saved.error,
-                            statusMessage = saved.error.summary,
-                        )
-                    }
+            finalizeGitHubToken(cleaned, onSignedIn ?: pendingOnSignedIn)
+        }
+    }
+
+    private suspend fun finalizeGitHubToken(
+        token: String,
+        onSignedIn: (() -> Unit)?,
+    ) {
+        when (val saved = githubClient.saveToken(token)) {
+            is VmResult.Failure -> failSignIn(saved.error)
+            is VmResult.Success -> {
+                pendingOnSignedIn = null
+                _state.update {
+                    it.copy(
+                        isConnected = true,
+                        isAuthenticating = false,
+                        pendingDeviceAuth = null,
+                        error = null,
+                    )
                 }
-                is VmResult.Success -> {
-                    _state.update {
-                        it.copy(
-                            isConnected = true,
-                            isAuthenticating = false,
-                            pendingDeviceAuth = null,
-                        )
-                    }
-                    refreshRepositories(forceRefresh = true)
-                    onSignedIn?.let { cb ->
-                        withContext(mainDispatcher) { cb() }
-                    }
+                refreshRepositories(forceRefresh = true)
+                onSignedIn?.let { cb ->
+                    withContext(mainDispatcher) { cb() }
                 }
             }
         }

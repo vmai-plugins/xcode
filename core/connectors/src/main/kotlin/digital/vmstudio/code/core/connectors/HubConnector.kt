@@ -1,123 +1,143 @@
 package digital.vmstudio.code.core.connectors
 
+import digital.vmstudio.code.core.common.error.displayText
 import digital.vmstudio.code.core.common.preferences.UserPreferencesRepository
 import digital.vmstudio.code.core.common.result.VmResult
-import digital.vmstudio.code.core.project.HubCredentials
+import digital.vmstudio.code.core.connectors.google.GoogleAuthClient
 import digital.vmstudio.code.core.project.VmProjectHubClient
 import digital.vmstudio.code.core.security.store.HubCredentialManager
-import digital.vmstudio.code.core.security.store.SecureCredentialStore
+import kotlinx.coroutines.flow.first
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Connector adapter for VM Project Hub.
+ * Connector adapter for VM Project Hub (X-Brain).
  *
- * Pairs a Hub API key, syncs credentials, and reports Hub connectivity.
+ * Pairs a Hub API key, syncs workspaces/credentials, and reports Hub connectivity.
  */
 @Singleton
 class HubConnector @Inject constructor(
     private val hubClient: VmProjectHubClient,
     private val hubCredentialManager: HubCredentialManager,
-    private val credentialStore: SecureCredentialStore,
+    private val googleAuthClient: GoogleAuthClient,
     private val preferencesRepository: UserPreferencesRepository,
 ) : Connector {
 
+    @Volatile
+    private var cachedStatus: ConnectorStatus = ConnectorStatus.NOT_CONFIGURED
+
     override val info = ConnectorInfo(
         id = "vm-hub",
-        name = "VM Project Hub",
+        name = "VM Project Hub (X-Brain)",
         category = ConnectorCategory.DEV_TOOLS,
-        description = "Pair with VM Project Hub to sync projects, credentials, and VPS configuration.",
+        description = "X-Brain companion: pair via 1-click Google Sign-In or Hub API key to sync workspaces, tasks, OmniRoute AI, and VPS.",
         capabilities = setOf(ConnectorCapability.TEST_CONNECTION, ConnectorCapability.SYNC, ConnectorCapability.BACKUP),
         requiresConfiguration = true,
+        configFields = listOf(
+            ConnectorFieldSpec(
+                key = "baseUrl",
+                label = "Hub Base URL",
+                placeholder = "https://vmstudio.digital",
+                isSecret = false,
+                defaultValue = "https://vmstudio.digital",
+                required = false,
+            ),
+            ConnectorFieldSpec(
+                key = "key",
+                label = "Hub API Key (from WordPress X-Brain plugin)",
+                placeholder = "vmhub_...",
+                isSecret = true,
+                required = false,
+            ),
+        ),
+        primaryOAuthLabel = "Continue with Google (X-Brain)",
     )
 
     override val status: ConnectorStatus
-        get() = when {
-            preferencesRepository.preferences.first().hubApiKeyCredentialId != null ->
-                ConnectorStatus.CONNECTED
-            else -> ConnectorStatus.NOT_CONFIGURED
-        }
+        get() = cachedStatus
 
-    override suspend fun status(): ConnectorStatus = this.status
+    override suspend fun status(): ConnectorStatus {
+        val next = if (!hubClient.getEffectiveHubKey().isNullOrBlank()) {
+            ConnectorStatus.CONNECTED
+        } else {
+            ConnectorStatus.NOT_CONFIGURED
+        }
+        cachedStatus = next
+        return next
+    }
+
+    override suspend fun currentFieldValues(): Map<String, String> {
+        val prefs = preferencesRepository.preferences.first()
+        return mapOf("baseUrl" to prefs.hubBaseUrl.ifBlank { "https://vmstudio.digital" })
+    }
+
+    override suspend fun startOneClickOAuth(openUrl: (String) -> Unit): ConnectorResult {
+        cachedStatus = ConnectorStatus.CONNECTING
+        val url = googleAuthClient.buildAuthorizationUri().toString()
+        openUrl(url)
+        return ConnectorResult(
+            success = true,
+            message = "Complete Google Sign-In in your browser to pair X-Brain…",
+        )
+    }
 
     override suspend fun testConnection(): ConnectorResult {
         val prefs = preferencesRepository.preferences.first()
-        val baseUrl = prefs.hubBaseUrl.trim().takeIf { it.isNotBlank() } ?: "https://vmstudio.digital"
-        return when (val res = hubCredentialManager.read()) {
+        val baseUrl = prefs.hubBaseUrl.trim().ifBlank { "https://vmstudio.digital" }
+        val key = hubClient.getEffectiveHubKey()
+        if (key.isNullOrBlank()) {
+            cachedStatus = ConnectorStatus.NOT_CONFIGURED
+            return ConnectorResult(false, null, "Not paired with X-Brain. Sign in with Google above or enter your Hub API key.")
+        }
+        return when (val testRes = hubClient.testHubKey(key, baseUrl)) {
             is VmResult.Success -> {
-                val key = res.value?.let { secret ->
-                    try {
-                        secret.useAsString { it.trim().takeIf { it.isNotBlank() } }
-                    } finally {
-                        secret.wipe()
-                    }
-                }
-                if (key.isNullOrBlank()) {
-                    ConnectorResult(false, null, "No Hub API key stored")
-                } else {
-                    when (val testRes = hubClient.testHubKey(key, baseUrl)) {
-                        is VmResult.Success -> ConnectorResult(true, "Hub connected at $baseUrl")
-                        is VmResult.Failure -> ConnectorResult(false, null, testRes.error.summary ?: "Hub connection test failed")
-                    }
-                }
+                cachedStatus = ConnectorStatus.CONNECTED
+                ConnectorResult(true, "Hub connected at $baseUrl (${testRes.value} workspaces)")
             }
-            is VmResult.Failure -> ConnectorResult(false, null, res.error.summary ?: "Could not read Hub key")
+            is VmResult.Failure -> {
+                cachedStatus = ConnectorStatus.ERROR
+                ConnectorResult(false, null, testRes.error.displayText())
+            }
         }
     }
 
     override suspend fun configure(settings: Map<String, String>): ConnectorResult {
-        val key = settings["key"]?.trim()?.takeIf { it.isNotBlank() }
         val baseUrl = settings["baseUrl"]?.trim()?.takeIf { it.isNotBlank() } ?: "https://vmstudio.digital"
+        val key = settings["key"]?.trim()?.takeIf { it.isNotBlank() }
         if (key == null) {
-            return ConnectorResult(false, null, "Hub API key is required")
+            preferencesRepository.setHubBaseUrl(baseUrl)
+            cachedStatus = status()
+            return ConnectorResult(true, "Hub base URL updated to $baseUrl")
         }
-        val secret = digital.vmstudio.code.core.security.model.Secret.of(key)
-        return when (val stored = hubCredentialManager.store(secret)) {
+        return when (val stored = hubCredentialManager.store(key)) {
             is VmResult.Success -> {
-                preferencesRepository.setHubApiKeyCredentialId(stored.value.id)
                 preferencesRepository.setHubBaseUrl(baseUrl)
-                ConnectorResult(true, "VM Project Hub configured")
+                cachedStatus = ConnectorStatus.CONNECTED
+                val syncSuffix = when (hubClient.syncHubCredentialsAndVps()) {
+                    is VmResult.Success -> " (OmniRoute, GitHub & VPS credentials synced)"
+                    is VmResult.Failure -> ""
+                }
+                ConnectorResult(true, "VM Project Hub connected at $baseUrl$syncSuffix")
             }
-            is VmResult.Failure -> ConnectorResult(false, null, stored.error.summary ?: "Could not save Hub key")
+            is VmResult.Failure -> {
+                cachedStatus = ConnectorStatus.ERROR
+                ConnectorResult(false, null, stored.error.displayText())
+            }
         }
     }
 
     override suspend fun disconnect(): ConnectorResult {
-        val prefs = preferencesRepository.preferences.first()
-        prefs.hubApiKeyCredentialId?.let { credentialStore.delete(it) }
-        preferencesRepository.setHubApiKeyCredentialId(null)
+        hubClient.revokeGoogleSession()
+        hubCredentialManager.clear()
+        preferencesRepository.setHubUserTokenCredential(null)
         preferencesRepository.setHubBaseUrl("https://vmstudio.digital")
+        cachedStatus = status()
         return ConnectorResult(true, "VM Project Hub disconnected")
     }
 
-    /**
-     * Syncs projects from Hub into the local project repository.
-     */
-    suspend fun syncProjects(): VmResult<Int> = hubClient.syncUniversalProjects()
-
-    /** Returns stored Hub credentials, or null if not configured. */
-    suspend fun getStoredCredentials(): HubCredentials? {
-        val prefs = preferencesRepository.preferences.first()
-        val credId = prefs.hubApiKeyCredentialId
-        if (credId.isNullOrBlank()) return null
-        return when (val res = hubCredentialManager.read()) {
-            is VmResult.Success -> {
-                val key = res.value?.let { secret ->
-                    try {
-                        secret.useAsString { it.trim().takeIf { it.isNotBlank() } }
-                    } finally {
-                        secret.wipe()
-                    }
-                }
-                if (key.isNullOrBlank()) null else HubCredentials(apiKey = key, baseUrl = prefs.hubBaseUrl)
-            }
-            is VmResult.Failure -> null
-        }
+    /** Syncs projects, OmniRoute AI key/URL, and VPS credentials from Hub plugin. */
+    suspend fun syncProjects(): VmResult<Int> {
+        hubClient.syncHubCredentialsAndVps()
+        return hubClient.syncUniversalProjects()
     }
 }
-
-/** Minimal Hub credentials carrier. */
-data class HubCredentials(
-    val apiKey: String,
-    val baseUrl: String,
-)

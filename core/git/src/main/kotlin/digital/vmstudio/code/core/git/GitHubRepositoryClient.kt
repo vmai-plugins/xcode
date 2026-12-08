@@ -1486,8 +1486,10 @@ class GitHubRepositoryClient @Inject constructor(
     }
 
     suspend fun requestDeviceCode(clientId: String = DEFAULT_DEVICE_CLIENT_ID): VmResult<GitHubDeviceAuth> {
-        val formBody = "client_id=$clientId&scope=repo,read:user,workflow"
-            .toRequestBody("application/x-www-form-urlencoded".toMediaType())
+        val formBody = okhttp3.FormBody.Builder()
+            .add("client_id", clientId)
+            .add("scope", "repo read:user workflow")
+            .build()
         val request = Request.Builder()
             .url("https://github.com/login/device/code")
             .post(formBody)
@@ -1527,8 +1529,11 @@ class GitHubRepositoryClient @Inject constructor(
     }
 
     suspend fun pollDeviceToken(clientId: String = DEFAULT_DEVICE_CLIENT_ID, deviceCode: String): VmResult<GitHubDevicePollResult> {
-        val formBody = "client_id=$clientId&device_code=$deviceCode&grant_type=urn:ietf:params:oauth:grant-type:device_code"
-            .toRequestBody("application/x-www-form-urlencoded".toMediaType())
+        val formBody = okhttp3.FormBody.Builder()
+            .add("client_id", clientId)
+            .add("device_code", deviceCode)
+            .add("grant_type", "urn:ietf:params:oauth:grant-type:device_code")
+            .build()
         val request = Request.Builder()
             .url("https://github.com/login/oauth/access_token")
             .post(formBody)
@@ -1577,7 +1582,7 @@ class GitHubRepositoryClient @Inject constructor(
 
     private companion object {
         val REPO_SLUG_REGEX = Regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
-        const val DEFAULT_DEVICE_CLIENT_ID = "178c6fc77837de763903"
+        const val DEFAULT_DEVICE_CLIENT_ID = "Ov23linRe0v10vxdEASC"
         const val PAGE_SIZE = 100
         const val MAX_PAGES = 10
         const val MAX_ZIP_ENTRIES = 20_000

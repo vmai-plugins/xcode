@@ -290,6 +290,9 @@ class AgentChatViewModel @Inject constructor(
         }
     }
 
+    @Volatile
+    private var cachedServers: List<digital.vmstudio.code.core.ssh.model.Server> = emptyList()
+
     init {
         applyStoredDefaults()
         viewModelScope.launch {
@@ -299,6 +302,7 @@ class AgentChatViewModel @Inject constructor(
         }
         viewModelScope.launch {
             serverRepository.servers.collect { servers ->
+                cachedServers = servers
                 _uiState.update {
                     it.copy(
                         availableServers = listOf(
@@ -1235,7 +1239,7 @@ class AgentChatViewModel @Inject constructor(
         } else {
             serverSelectionResolver
                 .select(
-                    servers = _uiState.value.availableServers,
+                    servers = cachedServers,
                     requestedServerId = project.serverId ?: currentServer,
                     path = path,
                 )

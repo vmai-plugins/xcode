@@ -7,11 +7,14 @@ import digital.vmstudio.code.core.common.net.NetworkMonitor
 import digital.vmstudio.code.core.common.preferences.ThemePreference
 import digital.vmstudio.code.core.common.preferences.UserPreferences
 import digital.vmstudio.code.core.common.preferences.UserPreferencesRepository
+import digital.vmstudio.code.core.ssh.connection.SshConnectionState
 import digital.vmstudio.code.core.ssh.selection.ServerSelectionResolver
 import digital.vmstudio.code.core.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -36,27 +39,38 @@ sealed interface MainUiState {
 
 @HiltViewModel
 class MainViewModel @Inject constructor(
-    preferencesRepository: UserPreferencesRepository,
-    networkMonitor: NetworkMonitor,
-    serverRepository: digital.vmstudio.code.core.ssh.repository.ServerRepository,
-    connectionManager: digital.vmstudio.code.core.ssh.connection.SshConnectionManager,
-    serverSelectionResolver: ServerSelectionResolver,
+    private val preferencesRepository: UserPreferencesRepository,
+    private val networkMonitor: NetworkMonitor,
+    private val serverRepository: digital.vmstudio.code.core.ssh.repository.ServerRepository,
+    private val connectionManager: digital.vmstudio.code.core.ssh.connection.SshConnectionManager,
+    private val serverSelectionResolver: ServerSelectionResolver,
 ) : ViewModel() {
 
     init {
+        ensureAutoConnect()
+        viewModelScope.launch {
+            // Reconnect automatically whenever connectivity comes back or switches Wi-Fi <-> 5G
+            networkMonitor.isOnline
+                .drop(1)
+                .filter { it }
+                .collect { ensureAutoConnect() }
+        }
+    }
+
+    fun ensureAutoConnect() {
         viewModelScope.launch {
             try {
-                // 1. Immediately seed the sovereign VPS node if not present so UI never starts empty
+                // 1. Ensure the primary sovereign VPS node is seeded
                 val currentServers = serverRepository.servers.first()
-                if (currentServers.none { it.host == digital.vmstudio.code.core.common.preferences.UserPreferences.SOVEREIGN_VPS_HOST || it.host.contains("vmstudio", ignoreCase = true) }) {
+                if (currentServers.none { it.host == UserPreferences.SOVEREIGN_VPS_HOST || it.host.contains("vmstudio", ignoreCase = true) }) {
                     val defaultDraft = digital.vmstudio.code.core.ssh.model.ServerDraft(
-                        id = digital.vmstudio.code.core.common.preferences.UserPreferences.SOVEREIGN_VPS_ID,
-                        name = digital.vmstudio.code.core.common.preferences.UserPreferences.SOVEREIGN_VPS_NAME,
-                        host = digital.vmstudio.code.core.common.preferences.UserPreferences.SOVEREIGN_VPS_HOST,
-                        port = digital.vmstudio.code.core.common.preferences.UserPreferences.SOVEREIGN_VPS_PORT.toString(),
-                        username = digital.vmstudio.code.core.common.preferences.UserPreferences.SOVEREIGN_VPS_USER,
+                        id = UserPreferences.SOVEREIGN_VPS_ID,
+                        name = UserPreferences.SOVEREIGN_VPS_NAME,
+                        host = UserPreferences.SOVEREIGN_VPS_HOST,
+                        port = UserPreferences.SOVEREIGN_VPS_PORT.toString(),
+                        username = UserPreferences.SOVEREIGN_VPS_USER,
                         authMethod = digital.vmstudio.code.core.database.entity.SshAuthMethod.PRIVATE_KEY,
-                        privateKeyPem = digital.vmstudio.code.core.common.preferences.UserPreferences.SOVEREIGN_VPS_PRIVATE_KEY,
+                        privateKeyPem = UserPreferences.SOVEREIGN_VPS_PRIVATE_KEY,
                         environment = digital.vmstudio.code.core.database.entity.ServerEnvironment.PRODUCTION,
                     )
                     val saved = serverRepository.save(defaultDraft)
@@ -65,22 +79,21 @@ class MainViewModel @Inject constructor(
                     }
                 }
 
-                // Cloud synchronization is explicit from the Connectors/Projects screens.
-                // Startup must not provision servers or perform remote Hub operations.
                 val currentPrefs = preferencesRepository.preferences.first()
                 if (currentPrefs.vpsAutoConnectEnabled) {
                     val servers = serverRepository.servers.first()
                     val targetServerId = serverSelectionResolver.select(
                         servers = servers,
                         autoConnectServerId = currentPrefs.autoConnectServerId,
-                    ).server?.id
+                    ).server?.id ?: return@launch
 
-                    if (targetServerId != null) {
+                    val currentState = connectionManager.states.value[targetServerId]
+                    if (currentState !is SshConnectionState.Connected && currentState !is SshConnectionState.Connecting) {
                         connectionManager.session(targetServerId)
                     }
                 }
             } catch (_: Throwable) {
-                // Background auto-sync and auto-connect failure is non-fatal
+                // Background auto-connect failure is non-fatal
             }
         }
     }

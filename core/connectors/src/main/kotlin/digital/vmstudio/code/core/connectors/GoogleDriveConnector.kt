@@ -1,92 +1,181 @@
 package digital.vmstudio.code.core.connectors
 
+import digital.vmstudio.code.core.common.error.displayText
 import digital.vmstudio.code.core.common.preferences.UserPreferencesRepository
 import digital.vmstudio.code.core.common.result.VmResult
 import digital.vmstudio.code.core.connectors.drive.GoogleDriveManager
+import digital.vmstudio.code.core.connectors.google.GoogleAuthClient
+import digital.vmstudio.code.core.security.model.Secret
+import digital.vmstudio.code.core.security.model.SecretType
 import digital.vmstudio.code.core.security.store.SecureCredentialStore
 import kotlinx.coroutines.flow.first
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Connector adapter for Google Drive storage.
+ * Connector adapter for Google Workspace (Drive, Sheets & Gmail).
  *
- * Delegates to GoogleDriveManager for backup operations and uses the
- * SecureCredentialStore for OAuth token credentials.
+ * Uses unified 1-click Google OAuth via [GoogleAuthClient] and stores
+ * encrypted credentials via [SecureCredentialStore].
  */
 @Singleton
 class GoogleDriveConnector @Inject constructor(
     private val driveManager: GoogleDriveManager,
+    private val googleAuthClient: GoogleAuthClient,
     private val preferencesRepository: UserPreferencesRepository,
     private val credentialStore: SecureCredentialStore,
 ) : Connector {
 
+    @Volatile
+    private var cachedStatus: ConnectorStatus = ConnectorStatus.NOT_CONFIGURED
+
     override val info = ConnectorInfo(
         id = "google-drive",
-        name = "Google Drive",
+        name = "Google Workspace (Drive, Sheets & Gmail)",
         category = ConnectorCategory.STORAGE,
-        description = "Back up projects, sync files, and store archives in Google Drive.",
+        description = "1-click Google sign-in for Drive backups, Google Sheets tables, and Gmail automation.",
         capabilities = setOf(ConnectorCapability.BACKUP, ConnectorCapability.SYNC, ConnectorCapability.LIST_FILES),
         requiresConfiguration = true,
+        configFields = listOf(
+            ConnectorFieldSpec(
+                key = "token",
+                label = "Custom OAuth Access Token (optional override)",
+                placeholder = "ya29...",
+                isSecret = true,
+                required = false,
+            ),
+        ),
+        primaryOAuthLabel = "1-Click Google Workspace (Drive, Sheets & Gmail)",
     )
 
     override val status: ConnectorStatus
-        get() = when {
-            preferencesRepository.preferences.first().googleDriveTokenCredentialId != null ->
-                ConnectorStatus.CONNECTED
-            else -> ConnectorStatus.NOT_CONFIGURED
-        }
+        get() = cachedStatus
 
-    override suspend fun status(): ConnectorStatus = this.status
+    override suspend fun status(): ConnectorStatus {
+        val prefs = preferencesRepository.preferences.first()
+        val hasRefresh = prefs.googleDriveRefreshTokenCredentialId?.let {
+            credentialStore.reference(it) is VmResult.Success
+        } ?: false
+        val hasAccess = prefs.googleDriveTokenCredentialId?.let {
+            credentialStore.reference(it) is VmResult.Success
+        } ?: false
+        val next = if (hasRefresh || hasAccess) {
+            ConnectorStatus.CONNECTED
+        } else {
+            ConnectorStatus.NOT_CONFIGURED
+        }
+        cachedStatus = next
+        return next
+    }
+
+    override suspend fun startOneClickOAuth(openUrl: (String) -> Unit): ConnectorResult {
+        cachedStatus = ConnectorStatus.CONNECTING
+        val url = googleAuthClient.buildWorkspaceAuthorizationUri().toString()
+        openUrl(url)
+        return ConnectorResult(
+            success = true,
+            message = "Complete 1-click Google sign-in in your browser…",
+        )
+    }
 
     override suspend fun testConnection(): ConnectorResult {
         val prefs = preferencesRepository.preferences.first()
-        val credId = prefs.googleDriveTokenCredentialId
-        if (credId.isNullOrBlank()) {
-            return ConnectorResult(false, null, "No Google Drive token configured")
+        val accessToken: String? = resolveActiveAccessToken(
+            refreshCredId = prefs.googleDriveRefreshTokenCredentialId,
+            accessCredId = prefs.googleDriveTokenCredentialId,
+        )
+        if (accessToken.isNullOrBlank()) {
+            cachedStatus = ConnectorStatus.NOT_CONFIGURED
+            return ConnectorResult(false, null, "Not signed in. Tap 1-Click Google Workspace.")
         }
-        return when (val res = credentialStore.read(credId)) {
+        return when (val listRes = driveManager.listBackups(accessToken)) {
             is VmResult.Success -> {
-                val token = res.value.useAsString { it.trim().takeIf { it.isNotBlank() } }
-                res.value.wipe()
-                if (token.isNullOrBlank()) {
-                    ConnectorResult(false, null, "Stored Google Drive token is empty")
-                } else {
-                    // Lightweight check: list root folder
-                    when (val listRes = driveManager.listBackups(token)) {
-                        is VmResult.Success -> ConnectorResult(true, "Google Drive connected (${listRes.value.size} backup files)")
-                        is VmResult.Failure -> ConnectorResult(false, null, listRes.error.summary ?: "Connection test failed")
+                cachedStatus = ConnectorStatus.CONNECTED
+                ConnectorResult(true, "Google Workspace connected (${listRes.value.size} Drive backups)")
+            }
+            is VmResult.Failure -> {
+                cachedStatus = ConnectorStatus.ERROR
+                ConnectorResult(false, null, listRes.error.displayText())
+            }
+        }
+    }
+
+    private suspend fun resolveActiveAccessToken(refreshCredId: String?, accessCredId: String?): String? {
+        if (!refreshCredId.isNullOrBlank()) {
+            when (val res = credentialStore.read(refreshCredId)) {
+                is VmResult.Success -> {
+                    val refreshed = try {
+                        googleAuthClient.refreshDriveAccessToken(res.value)
+                    } finally {
+                        res.value.wipe()
+                    }
+                    if (refreshed is VmResult.Success && refreshed.value.isNotBlank()) {
+                        return refreshed.value
+                    }
+                }
+                is VmResult.Failure -> {
+                    if (credentialStore.reference(refreshCredId) is VmResult.Failure) {
+                        preferencesRepository.setGoogleDriveRefreshTokenCredential(null)
                     }
                 }
             }
-            is VmResult.Failure -> ConnectorResult(false, null, res.error.summary ?: "Could not read stored token")
         }
+        if (!accessCredId.isNullOrBlank()) {
+            when (val res = credentialStore.read(accessCredId)) {
+                is VmResult.Success -> {
+                    return try {
+                        res.value.useAsString { it.trim().takeIf { s -> s.isNotBlank() } }
+                    } finally {
+                        res.value.wipe()
+                    }
+                }
+                is VmResult.Failure -> {
+                    if (credentialStore.reference(accessCredId) is VmResult.Failure) {
+                        preferencesRepository.setGoogleDriveTokenCredential(null)
+                    }
+                }
+            }
+        }
+        return null
     }
 
     override suspend fun configure(settings: Map<String, String>): ConnectorResult {
         val token = settings["token"]?.trim()?.takeIf { it.isNotBlank() }
-        if (token == null) {
-            return ConnectorResult(false, null, "OAuth access token is required")
+            ?: return ConnectorResult(false, null, "Use 1-Click Google Workspace above or provide an OAuth token.")
+        val previousId = preferencesRepository.preferences.first().googleDriveTokenCredentialId
+        val secret = Secret.of(token)
+        val stored = try {
+            credentialStore.put(
+                type = SecretType.OAUTH_ACCESS_TOKEN,
+                label = "Google Workspace OAuth Token",
+                secret = secret,
+            )
+        } finally {
+            secret.wipe()
         }
-        // Store token in secure credential store
-        val secret = digital.vmstudio.code.core.security.model.Secret.of(token)
-        return when (val stored = credentialStore.put(
-            type = digital.vmstudio.code.core.security.model.SecretType.GENERIC,
-            label = "Google Drive OAuth Token",
-            secret = secret,
-        )) {
+        return when (stored) {
             is VmResult.Success -> {
                 preferencesRepository.setGoogleDriveTokenCredential(stored.value.id)
-                ConnectorResult(true, "Google Drive configured")
+                previousId?.takeIf { it != stored.value.id }?.let { oldId ->
+                    runCatching { credentialStore.delete(oldId) }
+                }
+                cachedStatus = ConnectorStatus.CONNECTED
+                ConnectorResult(true, "Google Workspace configured")
             }
-            is VmResult.Failure -> ConnectorResult(false, null, stored.error.summary ?: "Could not save token")
+            is VmResult.Failure -> {
+                cachedStatus = ConnectorStatus.ERROR
+                ConnectorResult(false, null, stored.error.displayText())
+            }
         }
     }
 
     override suspend fun disconnect(): ConnectorResult {
         val prefs = preferencesRepository.preferences.first()
-        prefs.googleDriveTokenCredentialId?.let { credentialStore.delete(it) }
+        prefs.googleDriveTokenCredentialId?.let { runCatching { credentialStore.delete(it) } }
+        prefs.googleDriveRefreshTokenCredentialId?.let { runCatching { credentialStore.delete(it) } }
         preferencesRepository.setGoogleDriveTokenCredential(null)
-        return ConnectorResult(true, "Google Drive disconnected")
+        preferencesRepository.setGoogleDriveRefreshTokenCredential(null)
+        cachedStatus = ConnectorStatus.NOT_CONFIGURED
+        return ConnectorResult(true, "Google Workspace disconnected")
     }
 }

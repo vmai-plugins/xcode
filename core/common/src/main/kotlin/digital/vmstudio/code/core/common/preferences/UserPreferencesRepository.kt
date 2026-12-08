@@ -53,18 +53,10 @@ class UserPreferencesRepository @Inject constructor(
         .map { it.toUserPreferences() }
         .distinctUntilChanged()
 
-    /** Clears values written by older builds that silently selected a private gateway or enabled tools. */
+    /** Migrates any empty AI gateway URLs to the default OmniRoute endpoint while preserving user choices. */
     suspend fun migrateLegacyAiDefaults() = store.edit { prefs ->
-        if (prefs[Keys.AI_BASE_URL] == UserPreferences.DEFAULT_AI_BASE_URL ||
-            prefs[Keys.AI_BASE_URL] == "https://ai.vmstudio.digital"
-        ) {
-            prefs.remove(Keys.AI_BASE_URL)
-        }
-        if (prefs[Keys.AI_MODEL] == "auto/best-coding") {
-            prefs.remove(Keys.AI_MODEL)
-        }
-        if (prefs[Keys.AI_TOOLS_ENABLED] == true && prefs[Keys.AI_BASE_URL] == null) {
-            prefs[Keys.AI_TOOLS_ENABLED] = false
+        if (prefs[Keys.AI_BASE_URL]?.isBlank() == true) {
+            prefs[Keys.AI_BASE_URL] = UserPreferences.DEFAULT_AI_BASE_URL
         }
     }
 
@@ -263,9 +255,9 @@ class UserPreferencesRepository @Inject constructor(
             hasSignedIn = this[Keys.HAS_SIGNED_IN] ?: defaults.hasSignedIn,
             confirmDestructiveCommands = this[Keys.CONFIRM_DESTRUCTIVE] ?: defaults.confirmDestructiveCommands,
             aiProviderId = UserPreferences.PROVIDER_OMNIROUTE,
-            aiBaseUrl = this[Keys.AI_BASE_URL] ?: defaults.aiBaseUrl,
+            aiBaseUrl = this[Keys.AI_BASE_URL]?.takeIf { it.isNotBlank() } ?: defaults.aiBaseUrl,
             aiApiKeyCredentialId = this[Keys.AI_API_KEY_CREDENTIAL],
-            aiSelectedModelId = this[Keys.AI_MODEL] ?: defaults.aiSelectedModelId,
+            aiSelectedModelId = this[Keys.AI_MODEL]?.takeIf { it.isNotBlank() } ?: defaults.aiSelectedModelId,
             aiAvailableModelIds = parseModelIds(this[Keys.AI_MODELS]).ifEmpty { defaults.aiAvailableModelIds },
             aiFreeModelIds = parseModelIds(this[Keys.AI_FREE_MODELS]).toSet(),
             aiModelsSyncedAtMillis = this[Keys.AI_MODELS_SYNCED_AT] ?: defaults.aiModelsSyncedAtMillis,
@@ -339,17 +331,8 @@ class UserPreferencesRepository @Inject constructor(
         }
     }
 
-    suspend fun setGoogleSheetsSettings(credentialId: String?, spreadsheetId: String?) = edit {
-        if (credentialId != null) it[Keys.GOOGLE_SHEETS_TOKEN_CREDENTIAL] = credentialId else it.remove(Keys.GOOGLE_SHEETS_TOKEN_CREDENTIAL)
-        if (spreadsheetId != null) it[Keys.GOOGLE_SHEETS_SPREADSHEET_ID] = spreadsheetId else it.remove(Keys.GOOGLE_SHEETS_SPREADSHEET_ID)
-    }
-
     suspend fun setAutoConnectServerId(serverId: String?) = edit {
         if (serverId != null) it[Keys.AUTO_CONNECT_SERVER_ID] = serverId else it.remove(Keys.AUTO_CONNECT_SERVER_ID)
-    }
-
-    suspend fun setVpsAutoConnectEnabled(enabled: Boolean) = edit {
-        it[Keys.VPS_AUTO_CONNECT_ENABLED] = enabled
     }
 
     suspend fun setEvolutionApiSettings(

@@ -11,10 +11,10 @@ import javax.inject.Singleton
  */
 @Singleton
 class DefaultConnectorRegistry @Inject constructor(
-    private val connectors: List<Connector>,
+    items: List<@JvmSuppressWildcards Connector>,
 ) : ConnectorRegistry {
 
-    override val connectors: List<Connector> = connectors.toList()
+    override val connectors: List<Connector> = items.toList()
 
     override fun find(id: String): Connector? =
         connectors.firstOrNull { it.info.id == id }

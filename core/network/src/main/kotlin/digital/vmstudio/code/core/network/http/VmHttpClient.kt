@@ -170,20 +170,20 @@ class VmHttpClient @Inject constructor(
 
     private fun readBoundedBody(response: Response, maxBytes: Long): String {
         val body = response.body ?: return ""
-        if (body.contentLength() > maxBytes) throw IOException("Response exceeds ${maxBytes} bytes")
-        val source = body.source()
-        val buffer = source.buffer
-        val chunks = java.io.ByteArrayOutputStream()
+        if (body.contentLength() > maxBytes) throw IOException("Response exceeds $maxBytes bytes")
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8192)
         var total = 0L
-        while (true) {
-            val read = source.read(buffer, 8192)
-            if (read == -1L) break
-            total += read
-            if (total > maxBytes) throw IOException("Response exceeds ${maxBytes} bytes")
-            val bytes = buffer.readByteArray(read)
-            chunks.write(bytes)
+        body.byteStream().use { stream ->
+            while (true) {
+                val read = stream.read(buf)
+                if (read == -1) break
+                total += read
+                if (total > maxBytes) throw IOException("Response exceeds $maxBytes bytes")
+                out.write(buf, 0, read)
+            }
         }
-        return chunks.toString(Charsets.UTF_8.name())
+        return out.toString(Charsets.UTF_8.name())
     }
 
     /**
@@ -314,12 +314,18 @@ class VmHttpClient @Inject constructor(
             }
 
             404 -> {
+                val isGithubOAuth = isGithub && (
+                    request.url.encodedPath.contains("/login/device/code") ||
+                        request.url.encodedPath.contains("/login/oauth")
+                    )
                 val summary = when {
+                    isGithubOAuth -> "GitHub OAuth Client ID is invalid or disabled"
                     isGithub -> "GitHub resource or release not found"
                     isAiGateway -> "Endpoint not found"
                     else -> "Resource not found"
                 }
                 val suggestion = when {
+                    isGithubOAuth -> "Check the GitHub OAuth App Client ID and Device Flow / callback settings."
                     isGithub -> "Verify that the repository and release tag exist."
                     isAiGateway -> "Check the base URL. A gateway that only implements the OpenAI API will not answer Anthropic paths, and the reverse."
                     else -> "Check the URL and endpoint path."
@@ -433,6 +439,7 @@ class VmHttpClient @Inject constructor(
     }
 }
 
+private const val MAX_RESPONSE_BYTES = 10L * 1024 * 1024
 private val IDEMPOTENT_METHODS = setOf("GET", "HEAD", "OPTIONS", "PUT", "DELETE")
 
 /** Carries a structured error out of a streaming flow, where returns are unavailable. */

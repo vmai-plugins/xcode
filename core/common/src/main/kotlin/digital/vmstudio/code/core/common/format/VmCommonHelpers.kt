@@ -78,19 +78,6 @@ fun formatRelativeTime(
     }
 }
 
-/** Extracts `(owner, repo)` from a `/github/owner/repo/...` virtual workspace path. */
-fun parseGitHubWorkspaceSlug(rawPath: String): Pair<String, String>? {
-    val clean = rawPath.trim().replace('\\', '/')
-    val slug = when {
-        clean.startsWith("/github/") -> clean.removePrefix("/github/")
-        clean.startsWith("github/") -> clean.removePrefix("github/")
-        else -> return null
-    }.trim('/')
-    val parts = slug.split('/')
-    if (parts.size < 2 || parts[0].isBlank() || parts[1].isBlank()) return null
-    return parts[0] to parts[1]
-}
-
 /** Reads the user-facing display filename for an Android content/file [Uri]. */
 fun Uri.resolveDisplayName(context: Context, fallback: String = ""): String =
     runCatching {

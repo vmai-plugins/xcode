@@ -145,54 +145,6 @@ class GoogleAuthClient @Inject constructor(
         return builder.build()
     }
 
-    /**
-     * Exchanges the authorization code received from the deep link redirect
-     * for Google tokens, then fetches the user profile.
-     */
-    suspend fun exchangeCodeForProfile(
-        code: String,
-        clientId: String = DEFAULT_CLIENT_ID,
-        state: String? = null,
-    ): VmResult<GoogleUserProfile> = withContext(ioDispatcher) {
-        exchangeCodeForTokens(code, clientId, state, SIGN_IN_FLOW).flatMap { tokenData ->
-            val accessToken = tokenData.access_token
-                ?: return@flatMap VmResult.Failure(
-                    VmError.Authentication(summary = "No access token in Google response")
-                )
-
-            VmResult.Success(tokenData to accessToken)
-        }.flatMap { (tokenData, accessToken) ->
-            val userInfoRequest = Request.Builder()
-                .url(USERINFO_ENDPOINT)
-                .header("Authorization", "Bearer $accessToken")
-                .get()
-                .build()
-
-            httpClient.execute(userInfoRequest).flatMap { userInfoResponseString ->
-                try {
-                    val userInfo = json.decodeFromString<GoogleUserInfoResponse>(userInfoResponseString)
-                    VmResult.Success(
-                        GoogleUserProfile(
-                            email = userInfo.email.ifBlank { "google-user@vmstudio.digital" },
-                            name = userInfo.name ?: userInfo.given_name,
-                            picture = userInfo.picture,
-                            idToken = tokenData.id_token,
-                            accessToken = accessToken,
-                        )
-                    )
-                } catch (e: Exception) {
-                    VmResult.Failure(
-                        VmError.Network(
-                            summary = "Failed to parse Google user info response",
-                            reason = e.message,
-                            cause = e,
-                        )
-                    )
-                }
-            }
-        }
-    }
-
     suspend fun exchangeCodeForWorkspaceSession(
         code: String,
         state: String?,
@@ -231,23 +183,6 @@ class GoogleAuthClient @Inject constructor(
                     accessToken = accessToken,
                 ),
             )
-        }
-    }
-
-    suspend fun exchangeCodeForDriveRefreshToken(
-        code: String,
-        state: String?,
-        clientId: String = DEFAULT_CLIENT_ID,
-    ): VmResult<String> = withContext(ioDispatcher) {
-        exchangeCodeForTokens(code, clientId, state, DRIVE_FLOW).flatMap { tokenData ->
-            val refreshToken = tokenData.refresh_token
-                ?: return@flatMap VmResult.Failure(
-                    VmError.Authentication(
-                        summary = "Google did not issue a Drive refresh token",
-                        reason = "Remove X-Codes from your Google Account's third-party connections, then reconnect Drive.",
-                    )
-                )
-            VmResult.Success(refreshToken)
         }
     }
 

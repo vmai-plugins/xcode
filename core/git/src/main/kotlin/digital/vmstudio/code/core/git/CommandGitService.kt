@@ -62,8 +62,9 @@ class CommandGitService @Inject constructor(
     }
 
     override suspend fun log(serverId: String, repoPath: String, maxCount: Int): GitResult<GitLog> {
+        val boundedCount = maxCount.coerceIn(1, MAX_REPOSITORIES)
         val format = "%H%n%h%n%an%n%ae%n%at%n%P%n%s%n---COMMIT_END---"
-        return execute(serverId, repoPath, "git log -n $maxCount --pretty=format:\"$format\"")
+        return execute(serverId, repoPath, "git log -n $boundedCount --pretty=format:\"$format\"")
             .map { GitParsers.parseLog(it.stdout) }
     }
 

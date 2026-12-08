@@ -137,7 +137,7 @@ class FolderPickerViewModel @Inject constructor(
             }
 
             // 2. Seamless fallback to X-Brain REST /fs/list for Linux VPS paths
-            if (isLinux || target == "/" || target.startsWith("/root") || target.startsWith("/home") || target.startsWith("/var")) {
+            if (target == "/" || target.startsWith("/root") || target.startsWith("/home") || target.startsWith("/var") || target.startsWith("/opt")) {
                 when (val restOutcome = projectHubClient.listWorkspace(target)) {
                     is VmResult.Success -> {
                         _state.value = FolderPickerState(

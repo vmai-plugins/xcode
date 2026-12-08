@@ -1,7 +1,5 @@
 package digital.vmstudio.code.core.connectors
 
-import digital.vmstudio.code.core.common.result.VmResult
-
 /** Categories used to group connectors in the UI and filter lists. */
 enum class ConnectorCategory {
     STORAGE,
@@ -31,6 +29,16 @@ enum class ConnectorStatus {
     NOT_CONFIGURED,
 }
 
+/** User-facing configuration field specification declared by a connector. */
+data class ConnectorFieldSpec(
+    val key: String,
+    val label: String,
+    val placeholder: String = "",
+    val isSecret: Boolean = false,
+    val defaultValue: String = "",
+    val required: Boolean = true,
+)
+
 /** Static descriptor for a connector, independent of any runtime session. */
 data class ConnectorInfo(
     val id: String,
@@ -39,6 +47,8 @@ data class ConnectorInfo(
     val description: String,
     val capabilities: Set<ConnectorCapability> = emptySet(),
     val requiresConfiguration: Boolean = true,
+    val configFields: List<ConnectorFieldSpec> = emptyList(),
+    val primaryOAuthLabel: String? = null,
 )
 
 /** Outcome of testing or configuring a connector. */
@@ -58,11 +68,17 @@ interface Connector {
 
     val info: ConnectorInfo
 
-    /** Current status, refreshed by [status]. */
+    /** Last known status snapshot; call suspend [status] to refresh from storage/network. */
     val status: ConnectorStatus
 
     /** Returns the latest status without side effects where possible. */
     suspend fun status(): ConnectorStatus
+
+    /** Returns non-secret default/current field values to pre-fill the configuration form. */
+    suspend fun currentFieldValues(): Map<String, String> = emptyMap()
+
+    /** Optional 1-click browser OAuth entry point; returns null if not applicable. */
+    suspend fun startOneClickOAuth(openUrl: (String) -> Unit): ConnectorResult? = null
 
     /** Tests the connector's credentials and endpoint. */
     suspend fun testConnection(): ConnectorResult

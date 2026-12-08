@@ -1,10 +1,14 @@
 package digital.vmstudio.code.core.connectors
 
+import digital.vmstudio.code.core.common.error.displayText
 import digital.vmstudio.code.core.common.preferences.UserPreferencesRepository
 import digital.vmstudio.code.core.common.result.VmResult
 import digital.vmstudio.code.core.connectors.whatsapp.EvolutionApiClient
 import digital.vmstudio.code.core.connectors.whatsapp.EvolutionConfig
+import digital.vmstudio.code.core.security.model.Secret
+import digital.vmstudio.code.core.security.model.SecretType
 import digital.vmstudio.code.core.security.store.SecureCredentialStore
+import kotlinx.coroutines.flow.first
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -15,6 +19,9 @@ class EvolutionApiConnector @Inject constructor(
     private val credentialStore: SecureCredentialStore,
 ) : Connector {
 
+    @Volatile
+    private var cachedStatus: ConnectorStatus = ConnectorStatus.NOT_CONFIGURED
+
     override val info = ConnectorInfo(
         id = "evolution-api",
         name = "WhatsApp (Evolution API)",
@@ -22,64 +29,130 @@ class EvolutionApiConnector @Inject constructor(
         description = "Send WhatsApp messages and check instance status via Evolution API.",
         capabilities = setOf(ConnectorCapability.SEND_MESSAGE, ConnectorCapability.TEST_CONNECTION),
         requiresConfiguration = true,
+        configFields = listOf(
+            ConnectorFieldSpec(
+                key = "baseUrl",
+                label = "Evolution API Base URL",
+                placeholder = "https://evo.example.com",
+                isSecret = false,
+                required = true,
+            ),
+            ConnectorFieldSpec(
+                key = "instance",
+                label = "Instance Name",
+                placeholder = "xcodes-alerts",
+                isSecret = false,
+                required = true,
+            ),
+            ConnectorFieldSpec(
+                key = "apiKey",
+                label = "Global / Instance API Key",
+                placeholder = "Stored encrypted",
+                isSecret = true,
+                required = true,
+            ),
+            ConnectorFieldSpec(
+                key = "recipientNumber",
+                label = "Default Recipient Phone (optional)",
+                placeholder = "+15551234567",
+                isSecret = false,
+                required = false,
+            ),
+        ),
     )
 
     override val status: ConnectorStatus
-        get() = when {
-            preferencesRepository.preferences.first().evolutionApiKeyCredentialId != null &&
-                preferencesRepository.preferences.first().evolutionApiInstance.isNotBlank() ->
-                ConnectorStatus.CONNECTED
-            else -> ConnectorStatus.NOT_CONFIGURED
-        }
+        get() = cachedStatus
 
-    override suspend fun status(): ConnectorStatus = this.status
+    override suspend fun status(): ConnectorStatus {
+        val prefs = preferencesRepository.preferences.first()
+        val credId = prefs.evolutionApiKeyCredentialId
+        val next = if (credId != null &&
+            !prefs.evolutionApiInstance.isNullOrBlank() &&
+            credentialStore.reference(credId) is VmResult.Success
+        ) {
+            ConnectorStatus.CONNECTED
+        } else {
+            ConnectorStatus.NOT_CONFIGURED
+        }
+        cachedStatus = next
+        return next
+    }
+
+    override suspend fun currentFieldValues(): Map<String, String> {
+        val prefs = preferencesRepository.preferences.first()
+        return buildMap {
+            if (prefs.evolutionApiBaseUrl.isNotBlank()) put("baseUrl", prefs.evolutionApiBaseUrl)
+            prefs.evolutionApiInstance?.takeIf { it.isNotBlank() }?.let { put("instance", it) }
+            prefs.evolutionApiRecipientNumber?.takeIf { it.isNotBlank() }?.let { put("recipientNumber", it) }
+        }
+    }
 
     override suspend fun testConnection(): ConnectorResult {
         val prefs = preferencesRepository.preferences.first()
         val baseUrl = prefs.evolutionApiBaseUrl
-        val instance = prefs.evolutionApiInstance
+        val instance = prefs.evolutionApiInstance.orEmpty()
         val credId = prefs.evolutionApiKeyCredentialId
         if (baseUrl.isBlank() || instance.isBlank() || credId.isNullOrBlank()) {
+            cachedStatus = ConnectorStatus.NOT_CONFIGURED
             return ConnectorResult(false, null, "Base URL, instance, and API key are required")
         }
         return when (val res = credentialStore.read(credId)) {
             is VmResult.Success -> {
-                val key = res.value.useAsString { it.trim().takeIf { it.isNotBlank() } }
-                res.value.wipe()
+                val key = try {
+                    res.value.useAsString { it.trim().takeIf { s -> s.isNotBlank() } }
+                } finally {
+                    res.value.wipe()
+                }
                 if (key.isNullOrBlank()) {
+                    cachedStatus = ConnectorStatus.NOT_CONFIGURED
                     ConnectorResult(false, null, "Stored API key is empty")
                 } else {
                     val config = EvolutionConfig(baseUrl = baseUrl, apiKey = key, instance = instance)
                     when (val checkRes = evolutionClient.checkConnection(config)) {
                         is VmResult.Success -> {
                             val connected = checkRes.value
+                            cachedStatus = if (connected) ConnectorStatus.CONNECTED else ConnectorStatus.ERROR
                             ConnectorResult(
                                 success = connected,
                                 message = if (connected) "WhatsApp instance is online and connected" else "Instance reached but WhatsApp Web is not linked",
                                 error = if (connected) null else "WhatsApp Web not linked",
                             )
                         }
-                        is VmResult.Failure -> ConnectorResult(false, null, checkRes.error.summary ?: "Connection test failed")
+                        is VmResult.Failure -> {
+                            cachedStatus = ConnectorStatus.ERROR
+                            ConnectorResult(false, null, checkRes.error.displayText())
+                        }
                     }
                 }
             }
-            is VmResult.Failure -> ConnectorResult(false, null, res.error.summary ?: "Could not read stored key")
+            is VmResult.Failure -> {
+                preferencesRepository.setEvolutionApiKeyCredential(null)
+                cachedStatus = ConnectorStatus.NOT_CONFIGURED
+                ConnectorResult(false, null, res.error.displayText())
+            }
         }
     }
 
     override suspend fun configure(settings: Map<String, String>): ConnectorResult {
-        val baseUrl = settings["baseUrl"]?.trim()?.takeIf { it.isNotBlank() } ?: ""
-        val instance = settings["instance"]?.trim()?.takeIf { it.isNotBlank() } ?: ""
+        val baseUrl = settings["baseUrl"]?.trim().orEmpty()
+        val instance = settings["instance"]?.trim().orEmpty()
         val key = settings["apiKey"]?.trim()?.takeIf { it.isNotBlank() }
         if (baseUrl.isBlank() || instance.isBlank() || key == null) {
             return ConnectorResult(false, null, "Base URL, instance, and API key are required")
         }
-        val secret = digital.vmstudio.code.core.security.model.Secret.of(key)
-        return when (val stored = credentialStore.put(
-            type = digital.vmstudio.code.core.security.model.SecretType.GENERIC,
-            label = "Evolution API Key",
-            secret = secret,
-        )) {
+        val previousId = preferencesRepository.preferences.first().evolutionApiKeyCredentialId
+        val secret = Secret.of(key)
+        val stored = try {
+            credentialStore.put(
+                type = SecretType.GENERIC,
+                label = "Evolution API Key",
+                secret = secret,
+            )
+        } finally {
+            secret.wipe()
+        }
+        return when (stored) {
             is VmResult.Success -> {
                 preferencesRepository.setEvolutionApiSettings(
                     baseUrl = baseUrl,
@@ -88,15 +161,22 @@ class EvolutionApiConnector @Inject constructor(
                     notificationsEnabled = settings["notificationsEnabled"] == "true",
                 )
                 preferencesRepository.setEvolutionApiKeyCredential(stored.value.id)
+                previousId?.takeIf { it != stored.value.id }?.let { oldId ->
+                    runCatching { credentialStore.delete(oldId) }
+                }
+                cachedStatus = ConnectorStatus.CONNECTED
                 ConnectorResult(true, "WhatsApp (Evolution API) configured")
             }
-            is VmResult.Failure -> ConnectorResult(false, null, stored.error.summary ?: "Could not save API key")
+            is VmResult.Failure -> {
+                cachedStatus = ConnectorStatus.ERROR
+                ConnectorResult(false, null, stored.error.displayText())
+            }
         }
     }
 
     override suspend fun disconnect(): ConnectorResult {
         val prefs = preferencesRepository.preferences.first()
-        prefs.evolutionApiKeyCredentialId?.let { credentialStore.delete(it) }
+        prefs.evolutionApiKeyCredentialId?.let { runCatching { credentialStore.delete(it) } }
         preferencesRepository.setEvolutionApiKeyCredential(null)
         preferencesRepository.setEvolutionApiSettings(
             baseUrl = "",
@@ -104,6 +184,7 @@ class EvolutionApiConnector @Inject constructor(
             recipientNumber = "",
             notificationsEnabled = false,
         )
+        cachedStatus = ConnectorStatus.NOT_CONFIGURED
         return ConnectorResult(true, "WhatsApp (Evolution API) disconnected")
     }
 }

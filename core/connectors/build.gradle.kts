@@ -12,6 +12,7 @@ dependencies {
     api(projects.core.common)
     api(projects.core.network)
     implementation(projects.core.database)
+    api(projects.core.git)
     implementation(projects.core.security)
     implementation(projects.core.ssh)
     implementation(projects.core.sftp)
