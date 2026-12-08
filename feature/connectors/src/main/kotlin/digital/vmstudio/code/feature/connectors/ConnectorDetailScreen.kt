@@ -160,7 +160,7 @@ fun ConnectorDetailScreen(
                     onClick = {
                         viewModel.startOneClickOAuth { url -> openOAuthBrowser(context, url) }
                     },
-                    enabled = !state.isConfiguring && (state.githubPendingCode == null),
+                    enabled = !state.isConfiguring && !state.isTesting && (state.githubPendingCode == null),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
@@ -243,7 +243,7 @@ fun ConnectorDetailScreen(
             ) {
                 OutlinedButton(
                     onClick = { viewModel.testConnection() },
-                    enabled = !state.isTesting,
+                    enabled = !state.isTesting && !state.isConfiguring,
                     modifier = Modifier.weight(1f),
                 ) {
                     Text(if (state.isTesting) "Testing…" else "Test Connection")
@@ -251,7 +251,7 @@ fun ConnectorDetailScreen(
 
                 OutlinedButton(
                     onClick = { viewModel.disconnect() },
-                    enabled = state.status == ConnectorStatus.CONNECTED && !state.isConfiguring,
+                    enabled = state.status == ConnectorStatus.CONNECTED && !state.isConfiguring && !state.isTesting,
                     modifier = Modifier.weight(1f),
                 ) {
                     Text("Disconnect")

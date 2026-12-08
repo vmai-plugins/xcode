@@ -55,10 +55,7 @@ fun ConnectorsListScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
 
-    LaunchedEffect(Unit) {
-        viewModel.refresh()
-    }
-
+    // Removed redundant LaunchedEffect: ConnectorsListViewModel.init() already calls refresh()
     Scaffold(
         modifier = modifier,
         topBar = {
