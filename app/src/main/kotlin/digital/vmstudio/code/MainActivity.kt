@@ -132,6 +132,12 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+                "/github" -> {
+                    val token = uri.getQueryParameter("token") ?: uri.getQueryParameter("access_token")
+                    val state = uri.getQueryParameter("state")
+                    val error = uri.getQueryParameter("error_description") ?: uri.getQueryParameter("error")
+                    authViewModel.handleGitHubDeepLink(token, error, state)
+                }
             }
         }
     }

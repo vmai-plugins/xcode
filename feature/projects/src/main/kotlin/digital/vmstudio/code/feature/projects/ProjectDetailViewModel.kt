@@ -20,6 +20,7 @@ import digital.vmstudio.code.core.database.entity.AgentTaskStatus
 import digital.vmstudio.code.core.database.entity.SshAuthMethod
 import digital.vmstudio.code.core.database.entity.TaskPriority
 import digital.vmstudio.code.core.database.repository.ActivityRepository
+import digital.vmstudio.code.core.git.GitHubPaths
 import digital.vmstudio.code.core.git.GitResult
 import digital.vmstudio.code.core.git.GitService
 import digital.vmstudio.code.core.git.GitStatus
@@ -31,6 +32,7 @@ import digital.vmstudio.code.core.ssh.command.CommandGuard
 import digital.vmstudio.code.core.ssh.command.CommandLimits
 import digital.vmstudio.code.core.ssh.model.Server
 import digital.vmstudio.code.core.ssh.repository.ServerRepository
+import digital.vmstudio.code.core.ssh.selection.ServerSelectionResolver
 import digital.vmstudio.code.core.update.ApkInstaller
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -79,6 +81,7 @@ class ProjectDetailViewModel @Inject constructor(
     private val projectRepository: ProjectRepository,
     private val agentTaskDao: AgentTaskDao,
     private val serverRepository: ServerRepository,
+    private val serverSelectionResolver: ServerSelectionResolver,
     private val commandGuard: CommandGuard,
     private val gitService: GitService,
     private val activityRepository: ActivityRepository,
@@ -165,13 +168,17 @@ class ProjectDetailViewModel @Inject constructor(
                 }
                 loadGitStatus(srvId, proj.remotePath)
             } else if (isLinux) {
-                val activeServers = serverRepository.servers.first()
-                val vps = activeServers.firstOrNull { it.host == "200.234.41.231" || it.host.contains("vmstudio", ignoreCase = true) }
-                    ?: activeServers.firstOrNull { !RemoteFileSystem.isLocalServer(it.id) }
-                if (vps != null) {
-                    server.value = vps
-                    projectRepository.update(proj.copy(serverId = vps.id))
-                    loadGitStatus(vps.id, proj.remotePath)
+                val selected = serverSelectionResolver
+                    .select(
+                        servers = serverRepository.servers.first(),
+                        requestedServerId = srvId,
+                        path = proj.remotePath,
+                    )
+                    .server
+                if (selected != null) {
+                    server.value = selected
+                    if (selected.id != proj.serverId) projectRepository.update(proj.copy(serverId = selected.id))
+                    loadGitStatus(selected.id, proj.remotePath)
                 }
             } else if (proj.isLocal) {
                 server.value = Server(
@@ -218,9 +225,7 @@ class ProjectDetailViewModel @Inject constructor(
             val artifacts = mutableListOf<ApkArtifact>()
 
             if (isGithub) {
-                val parts = proj.remotePath.removePrefix("/github/").split("/").filter { it.isNotEmpty() }
-                if (parts.size >= 2) {
-                    val repoFullName = "${parts[0]}/${parts[1]}"
+                GitHubPaths.parseWorkspacePath(proj.remotePath)?.repoFullName?.let { repoFullName ->
                     when (val artRes = gitHubRepositoryClient.listWorkflowArtifacts(repoFullName)) {
                         is VmResult.Success -> {
                             artRes.value.forEach { artifact ->
@@ -278,9 +283,7 @@ class ProjectDetailViewModel @Inject constructor(
             isBuildingApk.value = true
             try {
                 if (isGithub) {
-                    val parts = proj.remotePath.removePrefix("/github/").split("/").filter { it.isNotEmpty() }
-                    if (parts.size >= 2) {
-                        val repoFullName = "${parts[0]}/${parts[1]}"
+                    GitHubPaths.parseWorkspacePath(proj.remotePath)?.repoFullName?.let { repoFullName ->
                         buildStatusMessage.value = "Dispatching cloud APK build via GitHub Actions for $repoFullName..."
                         when (val dispatchRes = gitHubRepositoryClient.dispatchWorkflow(repoFullName = repoFullName)) {
                             is VmResult.Success -> {

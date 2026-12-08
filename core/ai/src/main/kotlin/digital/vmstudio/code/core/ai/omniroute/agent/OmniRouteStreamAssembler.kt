@@ -183,6 +183,16 @@ class OmniRouteStreamAssembler(private val dialect: OmniRouteDialect) {
 
         /** The same request body with streaming switched on (and usage requested). */
         fun streamingBody(dialect: OmniRouteDialect, body: String): String {
+            val trimmed = body.trimEnd()
+            if (trimmed.startsWith("{") && trimmed.endsWith("}") && !trimmed.contains("\"stream\"")) {
+                val suffix = if (dialect != OmniRouteDialect.ANTHROPIC_MESSAGES) {
+                    ",\"stream\":true,\"stream_options\":{\"include_usage\":true}}"
+                } else {
+                    ",\"stream\":true}"
+                }
+                val prefix = trimmed.dropLast(1).trimEnd()
+                return if (prefix == "{") "{${suffix.removePrefix(",")}" else "$prefix$suffix"
+            }
             val root = json.parseToJsonElement(body) as JsonObject
             val updated = root.toMutableMap()
             updated["stream"] = JsonPrimitive(true)

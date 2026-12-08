@@ -54,7 +54,9 @@ class SftpRemoteFileSystem @Inject constructor(
 
     private fun isLocalOrVirtual(serverId: String?, path: String): Boolean =
         RemoteFileSystem.isLocalServer(serverId) ||
+            path == "/vmhub" ||
             path.startsWith("/vmhub/") ||
+            path == "/github" ||
             path.startsWith("/github/") ||
             path.startsWith("content://")
 
@@ -192,7 +194,9 @@ class SftpRemoteFileSystem @Inject constructor(
 
     override suspend fun rename(serverId: String, from: String, to: String): VmResult<Unit> {
         shadowCache.invalidate(serverId, from)
+        shadowCache.invalidatePrefix(serverId, from)
         shadowCache.invalidate(serverId, to)
+        shadowCache.invalidatePrefix(serverId, to)
         if (isLocalOrVirtual(serverId, from) || isLocalOrVirtual(serverId, to)) return localFs.rename(from, to)
         return withSftp(serverId, from) { sftp ->
             sftp.rename(expandPath(sftp, from), expandPath(sftp, to))
@@ -245,11 +249,17 @@ class SftpRemoteFileSystem @Inject constructor(
     ): VmResult<String> {
         if (isLocalOrVirtual(serverId, path)) return localFs.readText(path, maxBytes)
         val cached = shadowCache.get(serverId, path)
-        if (cached != null) return VmResult.Success(cached)
+        if (cached != null) {
+            val cachedBytes = cached.toByteArray(Charsets.UTF_8).size.toLong()
+            if (cachedBytes <= maxBytes) return VmResult.Success(cached)
+        }
         return withSftp(serverId, path) { sftp ->
             val normalised = expandPath(sftp, path)
             val cachedNormalised = shadowCache.get(serverId, normalised)
-            if (cachedNormalised != null) return@withSftp cachedNormalised
+            if (cachedNormalised != null) {
+                val cachedBytes = cachedNormalised.toByteArray(Charsets.UTF_8).size.toLong()
+                if (cachedBytes <= maxBytes) return@withSftp cachedNormalised
+            }
             sftp.open(normalised, setOf(OpenMode.READ)).use { remote ->
                 val length = remote.length()
                 if (length > maxBytes) {
@@ -393,7 +403,7 @@ class SftpRemoteFileSystem @Inject constructor(
                 // longer remote file; if the remote shrank, the local partial is
                 // stale and restarting is the correct behaviour.
                 val existing = if (destination.exists()) destination.length() else 0L
-                if (resume && existing >= total && total > 0) {
+                if (resume && existing == total && total > 0) {
                     emit(TransferEvent.Started(totalBytes = total, resumedFromBytes = total))
                     emit(TransferEvent.Completed(totalBytes = total, durationMillis = System.currentTimeMillis() - startedAt))
                     return@flow
@@ -453,6 +463,7 @@ class SftpRemoteFileSystem @Inject constructor(
         remotePath: String,
         resume: Boolean,
     ): Flow<TransferEvent> {
+        shadowCache.invalidate(serverId, remotePath)
         if (isLocalOrVirtual(serverId, remotePath)) return localFs.upload(source, remotePath)
         return flow {
         val startedAt = System.currentTimeMillis()
@@ -479,8 +490,8 @@ class SftpRemoteFileSystem @Inject constructor(
             val total = source.length()
 
             val alreadyThere = sftp.statExistence(normalised)?.size ?: 0L
-            // If already complete on remote, fast-path exit identically to download()
-            if (resume && alreadyThere >= total && total > 0) {
+            // If exact byte match on remote, fast-path exit; shrunk/larger files restart cleanly
+            if (resume && alreadyThere == total && total > 0) {
                 emit(TransferEvent.Started(totalBytes = total, resumedFromBytes = total))
                 emit(TransferEvent.Completed(totalBytes = total, durationMillis = System.currentTimeMillis() - startedAt))
                 return@flow

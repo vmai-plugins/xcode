@@ -449,6 +449,9 @@ fun AgentChatScreen(
                     onOpenCodespace = viewModel::selectGithubRepo,
                     githubRepositories = state.githubRepositories,
                     isLoadingGithubRepositories = state.isLoadingGithubRepositories,
+                    isGithubConnected = state.isGithubConnected,
+                    isAuthenticatingGithub = state.isAuthenticatingGithub,
+                    githubUsername = state.githubUsername,
                     githubError = state.githubError,
                     availableServers = state.availableServers,
                     onOpenGithubPicker = {
@@ -456,6 +459,8 @@ fun AgentChatScreen(
                         viewModel.scanServerGitReposIfNeeded()
                     },
                     onRefreshGithubRepositories = viewModel::refreshGithubRepositories,
+                    onConnectGithub = viewModel::connectGitHub,
+                    onCancelGithubAuth = viewModel::cancelGitHubAuth,
                     onChooseDirectory = {
                         directoryServerId = null
                         showDirectoryDialog = true

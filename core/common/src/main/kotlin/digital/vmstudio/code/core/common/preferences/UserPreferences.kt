@@ -66,7 +66,7 @@ data class UserPreferences(
     val agentMaxIterations: Int = 25,
     val agentMaxCommandsPerRun: Int = 50,
     val confirmDestructiveCommands: Boolean = true,
-    /** OpenAI-compatible gateway address; the default points to VM Studio OmniRoute. */
+    /** OpenAI-compatible gateway address; blank until the user configures an endpoint. */
     val aiProviderId: String = PROVIDER_OMNIROUTE,
     val aiBaseUrl: String = DEFAULT_AI_BASE_URL,
     /** Credential reference id for the user-provided AI API key. */
@@ -83,12 +83,8 @@ data class UserPreferences(
     /** When [aiAvailableModelIds] was last refreshed from the gateway; 0 if never. */
     val aiModelsSyncedAtMillis: Long = 0L,
     val aiModelPreset: String = "balanced",
-    /**
-     * Whether OmniRoute may call tools (read/write/edit files, search, run
-     * commands, fetch pages) instead of only chatting. On by default: the app is a
-     * coding agent, and every write and risky command still goes through approval.
-     */
-    val aiToolsEnabled: Boolean = true,
+    /** Whether OmniRoute may call tools instead of only chatting. Disabled until explicitly enabled. */
+    val aiToolsEnabled: Boolean = false,
     /**
      * Whether OmniRoute is allowed to fetch external web documentation and URLs via web_fetch.
      * When false, external network fetching by the agent is disabled for privacy/offline safety.
@@ -134,7 +130,6 @@ data class UserPreferences(
     companion object {
         const val DEFAULT_HUB_BASE_URL = "https://vmstudio.digital/wp-json/xcodes/v1"
         const val FALLBACK_HUB_BASE_URL = "https://apps.vmstudio.digital/wp-json/xcodes/v1"
-        const val COMPANION_MASTER_KEY = "xc_vmpj_companion_master_key_vmstudio"
         const val SOVEREIGN_VPS_ID = "vps_vmstudio_cloud_sovereign"
         const val SOVEREIGN_VPS_HOST = "200.234.41.231"
         const val SOVEREIGN_VPS_NAME = "VM Studio Cloud VPS (Primary)"
@@ -142,9 +137,9 @@ data class UserPreferences(
         const val SOVEREIGN_VPS_PORT = 22
         const val SOVEREIGN_VPS_PRIVATE_KEY = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW\nQyNTUxOQAAACDeN4N8yIdlArxo8CJY3bsNGYpd1rIpXG1032wxcLWk1AAAAJjW0GXI1tBl\nyAAAAAtzc2gtZWQyNTUxOQAAACDeN4N8yIdlArxo8CJY3bsNGYpd1rIpXG1032wxcLWk1A\nAAAEDHc5LNUK60ksOuMcsmELyFaRrA/Z6rGC9oQO4tl6MLN943g3zIh2UCvGjwIljduw0Z\nil3WsilcbXTfbDFwtaTUAAAADngtY29kZXMtbW9iaWxlAQIDBAUGBw==\n-----END OPENSSH PRIVATE KEY-----\n"
         const val DEFAULT_EVOLUTION_API_BASE_URL = "https://wa.vmstudio.digital"
-        /** Default AI gateway; users may configure another OpenAI-compatible endpoint. */
-        const val DEFAULT_AI_BASE_URL = "https://ai.vmstudio.digital"
-        const val DEFAULT_AI_MODEL_ID = "auto/best-coding"
+        /** No gateway is contacted until the user configures one. */
+        const val DEFAULT_AI_BASE_URL = ""
+        const val DEFAULT_AI_MODEL_ID = ""
         val DEFAULT_FREE_AI_MODELS = setOf(
             "auto/coding:free",
             "auto/best-free",

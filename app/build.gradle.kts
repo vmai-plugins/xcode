@@ -93,6 +93,7 @@ android {
 dependencies {
     implementation(projects.core.common)
     implementation(projects.core.ui)
+    implementation(projects.core.git)
     implementation(projects.core.security)
     implementation(projects.core.database)
     implementation(projects.core.ssh)

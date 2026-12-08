@@ -39,26 +39,13 @@ object GatewayModelPricing {
         }.toSet()
     }
 
-    /** Free by name alone: `vendor/model:free`, `…-free`, a `free/` route, or known free provider prefixes. */
+    /** Free by an explicit free marker in the model id. */
     fun isFreeModelId(id: String): Boolean {
         val lower = id.lowercase().trim()
         return lower.endsWith(":free") ||
             lower.endsWith("-free") ||
             lower.startsWith("free/") ||
-            lower.contains("/free/") ||
-            lower == "auto/best-free" ||
-            lower == "auto/coding:free" ||
-            lower.startsWith("groq/") ||
-            lower.startsWith("g4f-groq/") ||
-            lower.startsWith("cloudflare-ai/") ||
-            lower.startsWith("gpt-oss-") ||
-            lower.contains("safeguard") ||
-            lower.startsWith("llama-3") ||
-            lower.startsWith("llama3-") ||
-            lower.startsWith("gemma2-") ||
-            lower.startsWith("mixtral-") ||
-            lower.startsWith("qwen-") ||
-            lower.startsWith("qwen3")
+            lower.contains("/free/")
     }
 
     private val FREE_PROVIDER_OWNERS = setOf(

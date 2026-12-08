@@ -109,6 +109,8 @@ class TerminalSession internal constructor(
     val state: StateFlow<TerminalSessionState> = _state.asStateFlow()
 
     private val writeMutex = kotlinx.coroutines.sync.Mutex()
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val writeDispatcher = readerDispatcher.limitedParallelism(1)
 
     private val _screen = MutableStateFlow(TerminalScreen.EMPTY)
     val screen: StateFlow<TerminalScreen> = _screen.asStateFlow()
@@ -199,7 +201,7 @@ class TerminalSession internal constructor(
         // Local echo is the remote's job; scrolling back to the bottom on input
         // is not, and users expect typing to return them to the prompt.
         _scrollOffset.value = 0
-        scope.launch(readerDispatcher) {
+        scope.launch(writeDispatcher) {
             writeMutex.withLock {
                 runCatching {
                     runInterruptible {
@@ -269,10 +271,14 @@ class TerminalSession internal constructor(
     /** Full buffer text, for copy-all and for the agent reading command output. */
     suspend fun allText(): String = withContext(emulatorDispatcher) { emulator.buffer.allText() }
 
-    fun close() {
+    fun close(error: VmError? = null) {
         readerJob?.cancel()
         runCatching { channel.close() }
-        _state.value = TerminalSessionState.Closed
+        if (error != null) {
+            _state.value = TerminalSessionState.Failed(error)
+        } else if (_state.value !is TerminalSessionState.Failed) {
+            _state.value = TerminalSessionState.Closed
+        }
     }
 
     /**

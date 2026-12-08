@@ -8,6 +8,7 @@ import digital.vmstudio.code.core.common.log.LogCategory
 import digital.vmstudio.code.core.common.log.LogLevel
 import digital.vmstudio.code.core.common.log.LogcatSink
 import digital.vmstudio.code.core.common.log.VmLog
+import digital.vmstudio.code.core.common.preferences.UserPreferencesRepository
 import digital.vmstudio.code.core.common.result.onFailure
 import digital.vmstudio.code.core.database.StartupReconciler
 import digital.vmstudio.code.core.ai.omniroute.OmniRouteModelCatalog
@@ -36,12 +37,15 @@ class VmApplication : Application() {
 
     @Inject lateinit var modelCatalog: dagger.Lazy<OmniRouteModelCatalog>
 
+    @Inject lateinit var preferencesRepository: dagger.Lazy<UserPreferencesRepository>
+
     @Inject @ApplicationScope lateinit var applicationScope: CoroutineScope
 
     override fun onCreate() {
         super.onCreate()
         installLogging()
         CrashReporter.install(this, BuildConfig.VERSION_NAME) { diagnosticsLogSink.exportAsText() }
+        applicationScope.launch { preferencesRepository.get().migrateLegacyAiDefaults() }
         reconcileInterruptedWork()
         wireCloudChatSync()
         checkForUpdateLater()

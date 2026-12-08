@@ -2,16 +2,18 @@ package digital.vmstudio.code.ui.auth
 
 import android.content.Context
 import android.util.Log
-import androidx.browser.customtabs.CustomTabsIntent
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import digital.vmstudio.code.core.common.preferences.UserPreferencesRepository
 import digital.vmstudio.code.core.connectors.google.GoogleDriveOAuthState
+import digital.vmstudio.code.core.git.GitHubAuthCoordinator
+import digital.vmstudio.code.core.git.GitHubAuthState
 import digital.vmstudio.code.core.security.model.Secret
 import digital.vmstudio.code.core.security.model.SecretType
 import digital.vmstudio.code.core.security.store.SecureCredentialStore
 import digital.vmstudio.code.core.security.store.HubCredentialManager
+import digital.vmstudio.code.core.ui.component.openOAuthBrowser
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -28,10 +30,57 @@ class AuthViewModel @Inject constructor(
     private val credentialStore: SecureCredentialStore,
     private val hubCredentialManager: HubCredentialManager,
     private val driveOAuthState: GoogleDriveOAuthState,
+    private val gitHubAuthCoordinator: GitHubAuthCoordinator,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(AuthUiState())
     val uiState: StateFlow<AuthUiState> = _uiState.asStateFlow()
+    val githubAuthState: StateFlow<GitHubAuthState> = gitHubAuthCoordinator.state
+
+    /**
+     * Initiates 1-click GitHub OAuth sign-in via Chrome Custom Tabs (`?user_code=` pre-filled).
+     */
+    fun signInWithGitHub(context: Context) {
+        if (_uiState.value.isLoading || gitHubAuthCoordinator.state.value.isAuthenticating) return
+        _uiState.value = _uiState.value.copy(error = null)
+        gitHubAuthCoordinator.startOneClickSignIn(
+            openUrl = { url ->
+                openOAuthBrowser(context, url) { err ->
+                    _uiState.value = _uiState.value.copy(error = err)
+                }
+            },
+            onSignedIn = {
+                viewModelScope.launch { completeGitHubAppSignIn() }
+            },
+        )
+    }
+
+    fun cancelGitHubSignIn() {
+        gitHubAuthCoordinator.cancelSignIn()
+    }
+
+    fun handleGitHubDeepLink(token: String?, error: String?, state: String? = null) {
+        if (!error.isNullOrBlank()) {
+            _uiState.value = _uiState.value.copy(isLoading = false, error = "GitHub authorization failed: $error")
+        }
+        gitHubAuthCoordinator.handleDeepLinkCallback(token, error, state) {
+            viewModelScope.launch { completeGitHubAppSignIn() }
+        }
+    }
+
+    private suspend fun completeGitHubAppSignIn() {
+        val username = gitHubAuthCoordinator.state.value.username?.takeIf { it.isNotBlank() }
+        val display = username?.let { "@$it" } ?: "GitHub Developer"
+        val email = username?.let { "$it@users.noreply.github.com" } ?: "github-user@vmstudio.digital"
+        preferencesRepository.setUserProfile(
+            email = email,
+            name = display,
+            avatarUrl = username?.let { "https://github.com/$it.png" },
+            idToken = null,
+        )
+        preferencesRepository.setHasSignedIn(true)
+        _uiState.value = _uiState.value.copy(isLoading = false, error = null, isSignedIn = true)
+    }
 
     /**
      * Initiates Google Sign-In via Chrome Custom Tabs / external browser with PKCE.
@@ -41,28 +90,12 @@ class AuthViewModel @Inject constructor(
         if (_uiState.value.isLoading) return
         _uiState.value = _uiState.value.copy(isLoading = true, error = null)
 
-        val uri = googleAuthClient.buildAuthorizationUri()
-        try {
-            val customTabsIntent = CustomTabsIntent.Builder()
-                .setShowTitle(true)
-                .build()
-            customTabsIntent.launchUrl(context, uri)
+        val uri = googleAuthClient.buildWorkspaceAuthorizationUri()
+        openOAuthBrowser(context, uri.toString()) { message ->
+            _uiState.value = _uiState.value.copy(isLoading = false, error = message)
+        }
+        if (_uiState.value.error == null) {
             _uiState.value = _uiState.value.copy(isLoading = false)
-        } catch (e: Exception) {
-            Log.w(TAG, "CustomTabs failed, falling back to standard ACTION_VIEW", e)
-            try {
-                val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, uri).apply {
-                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                context.startActivity(intent)
-                _uiState.value = _uiState.value.copy(isLoading = false)
-            } catch (err: Exception) {
-                Log.e(TAG, "Failed to launch web browser for Google sign-in", err)
-                _uiState.value = _uiState.value.copy(
-                    isLoading = false,
-                    error = "Could not open a web browser to complete Google Sign-In.",
-                )
-            }
         }
     }
 
@@ -166,56 +199,80 @@ class AuthViewModel @Inject constructor(
 
     private fun handleGoogleDriveAuthCode(code: String, state: String?) {
         viewModelScope.launch {
-            driveOAuthState.updateStatus("Completing Google Drive authorization…")
+            _uiState.value = _uiState.value.copy(isLoading = true, error = null)
+            driveOAuthState.updateStatus("Completing Google Workspace authorization…")
             try {
-                when (val result = googleAuthClient.exchangeCodeForDriveRefreshToken(code, state)) {
+                when (val result = googleAuthClient.exchangeCodeForWorkspaceSession(code, state)) {
                     is digital.vmstudio.code.core.common.result.VmResult.Success -> {
-                        val refreshToken = Secret.of(result.value)
+                        val session = result.value
+                        val secretValue = session.refreshToken ?: session.accessToken
+                        val tokenSecret = Secret.of(secretValue)
                         try {
+                            val secretType = if (session.refreshToken != null) {
+                                SecretType.OAUTH_REFRESH_TOKEN
+                            } else {
+                                SecretType.OAUTH_ACCESS_TOKEN
+                            }
                             when (
                                 val stored = credentialStore.put(
-                                    type = SecretType.OAUTH_REFRESH_TOKEN,
-                                    label = "Google Drive refresh token",
-                                    secret = refreshToken,
+                                    type = secretType,
+                                    label = "Google Workspace token",
+                                    secret = tokenSecret,
                                 )
                             ) {
                                 is digital.vmstudio.code.core.common.result.VmResult.Success -> {
                                     val previous = preferencesRepository.preferences.first()
-                                    preferencesRepository.setGoogleDriveRefreshTokenCredential(stored.value.id)
-                                    preferencesRepository.setGoogleDriveTokenCredential(null)
+                                    if (session.refreshToken != null) {
+                                        preferencesRepository.setGoogleDriveRefreshTokenCredential(stored.value.id)
+                                        preferencesRepository.setGoogleDriveTokenCredential(null)
+                                    } else {
+                                        preferencesRepository.setGoogleDriveTokenCredential(stored.value.id)
+                                    }
+                                    preferencesRepository.setUserProfile(
+                                        email = session.profile.email,
+                                        name = session.profile.name ?: session.profile.email.substringBefore('@'),
+                                        avatarUrl = session.profile.picture,
+                                        idToken = null,
+                                    )
+                                    preferencesRepository.setHasSignedIn(true)
                                     listOfNotNull(
                                         previous.googleDriveRefreshTokenCredentialId,
                                         previous.googleDriveTokenCredentialId,
-                                    ).distinct().forEach { previousId ->
-                                        when (val deleted = credentialStore.delete(previousId)) {
-                                            is digital.vmstudio.code.core.common.result.VmResult.Success -> Unit
-                                            is digital.vmstudio.code.core.common.result.VmResult.Failure -> {
-                                                Log.w(TAG, "Old Google Drive credential cleanup failed: ${deleted.error.summary}")
-                                            }
-                                        }
+                                    ).distinct().filter { it != stored.value.id }.forEach { previousId ->
+                                        runCatching { credentialStore.delete(previousId) }
                                     }
-                                    driveOAuthState.updateStatus("Google Drive connected. Full Drive access is ready.")
+                                    _uiState.value = _uiState.value.copy(isLoading = false, error = null, isSignedIn = true)
+                                    driveOAuthState.updateStatus("Google Workspace connected (Drive, Sheets & Gmail ready).")
                                 }
                                 is digital.vmstudio.code.core.common.result.VmResult.Failure -> {
+                                    _uiState.value = _uiState.value.copy(
+                                        isLoading = false,
+                                        error = "Google authorization succeeded, but the token could not be stored: ${stored.error.summary}",
+                                    )
                                     driveOAuthState.updateStatus(
-                                        "Google Drive authorization succeeded, but the refresh token could not be stored: ${stored.error.summary}",
+                                        "Google Workspace authorization succeeded, but token storage failed: ${stored.error.summary}",
                                     )
                                 }
                             }
                         } finally {
-                            refreshToken.wipe()
+                            tokenSecret.wipe()
                         }
                     }
                     is digital.vmstudio.code.core.common.result.VmResult.Failure -> {
-                        driveOAuthState.updateStatus("Google Drive connection failed: ${result.error.summary}")
+                        _uiState.value = _uiState.value.copy(isLoading = false, error = result.error.summary)
+                        driveOAuthState.updateStatus("Google Workspace connection failed: ${result.error.summary}")
                     }
                 }
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (exception: Exception) {
-                Log.e(TAG, "Google Drive authorization failed", exception)
+                Log.e(TAG, "Google Workspace authorization failed", exception)
+                _uiState.value = _uiState.value.copy(
+                    isLoading = false,
+                    error = "Google connection failed: ${exception.localizedMessage ?: "Unexpected error"}",
+                )
                 driveOAuthState.updateStatus(
-                    "Google Drive connection failed: ${exception.localizedMessage ?: "Unexpected error"}",
+                    "Google Workspace connection failed: ${exception.localizedMessage ?: "Unexpected error"}",
                 )
             }
         }

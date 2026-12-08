@@ -4,10 +4,10 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
-import android.provider.OpenableColumns
 import dagger.hilt.android.qualifiers.ApplicationContext
 import digital.vmstudio.code.core.common.dispatcher.IoDispatcher
 import digital.vmstudio.code.core.common.error.VmError
+import digital.vmstudio.code.core.common.format.resolveDisplayName
 import digital.vmstudio.code.core.common.result.VmResult
 import digital.vmstudio.code.core.sftp.fs.RemoteFileSystem
 import digital.vmstudio.code.core.sftp.fs.TransferEvent
@@ -128,7 +128,7 @@ class FileTransfers @Inject constructor(
         var name = fallbackName
         val target = File(File(File(context.cacheDir, UPLOAD_DIR), System.nanoTime().toString()), name)
         try {
-            name = displayName(uri).replace(UNSAFE_NAME_CHARS, "_").ifBlank { fallbackName }
+            name = uri.resolveDisplayName(context).replace(UNSAFE_NAME_CHARS, "_").ifBlank { fallbackName }
             val namedTarget = File(target.parentFile, name)
             namedTarget.parentFile?.mkdirs()
             val input = context.contentResolver.openInputStream(uri)
@@ -187,11 +187,6 @@ class FileTransfers @Inject constructor(
     private fun pruneOlderThan(root: File, cutoffMillis: Long) {
         root.listFiles()?.filter { it.lastModified() < cutoffMillis }?.forEach { it.deleteRecursively() }
     }
-
-    private fun displayName(uri: Uri): String =
-        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-            ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
-            ?: uri.lastPathSegment.orEmpty().substringAfterLast('/')
 
     private fun unreadable(name: String, reason: String?) =
         VmError.FileSystem(summary = "Could not read $name from the phone", reason = reason, path = name)

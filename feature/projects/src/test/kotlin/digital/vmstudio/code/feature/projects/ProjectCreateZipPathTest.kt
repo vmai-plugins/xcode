@@ -1,5 +1,7 @@
 package digital.vmstudio.code.feature.projects
 
+import digital.vmstudio.code.core.git.GitHubPaths
+import digital.vmstudio.code.core.git.safeZipEntryFile
 import java.io.File
 import java.nio.file.Files
 import org.junit.Assert.assertEquals
@@ -25,11 +27,11 @@ class ProjectCreateZipPathTest {
 
     @Test
     fun `extractGitHubRepoCoordinates handles https and ssh urls`() {
-        assertEquals(Pair("torvalds", "linux"), extractGitHubRepoCoordinates("https://github.com/torvalds/linux.git"))
-        assertEquals(Pair("torvalds", "linux"), extractGitHubRepoCoordinates("https://github.com/torvalds/linux"))
-        assertEquals(Pair("torvalds", "linux"), extractGitHubRepoCoordinates("git@github.com:torvalds/linux.git"))
-        assertEquals(Pair("torvalds", "linux"), extractGitHubRepoCoordinates("git@github.com:torvalds/linux"))
-        assertEquals(Pair("torvalds", "linux"), extractGitHubRepoCoordinates("ssh://git@github.com/torvalds/linux.git"))
-        assertNull(extractGitHubRepoCoordinates("invalid-url"))
+        assertEquals(Pair("torvalds", "linux"), GitHubPaths.extractRepoCoordinates("https://github.com/torvalds/linux.git"))
+        assertEquals(Pair("torvalds", "linux"), GitHubPaths.extractRepoCoordinates("https://github.com/torvalds/linux"))
+        assertEquals(Pair("torvalds", "linux"), GitHubPaths.extractRepoCoordinates("git@github.com:torvalds/linux.git"))
+        assertEquals(Pair("torvalds", "linux"), GitHubPaths.extractRepoCoordinates("git@github.com:torvalds/linux"))
+        assertEquals(Pair("torvalds", "linux"), GitHubPaths.extractRepoCoordinates("ssh://git@github.com/torvalds/linux.git"))
+        assertNull(GitHubPaths.extractRepoCoordinates("invalid-url"))
     }
 }

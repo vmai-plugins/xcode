@@ -54,11 +54,19 @@ data class GitHubDeviceAuth(
     val verificationUri: String,
     val expiresInSeconds: Int,
     val intervalSeconds: Int,
-)
+) {
+    /** Pre-fills the one-time code on GitHub's verification page so 1 click leads straight to Authorize. */
+    val verificationUrlWithCode: String
+        get() {
+            val sep = if ('?' in verificationUri) '&' else '?'
+            return "$verificationUri${sep}user_code=${URLEncoder.encode(userCode, StandardCharsets.UTF_8.name())}"
+        }
+}
 
 sealed interface GitHubDevicePollResult {
     data class Success(val accessToken: String) : GitHubDevicePollResult
     data object Pending : GitHubDevicePollResult
+    data class SlowDown(val intervalSeconds: Int? = null) : GitHubDevicePollResult
     data class Error(val message: String) : GitHubDevicePollResult
 }
 
@@ -140,7 +148,8 @@ class GitHubRepositoryClient @Inject constructor(
             is VmResult.Failure -> return stored
             is VmResult.Success -> stored.value.id
         }
-        preferences.setGithubConnection(credentialId, null)
+        val username = fetchAuthenticatedUsername(cleaned)
+        preferences.setGithubConnection(credentialId, username)
         repositoryCacheMutex.lock()
         try {
             cachedCredentialId = null
@@ -156,8 +165,45 @@ class GitHubRepositoryClient @Inject constructor(
         return VmResult.Success(Unit)
     }
 
-    suspend fun hasToken(): Boolean =
-        preferences.preferences.first().githubTokenCredentialId != null
+    suspend fun refreshUsername(): VmResult<String?> {
+        val currentPrefs = preferences.preferences.first()
+        val credId = currentPrefs.githubTokenCredentialId ?: return VmResult.Success(null)
+        val secret = when (val res = readToken()) {
+            is VmResult.Failure -> return res
+            is VmResult.Success -> res.value
+        }
+        return try {
+            val token = secret.useAsString { it.trim() }
+            val username = fetchAuthenticatedUsername(token) ?: currentPrefs.githubUsername
+            if (username != null && username != currentPrefs.githubUsername) {
+                preferences.setGithubConnection(credId, username)
+            }
+            VmResult.Success(username)
+        } finally {
+            secret.wipe()
+        }
+    }
+
+    private suspend fun fetchAuthenticatedUsername(token: String): String? {
+        if (token.isBlank()) return null
+        val request = Request.Builder()
+            .url(USER_URL)
+            .header("Authorization", "Bearer $token")
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .build()
+        return when (val response = httpClient.execute(request, RetryPolicy.NONE)) {
+            is VmResult.Success -> runCatching {
+                org.json.JSONObject(response.value).optString("login").takeIf { it.isNotBlank() }
+            }.getOrNull()
+            is VmResult.Failure -> null
+        }
+    }
+
+    suspend fun hasToken(): Boolean {
+        val credentialId = preferences.preferences.first().githubTokenCredentialId ?: return false
+        return credentialStore.reference(credentialId) is VmResult.Success
+    }
 
     suspend fun clearToken(): VmResult<Unit> {
         val currentId = preferences.preferences.first().githubTokenCredentialId
@@ -256,11 +302,16 @@ class GitHubRepositoryClient @Inject constructor(
         val credentialId = preferences.preferences.first().githubTokenCredentialId
             ?: return VmResult.Failure(
                 VmError.Validation(
-                    summary = "Connect a GitHub token first",
-                    suggestedAction = "Add a personal access token in Settings → GitHub Integration.",
+                    summary = "GitHub account not connected",
+                    suggestedAction = "Tap 'Continue with GitHub' to sign in cleanly in your browser.",
                 ),
             )
-        return credentialStore.read(credentialId)
+        val result = credentialStore.read(credentialId)
+        if (result is VmResult.Failure && credentialStore.reference(credentialId) is VmResult.Failure) {
+            // Stale credential pointer (e.g., keystore cleared after reinstall/backup restore)
+            preferences.setGithubConnection(null, null)
+        }
+        return result
     }
 
     private fun parseRepositories(body: String): VmResult<List<GitHubRepository>> = try {
@@ -296,6 +347,7 @@ class GitHubRepositoryClient @Inject constructor(
         URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
     suspend fun getFileContent(repoFullName: String, path: String, ref: String? = null): VmResult<String> {
+        invalidRepoSlugError(repoFullName)?.let { return VmResult.Failure(it) }
         val cleanPath = path.trim().removePrefix("/")
         if (cleanPath.isEmpty()) {
             return VmResult.Failure(
@@ -958,69 +1010,98 @@ class GitHubRepositoryClient @Inject constructor(
         repoFullName: String,
         destinationDirectory: File,
         ref: String? = null,
+        allowUnauthenticatedPublicFallback: Boolean = false,
         onProgress: (String) -> Unit = {},
     ): VmResult<File> {
+        invalidRepoSlugError(repoFullName)?.let { return VmResult.Failure(it) }
         val secret = when (val result = readToken()) {
             is VmResult.Success -> result.value
-            is VmResult.Failure -> return result
+            is VmResult.Failure -> if (allowUnauthenticatedPublicFallback) null else return result
         }
 
         val parentDir = destinationDirectory.parentFile ?: destinationDirectory
         if (!parentDir.exists()) parentDir.mkdirs()
         val tempZip = File(parentDir, "${destinationDirectory.name}_${System.currentTimeMillis()}.zip")
+        val stagingDir = File(parentDir, ".stage_${System.currentTimeMillis()}_${destinationDirectory.name}")
 
         return try {
-            val token = secret.useAsString { it.trim() }
+            val token = secret?.useAsString { it.trim() }
             val cleanRef = ref?.trim()?.takeIf { it.isNotEmpty() }
-            val url = if (cleanRef != null) {
-                "https://api.github.com/repos/$repoFullName/zipball/$cleanRef"
-            } else {
-                "https://api.github.com/repos/$repoFullName/zipball"
+            val url = when {
+                !token.isNullOrBlank() && cleanRef != null ->
+                    "https://api.github.com/repos/$repoFullName/zipball/$cleanRef"
+                !token.isNullOrBlank() ->
+                    "https://api.github.com/repos/$repoFullName/zipball"
+                else ->
+                    "https://github.com/$repoFullName/archive/refs/heads/${cleanRef ?: "main"}.zip"
             }
 
             onProgress("Downloading repository archive from GitHub...")
-            val request = Request.Builder()
-                .url(url)
-                .header("Authorization", "Bearer $token")
-                .header("Accept", "application/vnd.github+json")
-                .header("X-GitHub-Api-Version", "2022-11-28")
-                .build()
+            val requestBuilder = Request.Builder().url(url)
+            if (!token.isNullOrBlank()) {
+                requestBuilder
+                    .header("Authorization", "Bearer $token")
+                    .header("Accept", "application/vnd.github+json")
+                    .header("X-GitHub-Api-Version", "2022-11-28")
+            }
 
-            when (val downloadResult = httpClient.download(request, tempZip)) {
+            when (val downloadResult = httpClient.download(requestBuilder.build(), tempZip)) {
                 is VmResult.Failure -> downloadResult
                 is VmResult.Success -> {
                     onProgress("Unpacking files into phone storage...")
-                    if (destinationDirectory.exists()) {
-                        destinationDirectory.deleteRecursively()
-                    }
-                    destinationDirectory.mkdirs()
+                    stagingDir.mkdirs()
 
                     var fileCount = 0
+                    var entryCount = 0
+                    var totalDecompressedBytes = 0L
                     val indexJson = org.json.JSONObject()
-                    val destCanonical = destinationDirectory.canonicalPath
+
                     ZipInputStream(FileInputStream(tempZip)).use { zipIn ->
                         var entry = zipIn.nextEntry
+                        val buffer = ByteArray(16 * 1024)
                         while (entry != null) {
-                            val segments = entry.name.split('/', limit = 2)
+                            entryCount++
+                            if (entryCount > MAX_ZIP_ENTRIES) {
+                                throw java.io.IOException("Archive contains too many entries (exceeds $MAX_ZIP_ENTRIES)")
+                            }
+                            val entryPath = entry.name.replace('\\', '/')
+                            val segments = entryPath.split('/', limit = 2)
                             if (segments.size > 1 && segments[1].isNotBlank()) {
                                 val relativePath = segments[1]
-                                val targetFile = File(destinationDirectory, relativePath)
-                                if (targetFile.canonicalPath.startsWith(destCanonical)) {
+                                val candidate = safeZipEntryFile(stagingDir, relativePath)
+                                if (candidate != null) {
                                     if (entry.isDirectory) {
-                                        targetFile.mkdirs()
+                                        candidate.mkdirs()
                                     } else {
-                                        targetFile.parentFile?.mkdirs()
-                                        FileOutputStream(targetFile).use { out ->
-                                            zipIn.copyTo(out)
+                                        candidate.parentFile?.mkdirs()
+                                        FileOutputStream(candidate).use { out ->
+                                            while (true) {
+                                                val read = zipIn.read(buffer)
+                                                if (read < 0) break
+                                                totalDecompressedBytes += read
+                                                if (totalDecompressedBytes > MAX_ZIP_DECOMPRESSED_BYTES) {
+                                                    throw java.io.IOException("Archive exceeds uncompressed limit of 500 MB")
+                                                }
+                                                out.write(buffer, 0, read)
+                                            }
                                         }
                                         fileCount++
-                                        indexJson.put(relativePath, targetFile.lastModified())
+                                        indexJson.put(relativePath, candidate.lastModified())
                                     }
                                 }
                             }
                             zipIn.closeEntry()
                             entry = zipIn.nextEntry
                         }
+                    }
+
+                    if (destinationDirectory.exists()) {
+                        destinationDirectory.deleteRecursively()
+                    }
+                    if (!stagingDir.renameTo(destinationDirectory)) {
+                        destinationDirectory.mkdirs()
+                        stagingDir.copyRecursively(destinationDirectory, overwrite = true)
+                        stagingDir.deleteRecursively()
                     }
 
                     val indexFile = File(destinationDirectory, ".github_index.json")
@@ -1054,7 +1135,8 @@ class GitHubRepositoryClient @Inject constructor(
             )
         } finally {
             if (tempZip.exists()) tempZip.delete()
-            secret.wipe()
+            if (stagingDir.exists()) stagingDir.deleteRecursively()
+            secret?.wipe()
         }
     }
 
@@ -1463,11 +1545,17 @@ class GitHubRepositoryClient @Inject constructor(
                         VmResult.Success(GitHubDevicePollResult.Success(token))
                     } else {
                         val error = json.optString("error")
-                        if (error == "authorization_pending" || error == "slow_down") {
-                            VmResult.Success(GitHubDevicePollResult.Pending)
-                        } else {
-                            val desc = json.optString("error_description", error)
-                            VmResult.Success(GitHubDevicePollResult.Error(desc))
+                        when (error) {
+                            "authorization_pending" -> VmResult.Success(GitHubDevicePollResult.Pending)
+                            "slow_down" -> VmResult.Success(
+                                GitHubDevicePollResult.SlowDown(
+                                    intervalSeconds = json.optInt("interval").takeIf { it > 0 },
+                                ),
+                            )
+                            else -> {
+                                val desc = json.optString("error_description", error)
+                                VmResult.Success(GitHubDevicePollResult.Error(desc))
+                            }
                         }
                     }
                 } catch (e: Exception) {
@@ -1479,10 +1567,22 @@ class GitHubRepositoryClient @Inject constructor(
         }
     }
 
+    private fun invalidRepoSlugError(repoFullName: String): VmError? {
+        val trimmed = repoFullName.trim()
+        if (REPO_SLUG_REGEX.matches(trimmed) && !trimmed.contains("..")) return null
+        return VmError.Unexpected(
+            summary = "Invalid GitHub repository slug '$repoFullName'; expected 'owner/repo'",
+        )
+    }
+
     private companion object {
+        val REPO_SLUG_REGEX = Regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
         const val DEFAULT_DEVICE_CLIENT_ID = "178c6fc77837de763903"
         const val PAGE_SIZE = 100
         const val MAX_PAGES = 10
+        const val MAX_ZIP_ENTRIES = 20_000
+        const val MAX_ZIP_DECOMPRESSED_BYTES = 500L * 1024 * 1024
+        const val USER_URL = "https://api.github.com/user"
         const val REPOSITORIES_URL =
             "https://api.github.com/user/repos?sort=updated&per_page=$PAGE_SIZE&affiliation=owner,collaborator,organization_member"
     }

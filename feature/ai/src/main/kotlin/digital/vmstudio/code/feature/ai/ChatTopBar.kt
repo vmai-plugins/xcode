@@ -35,6 +35,8 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -44,6 +46,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.TopAppBarScrollBehavior
@@ -90,10 +93,15 @@ internal fun ChatTopBar(
     onOpenCodespace: ((GitHubRepository) -> Unit)? = null,
     githubRepositories: List<GitHubRepository> = emptyList(),
     isLoadingGithubRepositories: Boolean = false,
+    isGithubConnected: Boolean = false,
+    isAuthenticatingGithub: Boolean = false,
+    githubUsername: String? = null,
     githubError: digital.vmstudio.code.core.common.error.VmError? = null,
     availableServers: List<ChatServerOption> = emptyList(),
     onOpenGithubPicker: (() -> Unit)? = null,
     onRefreshGithubRepositories: (() -> Unit)? = null,
+    onConnectGithub: (() -> Unit)? = null,
+    onCancelGithubAuth: (() -> Unit)? = null,
     onChooseDirectory: (() -> Unit)? = null,
     onChooseLocalFolder: (() -> Unit)? = null,
     onBrowseServer: ((String) -> Unit)? = null,
@@ -350,10 +358,15 @@ internal fun ChatTopBar(
         },
         githubRepositories = githubRepositories,
         isLoadingGithubRepositories = isLoadingGithubRepositories,
+        isGithubConnected = isGithubConnected,
+        isAuthenticatingGithub = isAuthenticatingGithub,
+        githubUsername = githubUsername,
         githubError = githubError,
         availableServers = availableServers,
         onOpenGithubPicker = onOpenGithubPicker,
         onRefreshGithubRepositories = onRefreshGithubRepositories,
+        onConnectGithub = onConnectGithub,
+        onCancelGithubAuth = onCancelGithubAuth,
         onSelectDiscoveredRepo = { repo ->
             showProjects = false
             onSelectDiscoveredRepo?.invoke(repo)
@@ -392,10 +405,15 @@ private fun ProjectMenu(
     onOpenCodespace: ((GitHubRepository) -> Unit)? = null,
     githubRepositories: List<GitHubRepository> = emptyList(),
     isLoadingGithubRepositories: Boolean = false,
+    isGithubConnected: Boolean = false,
+    isAuthenticatingGithub: Boolean = false,
+    githubUsername: String? = null,
     githubError: digital.vmstudio.code.core.common.error.VmError? = null,
     availableServers: List<ChatServerOption> = emptyList(),
     onOpenGithubPicker: (() -> Unit)? = null,
     onRefreshGithubRepositories: (() -> Unit)? = null,
+    onConnectGithub: (() -> Unit)? = null,
+    onCancelGithubAuth: (() -> Unit)? = null,
     onSelectDiscoveredRepo: ((digital.vmstudio.code.core.git.DiscoveredGitRepo) -> Unit)? = null,
     onChooseDirectory: (() -> Unit)? = null,
     onChooseLocalFolder: (() -> Unit)? = null,
@@ -607,13 +625,13 @@ private fun ProjectMenu(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "GITHUB",
+                                text = githubUsername?.let { "GITHUB · @$it" } ?: "GITHUB",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.weight(1f),
                             )
-                            if (onRefreshGithubRepositories != null) {
+                            if (onRefreshGithubRepositories != null && isGithubConnected) {
                                 IconButton(
                                     onClick = onRefreshGithubRepositories,
                                     enabled = !isLoadingGithubRepositories,
@@ -637,24 +655,48 @@ private fun ProjectMenu(
                                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
-                        if (isLoadingGithubRepositories) {
-                            CircularProgressIndicator(modifier = Modifier.padding(12.dp).size(20.dp))
-                        }
-                        if (!isLoadingGithubRepositories && githubRepositories.isEmpty() && githubError == null) {
-                            Text(
-                                "No repositories to show. Connect a GitHub token in Settings.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            if (onOpenGithubPicker != null) {
-                                androidx.compose.material3.TextButton(
-                                    onClick = {
-                                        onDismiss()
-                                        onOpenGithubPicker()
-                                    },
-                                ) {
-                                    Text("Configure GitHub Token")
+                        if (isLoadingGithubRepositories || isAuthenticatingGithub) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(vertical = 6.dp),
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                Text(
+                                    text = if (isAuthenticatingGithub) "Waiting for GitHub approval…" else "Syncing repositories…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                if (isAuthenticatingGithub && onCancelGithubAuth != null) {
+                                    TextButton(onClick = onCancelGithubAuth) {
+                                        Text("Cancel")
+                                    }
                                 }
+                            }
+                        }
+                        if (!isLoadingGithubRepositories && !isAuthenticatingGithub && githubRepositories.isEmpty()) {
+                            if (!isGithubConnected && onConnectGithub != null) {
+                                Button(
+                                    onClick = onConnectGithub,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Color(0xFF24292F),
+                                        contentColor = Color.White,
+                                    ),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 6.dp),
+                                ) {
+                                    Icon(Icons.Default.Code, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.size(8.dp))
+                                    Text("Continue with GitHub", fontWeight = FontWeight.SemiBold)
+                                }
+                            } else if (githubError == null) {
+                                Text(
+                                    "No repositories returned yet. Tap refresh or sign in with GitHub.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             }
                         }
                     }

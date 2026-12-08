@@ -107,6 +107,7 @@ internal fun applyListing(
     requested: FilesUiState,
     result: VmResult<List<RemoteFileEntry>>,
     quiet: Boolean,
+    preserveError: Boolean = false,
 ): FilesUiState {
     val stale = current.serverId != requested.serverId ||
         current.path != requested.path ||
@@ -118,7 +119,7 @@ internal fun applyListing(
             current.copy(
                 entries = entries,
                 isLoading = if (quiet) current.isLoading else false,
-                error = if (quiet) current.error else null,
+                error = if (quiet || preserveError) current.error else null,
                 selectedPaths = pruneSelection(current.selectedPaths, entries),
                 liveStale = false,
             )

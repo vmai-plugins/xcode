@@ -93,15 +93,6 @@ class FilesLogicTest {
     }
 
     @Test
-    fun `default server is the most recently connected, else the first`() {
-        val never = listOf(ServerOption("one", "One", "u@one"), ServerOption("two", "Two", "u@two"))
-        assertEquals("one", pickDefaultServerId(never))
-        val used = never + ServerOption("three", "Three", "u@three", lastConnectedAtMillis = 5)
-        assertEquals("three", pickDefaultServerId(used))
-        assertNull(pickDefaultServerId(emptyList()))
-    }
-
-    @Test
     fun `upload names get a numbered suffix before the extension`() {
         assertEquals(
             listOf("report.pdf", "report (1).pdf", "report (2).pdf"),

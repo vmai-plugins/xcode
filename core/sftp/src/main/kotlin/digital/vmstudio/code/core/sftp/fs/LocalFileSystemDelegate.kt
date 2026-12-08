@@ -32,6 +32,9 @@ internal class LocalFileSystemDelegate(
     private val context: Context,
     private val ioDispatcher: CoroutineDispatcher,
 ) {
+    private fun isVirtualPath(path: String): Boolean =
+        path == "/vmhub" || path.startsWith("/vmhub/") || path == "/github" || path.startsWith("/github/")
+
     private fun resolveLocalFile(path: String): File {
         val base = context.getExternalFilesDir(null) ?: context.filesDir
         val projectsDir = File(base, "projects")
@@ -49,7 +52,7 @@ internal class LocalFileSystemDelegate(
             }
             return target
         }
-        if (path.startsWith("/vmhub/") || path.startsWith("/github/")) {
+        if (isVirtualPath(path)) {
             val target = File(base, "projects$path")
             val canonicalTarget = target.canonicalFile
             if (canonicalTarget.path != canonicalProjects.path && !canonicalTarget.path.startsWith(canonicalProjectsPrefix)) {
@@ -79,7 +82,7 @@ internal class LocalFileSystemDelegate(
             }
             val target = resolveLocalFile(path)
             if (!target.isDirectory) {
-                if (path.startsWith("/vmhub/") || path.startsWith("/github/")) {
+                if (isVirtualPath(path)) {
                     target.mkdirs()
                 } else {
                     return@withContext VmResult.Failure(
@@ -96,7 +99,7 @@ internal class LocalFileSystemDelegate(
                     ),
                 )
             val entries: List<RemoteFileEntry> = children
-                .map { it.toLocalEntry(virtualPrefix = if (path.startsWith("/vmhub/") || path.startsWith("/github/")) path else null) }
+                .map { it.toLocalEntry(virtualPrefix = if (isVirtualPath(path)) path else null) }
                 .sortedFor(options)
             VmResult.Success(entries)
         }
@@ -115,7 +118,7 @@ internal class LocalFileSystemDelegate(
                 VmError.Storage(summary = "File does not exist", reason = path),
             )
         }
-        val isVirtual = path.startsWith("/vmhub/") || path.startsWith("/github/")
+        val isVirtual = isVirtualPath(path)
         val entry = file.toLocalEntry(virtualPrefix = if (isVirtual) path.substringBeforeLast('/') else null)
         val finalEntry = if (isVirtual) entry.copy(path = path) else entry
         VmResult.Success(finalEntry)
@@ -477,7 +480,7 @@ internal class LocalFileSystemDelegate(
     suspend fun canonicalize(path: String): VmResult<String> = withContext(ioDispatcher) {
         if (!isTreeUriPath(path)) {
             return@withContext try {
-                if (path.startsWith("/vmhub/") || path.startsWith("/github/")) {
+                if (isVirtualPath(path)) {
                     VmResult.Success(path)
                 } else {
                     VmResult.Success(resolveLocalFile(path).canonicalPath)

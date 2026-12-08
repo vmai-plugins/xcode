@@ -22,6 +22,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -29,6 +30,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -59,6 +61,34 @@ fun BrowserScreen(
     var progress by remember { mutableFloatStateOf(0f) }
     var isLoading by remember { mutableStateOf(false) }
     var lastLoadedUrl by remember { mutableStateOf(url) }
+    var pendingSslError by remember { mutableStateOf<Pair<SslErrorHandler, String>?>(null) }
+
+    pendingSslError?.let { (handler, host) ->
+        AlertDialog(
+            onDismissRequest = {
+                handler.cancel()
+                pendingSslError = null
+            },
+            title = { Text("Untrusted Local Certificate") },
+            text = { Text("The local host \"$host\" presented an untrusted SSL certificate. Continue anyway?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    handler.proceed()
+                    pendingSslError = null
+                }) {
+                    Text("Proceed")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    handler.cancel()
+                    pendingSslError = null
+                }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
 
     BackHandler(enabled = canGoBack) {
         webView?.goBack()
@@ -165,8 +195,9 @@ fun BrowserScreen(
                             allowContentAccess = false
                         }
                         setDownloadListener { downloadUrl, _, _, _, _ ->
-                            if (downloadUrl.startsWith("blob:") || downloadUrl.startsWith("data:")) {
-                                android.widget.Toast.makeText(context, "Direct download for blob/data URL is not supported", android.widget.Toast.LENGTH_SHORT).show()
+                            val lower = downloadUrl.trim().lowercase()
+                            if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
+                                android.widget.Toast.makeText(context, "Unsupported download URL scheme", android.widget.Toast.LENGTH_SHORT).show()
                                 return@setDownloadListener
                             }
                             try {
@@ -231,8 +262,11 @@ fun BrowserScreen(
 
                             override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
                                 val host = runCatching { error?.url?.let { Uri.parse(it).host } }.getOrNull().orEmpty()
-                                if (host == "localhost" || host == "127.0.0.1" || host == "10.0.2.2" || host.startsWith("192.168.") || host.startsWith("10.")) {
-                                    handler?.proceed()
+                                val isLocalDevHost = host == "localhost" || host == "127.0.0.1" || host == "10.0.2.2" ||
+                                    host.startsWith("192.168.") || host.startsWith("10.")
+                                if (isLocalDevHost && handler != null) {
+                                    pendingSslError?.first?.cancel()
+                                    pendingSslError = handler to host
                                 } else {
                                     handler?.cancel()
                                 }
@@ -266,12 +300,17 @@ private fun normalizeBrowserUrl(rawUrl: String): String {
 }
 
 private fun handleExternalScheme(context: android.content.Context, url: String): Boolean {
-    if (url.startsWith("http://", ignoreCase = true) ||
-        url.startsWith("https://", ignoreCase = true) ||
-        url.startsWith("about:", ignoreCase = true) ||
-        url.startsWith("file:", ignoreCase = true)
-    ) {
+    val lower = url.trim().lowercase()
+    if (lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("about:")) {
         return false
+    }
+    val allowedExternal = lower.startsWith("mailto:") ||
+        lower.startsWith("tel:") ||
+        lower.startsWith("sms:") ||
+        lower.startsWith("geo:") ||
+        lower.startsWith("market:")
+    if (!allowedExternal) {
+        return true
     }
     return try {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {

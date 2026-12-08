@@ -26,16 +26,21 @@ import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -54,6 +59,7 @@ import digital.vmstudio.code.core.database.entity.ServerEnvironment
 import digital.vmstudio.code.core.ui.component.VmButton
 import digital.vmstudio.code.core.ui.component.VmCard
 import digital.vmstudio.code.core.ui.component.VmErrorPanel
+import digital.vmstudio.code.core.ui.component.openOAuthBrowser
 import digital.vmstudio.code.core.ui.theme.VmTheme
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -65,6 +71,7 @@ fun ProjectCreateScreen(
     viewModel: ProjectCreateViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val githubState by viewModel.githubAuthState.collectAsStateWithLifecycle()
     val spacing = VmTheme.spacing
     val context = LocalContext.current
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -118,6 +125,58 @@ fun ProjectCreateScreen(
             )
 
             if (state.source == ProjectSource.GITHUB) {
+                if (githubState.isAuthenticating) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Text(
+                            text = "Waiting for GitHub sign-in approval…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        TextButton(onClick = viewModel::cancelGitHubSignIn) {
+                            Text("Cancel")
+                        }
+                    }
+                } else if (!githubState.isConnected) {
+                    Button(
+                        onClick = { viewModel.connectGitHub { url -> openOAuthBrowser(context, url) } },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF24292F),
+                            contentColor = Color.White,
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Default.Code, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.size(8.dp))
+                        Text("Continue with GitHub to pick a repo", fontWeight = FontWeight.SemiBold)
+                    }
+                } else if (githubState.repositories.isNotEmpty()) {
+                    Text(
+                        text = githubState.username?.let { "Your GitHub Repositories (@$it)" } ?: "Your GitHub Repositories",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        githubState.repositories.take(15).forEach { repo ->
+                            FilterChip(
+                                selected = state.githubUrl.equals(repo.cloneUrl, ignoreCase = true) ||
+                                    state.githubUrl.endsWith("/${repo.fullName}", ignoreCase = true),
+                                onClick = { viewModel.selectGithubRepo(repo) },
+                                label = { Text(repo.fullName.substringAfterLast('/')) },
+                            )
+                        }
+                    }
+                }
                 OutlinedTextField(
                     value = state.githubUrl,
                     onValueChange = viewModel::setGithubUrl,

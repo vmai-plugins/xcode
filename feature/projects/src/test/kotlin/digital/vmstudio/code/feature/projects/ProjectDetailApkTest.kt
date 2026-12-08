@@ -1,6 +1,7 @@
 package digital.vmstudio.code.feature.projects
 
 import digital.vmstudio.code.core.common.error.VmError
+import digital.vmstudio.code.core.git.isTrustedGithubArchiveRedirect
 import digital.vmstudio.code.core.sftp.fs.TransferEvent
 import digital.vmstudio.code.core.sftp.fs.TransferProgress
 import java.net.URI

@@ -30,6 +30,12 @@ data class GoogleUserProfile(
     val accessToken: String? = null,
 )
 
+data class GoogleWorkspaceSession(
+    val profile: GoogleUserProfile,
+    val refreshToken: String? = null,
+    val accessToken: String,
+)
+
 @Serializable
 private data class GoogleTokenResponse(
     val access_token: String? = null,
@@ -97,6 +103,10 @@ class GoogleAuthClient @Inject constructor(
             flow = DRIVE_FLOW,
             requestRefreshToken = true,
         )
+
+    /** Unified 1-click OAuth URI granting Profile + Google Drive + Sheets + Gmail in a single consent. */
+    fun buildWorkspaceAuthorizationUri(clientId: String = DEFAULT_CLIENT_ID): Uri =
+        buildDriveAuthorizationUri(clientId)
 
     fun isDriveAuthorizationState(state: String?): Boolean = state?.startsWith("$DRIVE_FLOW.") == true
 
@@ -180,6 +190,47 @@ class GoogleAuthClient @Inject constructor(
                     )
                 }
             }
+        }
+    }
+
+    suspend fun exchangeCodeForWorkspaceSession(
+        code: String,
+        state: String?,
+        clientId: String = DEFAULT_CLIENT_ID,
+    ): VmResult<GoogleWorkspaceSession> = withContext(ioDispatcher) {
+        exchangeCodeForTokens(code, clientId, state, DRIVE_FLOW).flatMap { tokenData ->
+            val accessToken = tokenData.access_token
+                ?: return@flatMap VmResult.Failure(
+                    VmError.Authentication(summary = "No access token in Google response"),
+                )
+            val userInfoRequest = Request.Builder()
+                .url(USERINFO_ENDPOINT)
+                .header("Authorization", "Bearer $accessToken")
+                .get()
+                .build()
+            val profile = when (val infoRes = httpClient.execute(userInfoRequest)) {
+                is VmResult.Success -> runCatching {
+                    val info = json.decodeFromString<GoogleUserInfoResponse>(infoRes.value)
+                    GoogleUserProfile(
+                        email = info.email.ifBlank { "google-user@vmstudio.digital" },
+                        name = info.name ?: info.given_name,
+                        picture = info.picture,
+                        idToken = null,
+                        accessToken = accessToken,
+                    )
+                }.getOrElse {
+                    GoogleUserProfile(email = "google-user@vmstudio.digital", accessToken = accessToken)
+                }
+                is VmResult.Failure ->
+                    GoogleUserProfile(email = "google-user@vmstudio.digital", accessToken = accessToken)
+            }
+            VmResult.Success(
+                GoogleWorkspaceSession(
+                    profile = profile,
+                    refreshToken = tokenData.refresh_token,
+                    accessToken = accessToken,
+                ),
+            )
         }
     }
 

@@ -176,6 +176,14 @@ sealed class VmDestination(val route: String) {
 
     data object Connectors : VmDestination("connectors")
 
+    data class ConnectorDetail(val connectorId: String) : VmDestination(routeFor(connectorId)) {
+        companion object {
+            const val ARG_CONNECTOR_ID = "connectorId"
+            const val ROUTE_PATTERN = "connectors/{$ARG_CONNECTOR_ID}"
+            fun routeFor(connectorId: String) = "connectors/$connectorId"
+        }
+    }
+
     data object Onboarding : VmDestination("onboarding")
 
     data object ActivityTimeline : VmDestination("activity")

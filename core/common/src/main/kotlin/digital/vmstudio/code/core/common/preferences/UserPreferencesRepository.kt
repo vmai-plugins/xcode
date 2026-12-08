@@ -53,6 +53,21 @@ class UserPreferencesRepository @Inject constructor(
         .map { it.toUserPreferences() }
         .distinctUntilChanged()
 
+    /** Clears values written by older builds that silently selected a private gateway or enabled tools. */
+    suspend fun migrateLegacyAiDefaults() = store.edit { prefs ->
+        if (prefs[Keys.AI_BASE_URL] == UserPreferences.DEFAULT_AI_BASE_URL ||
+            prefs[Keys.AI_BASE_URL] == "https://ai.vmstudio.digital"
+        ) {
+            prefs.remove(Keys.AI_BASE_URL)
+        }
+        if (prefs[Keys.AI_MODEL] == "auto/best-coding") {
+            prefs.remove(Keys.AI_MODEL)
+        }
+        if (prefs[Keys.AI_TOOLS_ENABLED] == true && prefs[Keys.AI_BASE_URL] == null) {
+            prefs[Keys.AI_TOOLS_ENABLED] = false
+        }
+    }
+
     suspend fun setThemePreference(value: ThemePreference) = edit {
         it[Keys.THEME] = value.name
     }

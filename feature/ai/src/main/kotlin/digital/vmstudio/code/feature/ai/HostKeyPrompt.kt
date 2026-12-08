@@ -16,6 +16,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import digital.vmstudio.code.core.ssh.connection.SshConnectionManager
 import digital.vmstudio.code.core.ssh.host.HostKeyCandidate
 import digital.vmstudio.code.core.ssh.host.HostKeyVerdict
+import digital.vmstudio.code.core.ui.component.HostKeyFingerprintSection
 import digital.vmstudio.code.core.ui.component.VmDialog
 import digital.vmstudio.code.core.ui.theme.VmTheme
 import kotlinx.coroutines.flow.SharingStarted
@@ -97,9 +98,10 @@ internal fun HostKeyPrompt(
             },
             style = MaterialTheme.typography.bodyMedium,
         )
-        Column {
-            Text(candidate.keyType, style = MaterialTheme.typography.labelMedium)
-            Text(candidate.fingerprintSha256, style = VmTheme.code.mono)
-        }
+        HostKeyFingerprintSection(
+            label = "",
+            keyType = candidate.keyType,
+            fingerprint = candidate.fingerprintSha256,
+        )
     }
 }

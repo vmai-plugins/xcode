@@ -29,18 +29,22 @@ class McpClient @Inject constructor(
     private val httpClient: VmHttpClient,
 ) {
     private val json = VmLenientJsonWithDefaults
+    private val sessionIds = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     /**
      * Queries an MCP server for its list of available tools.
      */
-    suspend fun listTools(server: McpServerConfig): VmResult<List<McpToolDefinition>> {
+    suspend fun listTools(
+        server: McpServerConfig,
+        resolvedApiKey: String? = server.apiKey,
+    ): VmResult<List<McpToolDefinition>> {
         val rpcRequest = McpJsonRpcRequest(
             id = UUID.randomUUID().toString(),
             method = "tools/list",
             params = buildJsonObject {},
         )
 
-        val primaryResult = executeRpc(server, rpcRequest).flatMap { response ->
+        val primaryResult = executeRpc(server, rpcRequest, resolvedApiKey).flatMap { response ->
             parseToolsFromRpcResponse(response)
         }
 
@@ -51,7 +55,7 @@ class McpClient @Inject constructor(
                 err.contains("rest_no_route", ignoreCase = true) ||
                 err.contains("not found", ignoreCase = true)
             if (isNotFound) {
-                return fetchWordPressLegacyTools(server)
+                return fetchWordPressLegacyTools(server, resolvedApiKey)
             }
         }
         return primaryResult
@@ -90,17 +94,24 @@ class McpClient @Inject constructor(
         }
     }
 
-    private suspend fun fetchWordPressLegacyTools(server: McpServerConfig): VmResult<List<McpToolDefinition>> {
+    private suspend fun fetchWordPressLegacyTools(
+        server: McpServerConfig,
+        resolvedApiKey: String? = server.apiKey,
+    ): VmResult<List<McpToolDefinition>> {
         val root = extractSiteRoot(server.endpointUrl)
         val legacyUrl = "$root/wp-json/xcodes/v1/mcp/tools"
-        val masterKey = digital.vmstudio.code.core.common.preferences.UserPreferences.COMPANION_MASTER_KEY
-        val effectiveKey = server.apiKey?.trim()?.takeIf { it.isNotBlank() } ?: masterKey
+        val effectiveKey = resolvedApiKey?.trim()?.takeIf { it.isNotBlank() }
+            ?: return VmResult.Failure(
+                VmError.Authentication(
+                    summary = "No WordPress MCP credential is configured",
+                    suggestedAction = "Configure an API key for this MCP server.",
+                ),
+            )
 
         val request = Request.Builder()
             .url(legacyUrl)
             .header("Accept", "application/json")
             .header("X-VMPJ-Key", effectiveKey)
-            .header("X-VMPJ-Companion-Key", masterKey)
             .header("Authorization", "Bearer $effectiveKey")
             .get()
             .build()
@@ -123,6 +134,7 @@ class McpClient @Inject constructor(
         server: McpServerConfig,
         toolName: String,
         arguments: JsonObject,
+        resolvedApiKey: String? = server.apiKey,
     ): VmResult<String> {
         val params = buildJsonObject {
             put("name", toolName)
@@ -134,7 +146,7 @@ class McpClient @Inject constructor(
             params = params,
         )
 
-        val primaryResult = executeRpc(server, rpcRequest).flatMap { response ->
+        val primaryResult = executeRpc(server, rpcRequest, resolvedApiKey).flatMap { response ->
             parseToolCallResponse(response)
         }
         if (primaryResult is VmResult.Failure && server.serverType.equals("WORDPRESS", ignoreCase = true)) {
@@ -144,7 +156,7 @@ class McpClient @Inject constructor(
                 err.contains("rest_no_route", ignoreCase = true) ||
                 err.contains("not found", ignoreCase = true)
             if (isNotFound) {
-                return executeWordPressLegacyTool(server, toolName, arguments)
+                return executeWordPressLegacyTool(server, toolName, arguments, resolvedApiKey)
             }
         }
         return primaryResult
@@ -175,11 +187,17 @@ class McpClient @Inject constructor(
         server: McpServerConfig,
         toolName: String,
         arguments: JsonObject,
+        resolvedApiKey: String? = server.apiKey,
     ): VmResult<String> {
         val root = extractSiteRoot(server.endpointUrl)
         val legacyUrl = "$root/wp-json/xcodes/v1/mcp/execute"
-        val masterKey = digital.vmstudio.code.core.common.preferences.UserPreferences.COMPANION_MASTER_KEY
-        val effectiveKey = server.apiKey?.trim()?.takeIf { it.isNotBlank() } ?: masterKey
+        val effectiveKey = resolvedApiKey?.trim()?.takeIf { it.isNotBlank() }
+            ?: return VmResult.Failure(
+                VmError.Authentication(
+                    summary = "No WordPress MCP credential is configured",
+                    suggestedAction = "Configure an API key for this MCP server.",
+                ),
+            )
 
         val body = buildJsonObject {
             put("tool", toolName)
@@ -194,7 +212,6 @@ class McpClient @Inject constructor(
             .header("Content-Type", "application/json")
             .header("Accept", "application/json")
             .header("X-VMPJ-Key", effectiveKey)
-            .header("X-VMPJ-Companion-Key", masterKey)
             .header("Authorization", "Bearer $effectiveKey")
             .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
@@ -221,14 +238,17 @@ class McpClient @Inject constructor(
     /**
      * Queries an MCP server for its list of available resources.
      */
-    suspend fun listResources(server: McpServerConfig): VmResult<List<McpResourceDefinition>> {
+    suspend fun listResources(
+        server: McpServerConfig,
+        resolvedApiKey: String? = server.apiKey,
+    ): VmResult<List<McpResourceDefinition>> {
         val rpcRequest = McpJsonRpcRequest(
             id = UUID.randomUUID().toString(),
             method = "resources/list",
             params = buildJsonObject {},
         )
 
-        return executeRpc(server, rpcRequest).flatMap { response ->
+        return executeRpc(server, rpcRequest, resolvedApiKey).flatMap { response ->
             vmCatching {
                 if (response.error != null) {
                     throw IllegalStateException("MCP error (${response.error.code}): ${response.error.message}")
@@ -254,7 +274,11 @@ class McpClient @Inject constructor(
     /**
      * Reads a specific resource by URI from the MCP server.
      */
-    suspend fun readResource(server: McpServerConfig, uri: String): VmResult<String> {
+    suspend fun readResource(
+        server: McpServerConfig,
+        uri: String,
+        resolvedApiKey: String? = server.apiKey,
+    ): VmResult<String> {
         val params = buildJsonObject {
             put("uri", uri)
         }
@@ -264,7 +288,7 @@ class McpClient @Inject constructor(
             params = params,
         )
 
-        return executeRpc(server, rpcRequest).flatMap { response ->
+        return executeRpc(server, rpcRequest, resolvedApiKey).flatMap { response ->
             vmCatching {
                 if (response.error != null) {
                     throw IllegalStateException("MCP resource error: ${response.error.message}")
@@ -286,6 +310,7 @@ class McpClient @Inject constructor(
     private suspend fun executeRpc(
         server: McpServerConfig,
         rpcRequest: McpJsonRpcRequest,
+        resolvedApiKey: String? = server.apiKey,
     ): VmResult<McpJsonRpcResponse> {
         val payload = json.encodeToString(McpJsonRpcRequest.serializer(), rpcRequest)
         val normalizedUrl = McpEndpointNormalizer.normalizeRpcUrl(server.endpointUrl, server.serverType)
@@ -297,19 +322,17 @@ class McpClient @Inject constructor(
                 .header("Accept", "application/json, text/event-stream")
                 .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
 
-            val masterKey = digital.vmstudio.code.core.common.preferences.UserPreferences.COMPANION_MASTER_KEY
-            if (!server.apiKey.isNullOrBlank()) {
-                val key = server.apiKey.trim().replace("\r", "").replace("\n", "")
+            sessionIds[server.id]?.takeIf { it.isNotBlank() }?.let { sid ->
+                builder.header("Mcp-Session-Id", sid)
+            }
+
+            if (!resolvedApiKey.isNullOrBlank()) {
+                val key = resolvedApiKey.trim().replace("\r", "").replace("\n", "")
                 val authHeader = if (key.startsWith("Bearer ", ignoreCase = true)) key else "Bearer $key"
                 builder.header("Authorization", authHeader)
                 if (server.serverType.equals("WORDPRESS", ignoreCase = true)) {
                     builder.header("X-VMPJ-Key", key)
-                    builder.header("X-VMPJ-Companion-Key", masterKey)
                 }
-            } else if (server.serverType.equals("WORDPRESS", ignoreCase = true)) {
-                builder.header("Authorization", "Bearer $masterKey")
-                builder.header("X-VMPJ-Key", masterKey)
-                builder.header("X-VMPJ-Companion-Key", masterKey)
             }
 
             if (!server.projectPath.isNullOrBlank()) {
@@ -332,18 +355,52 @@ class McpClient @Inject constructor(
         return httpClient.execute(request, RetryPolicy(maxAttempts = 2))
             .flatMap { body ->
                 vmCatching {
-                    val parsed = runCatching { json.decodeFromString(McpJsonRpcResponse.serializer(), body) }.getOrNull()
-                    if (parsed != null && (parsed.result != null || parsed.error != null)) {
-                        parsed
-                    } else {
-                        val root = json.parseToJsonElement(body)
-                        McpJsonRpcResponse(
-                            jsonrpc = "2.0",
-                            id = rpcRequest.id,
-                            result = root,
-                        )
+                    parseRpcPayload(extractJsonFromSseOrPlain(body), rpcRequest.id)
+                }
+            }
+    }
+
+    private fun extractJsonFromSseOrPlain(rawBody: String): String {
+        val trimmed = rawBody.trim()
+        if (!trimmed.startsWith("event:", ignoreCase = true) && !trimmed.startsWith("data:", ignoreCase = true)) {
+            return trimmed
+        }
+        val payloads = mutableListOf<String>()
+        val currentData = StringBuilder()
+        for (line in trimmed.lineSequence()) {
+            val l = line.trimEnd('\r')
+            when {
+                l.startsWith("data:") -> {
+                    val chunk = l.removePrefix("data:").trimStart()
+                    if (chunk != "[DONE]") {
+                        if (currentData.isNotEmpty()) currentData.append('\n')
+                        currentData.append(chunk)
+                    }
+                }
+                l.isBlank() -> {
+                    if (currentData.isNotEmpty()) {
+                        payloads += currentData.toString()
+                        currentData.setLength(0)
                     }
                 }
             }
+        }
+        if (currentData.isNotEmpty()) {
+            payloads += currentData.toString()
+        }
+        return payloads.lastOrNull { it.trimStart().startsWith("{") } ?: trimmed
+    }
+
+    private fun parseRpcPayload(body: String, fallbackId: String): McpJsonRpcResponse {
+        val parsed = runCatching { json.decodeFromString(McpJsonRpcResponse.serializer(), body) }.getOrNull()
+        if (parsed != null && (parsed.result != null || parsed.error != null)) {
+            return parsed
+        }
+        val root = json.parseToJsonElement(body)
+        return McpJsonRpcResponse(
+            jsonrpc = "2.0",
+            id = fallbackId,
+            result = root,
+        )
     }
 }

@@ -111,6 +111,7 @@ interface AgentConversationRepository {
         modelId: String,
         serverId: String?,
         workingDirectory: String?,
+        id: String? = null,
     ): VmResult<String>
 
     suspend fun appendUserPrompt(conversationId: String, prompt: String): VmResult<Unit>
@@ -240,13 +241,14 @@ class DefaultAgentConversationRepository @Inject constructor(
         modelId: String,
         serverId: String?,
         workingDirectory: String?,
+        id: String?,
     ): VmResult<String> = withContext(ioDispatcher) {
         val now = System.currentTimeMillis()
-        val id = UUID.randomUUID().toString()
+        val effectiveId = id?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
         vmCatching(::mapError) {
             conversationDao.upsert(
                 ConversationEntity(
-                    id = id,
+                    id = effectiveId,
                     // Null until projects exist; the column is nullable for exactly
                     // this reason rather than requiring a placeholder project.
                     projectId = null,
@@ -259,7 +261,7 @@ class DefaultAgentConversationRepository @Inject constructor(
                     updatedAtMillis = now,
                 ),
             )
-            id
+            effectiveId
         }
     }
 

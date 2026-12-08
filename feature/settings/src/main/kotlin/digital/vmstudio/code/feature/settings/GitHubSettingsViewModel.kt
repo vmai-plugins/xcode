@@ -5,14 +5,15 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import digital.vmstudio.code.core.common.result.VmResult
+import digital.vmstudio.code.core.git.GitHubAuthCoordinator
 import digital.vmstudio.code.core.git.GitHubDeviceAuth
-import digital.vmstudio.code.core.git.GitHubDevicePollResult
 import digital.vmstudio.code.core.git.GitHubRepository
 import digital.vmstudio.code.core.git.GitHubRepositoryClient
 import digital.vmstudio.code.core.git.GitHubWorkflow
 import digital.vmstudio.code.core.git.GitHubWorkflowJob
 import digital.vmstudio.code.core.git.GitHubWorkflowRun
 import digital.vmstudio.code.core.project.ProjectRepository
+import digital.vmstudio.code.core.ui.component.openOAuthBrowser
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -37,6 +38,7 @@ data class PhoneClonedProject(
 data class GitHubSettingsUiState(
     val isLoading: Boolean = false,
     val hasToken: Boolean = false,
+    val username: String? = null,
     val error: String? = null,
     val repositories: List<GitHubRepo> = emptyList(),
     val deviceAuth: GitHubDeviceAuth? = null,
@@ -58,6 +60,7 @@ data class GitHubSettingsUiState(
 @HiltViewModel
 class GitHubSettingsViewModel @Inject constructor(
     private val github: GitHubRepositoryClient,
+    private val authCoordinator: GitHubAuthCoordinator,
     private val projectRepository: ProjectRepository,
 ) : ViewModel() {
 
@@ -65,6 +68,21 @@ class GitHubSettingsViewModel @Inject constructor(
     val uiState: StateFlow<GitHubSettingsUiState> = _uiState.asStateFlow()
 
     init {
+        viewModelScope.launch {
+            authCoordinator.state.collect { auth ->
+                _uiState.update { current ->
+                    current.copy(
+                        hasToken = auth.isConnected,
+                        username = auth.username ?: current.username,
+                        deviceAuth = auth.pendingDeviceAuth,
+                        isPollingDeviceAuth = auth.isAuthenticating,
+                        repositories = if (auth.repositories.isNotEmpty()) auth.repositories else if (!auth.isConnected) emptyList() else current.repositories,
+                        selectedRepo = if (!auth.isConnected) null else current.selectedRepo ?: auth.repositories.firstOrNull(),
+                        error = auth.error?.summary ?: current.error,
+                    )
+                }
+            }
+        }
         loadRepositories()
     }
 
@@ -220,133 +238,51 @@ class GitHubSettingsViewModel @Inject constructor(
         }
     }
 
+    fun connectOneClick(context: Context) {
+        _uiState.update { it.copy(error = null) }
+        authCoordinator.startOneClickSignIn(
+            openUrl = { url ->
+                openOAuthBrowser(context, url) { err ->
+                    _uiState.update { it.copy(error = err) }
+                }
+            },
+            onSignedIn = {
+                loadRepositories()
+            },
+        )
+    }
+
     fun cancelDeviceAuth() {
-        _uiState.update { it.copy(deviceAuth = null, isPollingDeviceAuth = false) }
+        authCoordinator.cancelSignIn()
     }
 
-    fun startDeviceAuth(onCodeReady: (userCode: String, verificationUri: String) -> Unit = { _, _ -> }) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, error = null) }
-            when (val result = github.requestDeviceCode()) {
-                is VmResult.Failure -> {
-                    _uiState.update { it.copy(isLoading = false, error = result.error.summary) }
-                }
-                is VmResult.Success -> {
-                    val auth = result.value
-                    _uiState.update { it.copy(isLoading = false, deviceAuth = auth, isPollingDeviceAuth = true) }
-                    onCodeReady(auth.userCode, auth.verificationUri)
-                    pollForDeviceToken(auth.deviceCode, auth.intervalSeconds)
-                }
-            }
+    fun signOut(onCleared: () -> Unit = {}) {
+        _uiState.update {
+            it.copy(
+                hasToken = false,
+                username = null,
+                repositories = emptyList(),
+                selectedRepo = null,
+                workflows = emptyList(),
+                workflowRuns = emptyList(),
+                selectedRunJobs = emptyList(),
+                selectedRunId = null,
+                error = null,
+            )
         }
-    }
-
-    private fun pollForDeviceToken(deviceCode: String, intervalSeconds: Int) {
-        viewModelScope.launch {
-            val delayMs = maxOf(intervalSeconds, 5) * 1000L
-            while (_uiState.value.isPollingDeviceAuth) {
-                delay(delayMs)
-                when (val pollResult = github.pollDeviceToken(deviceCode = deviceCode)) {
-                    is VmResult.Failure -> {
-                        _uiState.update { it.copy(isPollingDeviceAuth = false, error = pollResult.error.summary) }
-                        break
-                    }
-                    is VmResult.Success -> {
-                        when (val outcome = pollResult.value) {
-                            is GitHubDevicePollResult.Pending -> {
-                                // continue polling
-                            }
-                            is GitHubDevicePollResult.Success -> {
-                                _uiState.update { it.copy(isPollingDeviceAuth = false, deviceAuth = null) }
-                                setToken(outcome.accessToken)
-                                break
-                            }
-                            is GitHubDevicePollResult.Error -> {
-                                _uiState.update { it.copy(isPollingDeviceAuth = false, error = outcome.message) }
-                                break
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    fun setToken(token: String, onSaved: () -> Unit = {}) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, error = null) }
-            try {
-                when (val result = github.saveToken(token)) {
-                    is VmResult.Success -> {
-                        _uiState.update { it.copy(hasToken = true) }
-                        onSaved()
-                        loadRepositories()
-                    }
-                    is VmResult.Failure -> _uiState.update {
-                        it.copy(isLoading = false, error = result.error.summary)
-                    }
-                }
-            } catch (cancellation: CancellationException) {
-                throw cancellation
-            } catch (exception: Exception) {
-                _uiState.update {
-                    it.copy(
-                        isLoading = false,
-                        error = exception.message ?: "Could not save the GitHub token",
-                    )
-                }
-            }
-        }
-    }
-
-    fun clearToken(onCleared: () -> Unit = {}) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, error = null) }
-            try {
-                when (val result = github.clearToken()) {
-                    is VmResult.Success -> {
-                        _uiState.update {
-                            it.copy(
-                                isLoading = false,
-                                hasToken = false,
-                                repositories = emptyList(),
-                                selectedRepo = null,
-                                workflows = emptyList(),
-                                workflowRuns = emptyList(),
-                                selectedRunJobs = emptyList(),
-                                selectedRunId = null,
-                                error = null,
-                            )
-                        }
-                        onCleared()
-                    }
-                    is VmResult.Failure -> _uiState.update {
-                        it.copy(isLoading = false, error = result.error.summary)
-                    }
-                }
-            } catch (cancellation: CancellationException) {
-                throw cancellation
-            } catch (exception: Exception) {
-                _uiState.update {
-                    it.copy(
-                        isLoading = false,
-                        error = exception.message ?: "Could not clear the GitHub token",
-                    )
-                }
-            }
-        }
+        authCoordinator.signOut(onCleared)
     }
 
     fun loadRepositories() {
         viewModelScope.launch {
             val tokenExists = github.hasToken()
             if (!tokenExists) {
-                _uiState.update { it.copy(isLoading = false, hasToken = false, repositories = emptyList(), error = null) }
+                _uiState.update { it.copy(isLoading = false, hasToken = false, username = null, repositories = emptyList(), error = null) }
                 return@launch
             }
             _uiState.update { it.copy(isLoading = true, hasToken = true, error = null) }
             try {
-                when (val result = github.repositories()) {
+                when (val result = authCoordinator.refreshRepositories(forceRefresh = true)) {
                     is VmResult.Success -> {
                         val repos = result.value
                         val initialSelected = repos.firstOrNull()

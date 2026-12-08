@@ -51,7 +51,12 @@ class TerminalSessionManager @Inject constructor(
                     if (state is SshConnectionState.Disconnected || state is SshConnectionState.Failed) {
                         // Close the network channel on disconnect without deleting the session
                         // and its terminal buffer/scrollback so the user retains their work.
-                        _sessions.value.filter { it.serverId == serverId }.forEach { it.close() }
+                        val disconnectError = (state as? SshConnectionState.Failed)?.error
+                        _sessions.value.filter { it.serverId == serverId }.forEach { session ->
+                            if (session.state.value !is TerminalSessionState.Closed && session.state.value !is TerminalSessionState.Failed) {
+                                session.close(disconnectError)
+                            }
+                        }
                     }
                 }
             }

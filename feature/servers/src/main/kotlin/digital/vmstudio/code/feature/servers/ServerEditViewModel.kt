@@ -287,6 +287,7 @@ class ServerEditViewModel @Inject constructor(
     override fun onCleared() {
         temporaryCreatedServerId?.let { tempId ->
             kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO).launch {
+                runCatching { connectionManager.disconnect(tempId) }
                 serverRepository.delete(tempId)
             }
         }

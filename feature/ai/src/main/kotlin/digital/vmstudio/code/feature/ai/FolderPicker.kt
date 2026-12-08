@@ -48,6 +48,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import digital.vmstudio.code.core.common.error.VmError
 import digital.vmstudio.code.core.common.result.VmResult
 import digital.vmstudio.code.core.ssh.repository.ServerRepository
+import digital.vmstudio.code.core.ssh.selection.ServerSelectionResolver
 import digital.vmstudio.code.core.project.VmProjectHubClient
 import digital.vmstudio.code.core.sftp.fs.RemoteFileSystem
 import digital.vmstudio.code.core.sftp.model.RemoteFileType
@@ -77,6 +78,7 @@ class FolderPickerViewModel @Inject constructor(
     private val remoteFileSystem: RemoteFileSystem,
     private val projectHubClient: VmProjectHubClient,
     private val serverRepository: ServerRepository,
+    private val serverSelectionResolver: ServerSelectionResolver,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(FolderPickerState())
@@ -92,27 +94,17 @@ class FolderPickerViewModel @Inject constructor(
         loading?.cancel()
         val initialTarget = path.ifBlank { "/" }
         _state.update { it.copy(path = initialTarget, isLoading = true, error = null) }
-        val isLinux = initialTarget.startsWith("/home/") || initialTarget.startsWith("/var/") || initialTarget.startsWith("/opt/") || initialTarget.startsWith("/etc/")
         loading = viewModelScope.launch {
             val activeServers = serverRepository.servers.first()
-            val currentSrv = activeServers.firstOrNull { it.id == serverId }
-            val isSrvLan = currentSrv != null && (
-                currentSrv.host.startsWith("192.168.") ||
-                currentSrv.name.contains("Laptop", ignoreCase = true) ||
-                currentSrv.host.startsWith("10.") ||
-                currentSrv.host.startsWith("172.")
-            )
-            val effectiveServerId = if (isLinux && (isSrvLan || RemoteFileSystem.isLocalServer(serverId))) {
-                activeServers.firstOrNull {
-                    it.host == "200.234.41.231" ||
-                        it.host == "100.92.2.104" ||
-                        it.host.contains("vmstudio", ignoreCase = true) ||
-                        it.name.contains("VPS", ignoreCase = true) ||
-                        it.id == digital.vmstudio.code.core.common.preferences.UserPreferences.SOVEREIGN_VPS_ID
-                }?.id ?: serverId
-            } else {
-                serverId
-            }
+            val effectiveServerId = serverSelectionResolver
+                .select(
+                    servers = activeServers,
+                    requestedServerId = serverId,
+                    path = initialTarget,
+                )
+                .server
+                ?.id
+                ?: serverId
 
             val target = if (path.isBlank()) {
                 val home = withTimeoutOrNull(4_000L) {

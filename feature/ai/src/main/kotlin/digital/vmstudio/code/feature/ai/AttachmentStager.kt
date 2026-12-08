@@ -2,12 +2,12 @@ package digital.vmstudio.code.feature.ai
 
 import android.content.Context
 import android.net.Uri
-import android.provider.OpenableColumns
 import android.util.Base64
 import dagger.hilt.android.qualifiers.ApplicationContext
 import digital.vmstudio.code.core.ai.model.ImageAttachment
 import digital.vmstudio.code.core.common.dispatcher.IoDispatcher
 import digital.vmstudio.code.core.common.error.VmError
+import digital.vmstudio.code.core.common.format.resolveDisplayName
 import digital.vmstudio.code.core.common.result.VmResult
 import digital.vmstudio.code.core.sftp.fs.RemoteFileSystem
 import digital.vmstudio.code.core.sftp.fs.TransferEvent
@@ -19,6 +19,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import javax.inject.Inject
+import javax.inject.Singleton
 
 /** What the chat needs from staged attachments: where they landed and inline images. */
 data class StagedAttachments(
@@ -37,6 +38,7 @@ data class StagedAttachments(
  * and text files attached in General Chat or Zero-Clone GitHub workspaces are
  * inlined into the prompt.
  */
+@Singleton
 class AttachmentStager @Inject constructor(
     @ApplicationContext private val context: Context,
     private val remoteFileSystem: RemoteFileSystem,
@@ -158,7 +160,7 @@ class AttachmentStager @Inject constructor(
     private data class LocalAttachment(val file: File, val displayName: String)
 
     private suspend fun copyToCache(uri: Uri): VmResult<LocalAttachment> = withContext(ioDispatcher) {
-        val name = displayName(uri).replace(UNSAFE_NAME_CHARS, "_").ifBlank { "attachment" }
+        val name = uri.resolveDisplayName(context).replace(UNSAFE_NAME_CHARS, "_").ifBlank { "attachment" }
         val target = File(context.cacheDir, "attach-${System.nanoTime()}-${java.util.UUID.randomUUID()}-$name")
         try {
             val input = context.contentResolver.openInputStream(uri)
@@ -183,11 +185,6 @@ class AttachmentStager @Inject constructor(
         if (mediaType == null || file.length() > MAX_INLINE_IMAGE_BYTES) return null
         return ImageAttachment(mediaType, Base64.encodeToString(file.readBytes(), Base64.NO_WRAP))
     }
-
-    private fun displayName(uri: Uri): String =
-        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-            ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
-            ?: uri.lastPathSegment.orEmpty().substringAfterLast('/')
 
     private fun <T> unreadable(name: String, reason: String?): VmResult<T> = VmResult.Failure(
         VmError.FileSystem(summary = "Could not attach $name", reason = reason, path = name),

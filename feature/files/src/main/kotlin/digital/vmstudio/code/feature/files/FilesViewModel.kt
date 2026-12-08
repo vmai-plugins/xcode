@@ -12,7 +12,9 @@ import digital.vmstudio.code.core.sftp.model.RemoteFileEntry
 import digital.vmstudio.code.core.sftp.model.RemoteFileType
 import digital.vmstudio.code.core.sftp.model.RemotePath
 import digital.vmstudio.code.core.sftp.model.RemoteSortOrder
+import digital.vmstudio.code.core.ssh.model.Server
 import digital.vmstudio.code.core.ssh.repository.ServerRepository
+import digital.vmstudio.code.core.ssh.selection.ServerSelectionResolver
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
@@ -22,6 +24,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -33,7 +36,8 @@ import javax.inject.Inject
 class FilesViewModel @Inject constructor(
     private val remoteFileSystem: RemoteFileSystem,
     private val transfers: FileTransfers,
-    serverRepository: ServerRepository,
+    private val serverRepository: ServerRepository,
+    private val serverSelectionResolver: ServerSelectionResolver,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
@@ -60,15 +64,16 @@ class FilesViewModel @Inject constructor(
         // A starting folder (a project's or a chat's), when the caller has one.
         val startPath = savedStateHandle.get<String>(ARG_PATH)?.takeIf { it.isNotBlank() }
         val rawServerId = savedStateHandle.get<String>(ARG_SERVER_ID)?.takeIf { it.isNotBlank() }
-        val isLinux = startPath?.let { it.startsWith("/home/") || it.startsWith("/var/") || it.startsWith("/opt/") || it.startsWith("/etc/") } ?: false
-        val vpsId = digital.vmstudio.code.core.common.preferences.UserPreferences.SOVEREIGN_VPS_ID
-        val targetServerId = if (isLinux && (rawServerId == null || rawServerId == "laptop-msi" || rawServerId == "laptop-gpu")) {
-            vpsId
-        } else {
-            rawServerId
-        }
-        if (targetServerId != null) {
-            openServer(targetServerId, startPath)
+        viewModelScope.launch {
+            val targetServerId = serverSelectionResolver
+                .select(
+                    servers = serverRepository.servers.first(),
+                    requestedServerId = rawServerId,
+                    path = startPath,
+                )
+                .server
+                ?.id
+            if (targetServerId != null) openServer(targetServerId, startPath)
         }
 
         viewModelScope.launch {
@@ -91,7 +96,11 @@ class FilesViewModel @Inject constructor(
                 // The drawer route has no server argument: pick one as soon as the
                 // list is known, and again if one is added from the empty state.
                 if (serverId.isEmpty()) {
-                    val pick = pickDefaultServerId(options, startPath) ?: RemoteFileSystem.LOCAL_SERVER_ID
+                    val pick = serverSelectionResolver
+                        .select(servers = servers, path = startPath)
+                        .server
+                        ?.id
+                        ?: RemoteFileSystem.LOCAL_SERVER_ID
                     openServer(pick, startPath = startPath)
                 }
             }
@@ -139,7 +148,7 @@ class FilesViewModel @Inject constructor(
      * never interrupts a listing already in flight, and is skipped while a
      * user-started load or change is running so it cannot race it.
      */
-    fun refresh(quiet: Boolean = false) {
+    fun refresh(quiet: Boolean = false, preserveError: Boolean = false) {
         val state = _uiState.value
         if (state.path.isEmpty() || state.serverId.isEmpty()) return
         if (quiet && (state.isLoading || refreshJob?.isActive == true)) return
@@ -152,7 +161,7 @@ class FilesViewModel @Inject constructor(
         }
         refreshJob = viewModelScope.launch {
             val result = remoteFileSystem.list(state.serverId, state.path, state.options)
-            _uiState.update { applyListing(it, state, result, quiet) }
+            _uiState.update { applyListing(it, state, result, quiet, preserveError) }
         }
     }
 
@@ -289,7 +298,7 @@ class FilesViewModel @Inject constructor(
                     error = reportedError,
                 )
             }
-            refresh()
+            refresh(preserveError = reportedError != null)
         }
     }
 
@@ -372,7 +381,7 @@ class FilesViewModel @Inject constructor(
 
     private fun finishUpload(error: VmError?) {
         _uiState.update { it.copy(transfer = null, error = error ?: it.error) }
-        refresh()
+        refresh(preserveError = error != null)
     }
 
     private fun setTransfer(status: TransferStatus?) {

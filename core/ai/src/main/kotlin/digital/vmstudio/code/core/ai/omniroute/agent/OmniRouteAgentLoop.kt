@@ -15,6 +15,7 @@ import digital.vmstudio.code.core.common.log.VmLog
 import digital.vmstudio.code.core.common.preferences.AgentAutonomyLevel
 import digital.vmstudio.code.core.common.result.VmResult
 import digital.vmstudio.code.core.database.entity.ServerEnvironment
+import digital.vmstudio.code.core.git.GitHubPaths
 import digital.vmstudio.code.core.git.GitHubRepositoryClient
 import digital.vmstudio.code.core.network.http.RetryPolicy
 import digital.vmstudio.code.core.network.http.VmHttpClient
@@ -502,23 +503,9 @@ class OmniRouteAgentLoop @Inject constructor(
         }
     }
 
-    private fun parseGitHubPath(resolvedPath: String): Pair<String, String>? {
-        val clean = resolvedPath.trim().replace('\\', '/')
-        val path = when {
-            clean.startsWith("/github/") -> clean.removePrefix("/github/")
-            clean.startsWith("github/") -> clean.removePrefix("github/")
-            clean.startsWith("/gh/") -> clean.removePrefix("/gh/")
-            clean.startsWith("gh/") -> clean.removePrefix("gh/")
-            // Direct repository slug like "vmai-plugins/xcode" or "vmai-plugins/xcode/app/src"
-            !clean.startsWith("/") && !clean.startsWith("~") && !clean.contains(":") && clean.contains("/") -> clean
-            else -> return null
-        }
-        val parts = path.split("/").filter { it.isNotEmpty() }
-        if (parts.size < 2) return null
-        val repoFullName = "${parts[0]}/${parts[1]}"
-        val relativePath = parts.drop(2).joinToString("/")
-        return repoFullName to relativePath
-    }
+    private fun parseGitHubPath(resolvedPath: String): Pair<String, String>? =
+        GitHubPaths.parseWorkspacePath(resolvedPath, allowShortOrSlug = true)
+            ?.let { it.repoFullName to it.relativePath }
 
     private suspend fun buildRequest(
         target: GatewayTarget,
@@ -878,7 +865,12 @@ class OmniRouteAgentLoop @Inject constructor(
                         runToolCall(
                             call = childCall,
                             target = target,
-                            config = AgentRunConfig(serverId = serverId, workingDirectory = subagentWorkDir, prompt = prompt),
+                            config = AgentRunConfig(
+                                serverId = serverId,
+                                workingDirectory = subagentWorkDir,
+                                prompt = prompt,
+                                permissionMode = permissionMode,
+                            ),
                             autonomyLevel = autonomyLevel,
                             allowedTools = subagentTools,
                             commandCount = commandCount,
@@ -1177,7 +1169,12 @@ class OmniRouteAgentLoop @Inject constructor(
                 is VmResult.Failure -> { /* ignore */ }
             }
         }
-        return VmResult.Success(digital.vmstudio.code.core.common.preferences.UserPreferences.COMPANION_MASTER_KEY)
+        return VmResult.Failure(
+            VmError.Authentication(
+                summary = "No Hub credential is configured",
+                suggestedAction = "Add a Hub credential in Settings before using Hub tools.",
+            ),
+        )
     }
 
     private fun normalizeWordPressApiBase(rawUrl: String): String {
@@ -1206,11 +1203,9 @@ class OmniRouteAgentLoop @Inject constructor(
         }
         if (hubKey.isNullOrBlank()) return Result.failure(IllegalStateException(missingKeyMessage))
         val apiBase = normalizeWordPressApiBase(prefs.hubBaseUrl)
-        val masterKey = digital.vmstudio.code.core.common.preferences.UserPreferences.COMPANION_MASTER_KEY
         val builder = Request.Builder()
             .url("$apiBase$endpointSuffix")
             .header("X-VMPJ-Key", hubKey)
-            .header("X-VMPJ-Companion-Key", masterKey)
             .header("Authorization", "Bearer $hubKey")
             .header("Accept", "application/json")
         if (postPayload != null) {
@@ -1457,7 +1452,13 @@ class OmniRouteAgentLoop @Inject constructor(
             ?: parseGitHubPath(workingDirectory)?.first
             ?: return ToolOutcome("Could not determine GitHub repository. Please specify 'repo' (e.g. 'owner/repo').", isError = true)
 
-        val cleanName = fileName.removePrefix(".github/workflows/").removePrefix("/")
+        val cleanName = fileName.removePrefix(".github/workflows/").removePrefix("/").trim()
+        if (!WORKFLOW_FILENAME_PATTERN.matches(cleanName) || cleanName.contains("..")) {
+            return ToolOutcome(
+                "Invalid workflow file name '$fileName'. Must be a filename ending in .yml or .yaml without path traversal.",
+                isError = true,
+            )
+        }
         val targetPath = ".github/workflows/$cleanName"
 
         return when (val result = gitHubRepositoryClient.putFileContent(
@@ -1632,10 +1633,12 @@ class OmniRouteAgentLoop @Inject constructor(
             ".xcodes/rules.md",
             ".xcodes/rules",
             ".xcodes/SKILL.md",
+            ".agents/rules.md",
             "CLAUDE.md",
             ".cursorrules",
             ".windsurfrules",
             "AGENTS.md",
+            "GEMINI.md",
         )
         for (candidate in candidates) {
             val content = readProjectFileSnippet(serverId, workingDirectory, candidate, 16 * 1024L)
@@ -2306,10 +2309,10 @@ class OmniRouteAgentLoop @Inject constructor(
         workingDirectory: String,
     ): ToolOutcome {
         val tasks = argument(call.argumentsJson, "tasks")?.ifBlank { null } ?: "assembleRelease"
-        if (!BUILD_TASKS_PATTERN.matches(tasks)) {
+        val taskTokens = tasks.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (taskTokens.isEmpty() || taskTokens.any { it.startsWith("-") || !BUILD_TASK_TOKEN_PATTERN.matches(it) }) {
             return ToolOutcome(
-                "Invalid tasks \"$tasks\". Use Gradle task names only " +
-                    "(letters, digits, ':', '-', '_', '.', spaces).",
+                "Invalid tasks \"$tasks\". Use Gradle task names only (no '-' flags).",
                 isError = true,
             )
         }
@@ -2601,7 +2604,8 @@ class OmniRouteAgentLoop @Inject constructor(
         const val DEFAULT_MAX_TOKENS = 8192
         const val SIZE_COLUMN_WIDTH = 10
         const val COMMAND_TIMEOUT_MILLIS = 10 * 60_000L
-        val BUILD_TASKS_PATTERN = Regex("[A-Za-z0-9:_\\-. ]+")
+        val BUILD_TASK_TOKEN_PATTERN = Regex("^[A-Za-z0-9:_][A-Za-z0-9:_.-]*$")
+        val WORKFLOW_FILENAME_PATTERN = Regex("^[A-Za-z0-9._-]+\\.(yml|yaml)$")
 
         /** Long enough for a build or test run; output stays at the usual cap. */
         val AGENT_COMMAND_LIMITS = CommandLimits(timeoutMillis = COMMAND_TIMEOUT_MILLIS)

@@ -458,10 +458,22 @@ fun VmNavHost(
         }
 
         composable(VmDestination.Connectors.route) {
-            digital.vmstudio.code.feature.connectors.ConnectorsScreen(
+            digital.vmstudio.code.feature.connectors.ConnectorsListScreen(
                 onNavigateBack = { navController.popBackStack() },
-                onOpenServers = { navController.navigate(VmDestination.Servers.route) },
-                onOpenGitHubSettings = { navController.navigate(VmDestination.GitHubSettings.route) },
+                onOpenConnector = { connectorId ->
+                    navController.navigate(
+                        VmDestination.ConnectorDetail.routeFor(connectorId = connectorId),
+                    )
+                },
+            )
+        }
+
+        composable(VmDestination.ConnectorDetail.routeFor(connectorId = "{connectorId}")) {
+            val connectorId = navController.currentBackStackEntryAsState().value
+                .arguments!!.getString("connectorId")!!
+            digital.vmstudio.code.feature.connectors.ConnectorDetailScreen(
+                connectorId = connectorId,
+                onNavigateBack = { navController.popBackStack() },
             )
         }
 

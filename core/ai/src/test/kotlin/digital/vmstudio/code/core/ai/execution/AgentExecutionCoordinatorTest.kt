@@ -10,9 +10,13 @@ import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.atomic.AtomicInteger
@@ -181,6 +185,127 @@ class AgentExecutionCoordinatorTest {
             while (coordinator.isRunning("conv-A")) delay(10)
         }
         assertFalse(coordinator.isRunning("conv-A"))
+    }
+
+    @Test
+    fun `attach captures snapshot atomically and streams only subsequent events`() = runBlocking {
+        val wakeLockManager = mockk<AgentWakeLockManager>(relaxed = true)
+        val coordinator = coordinator(wakeLockManager)
+        val beforeAttachReady = CompletableDeferred<Unit>()
+        val proceedAfterAttach = CompletableDeferred<Unit>()
+
+        coordinator.enqueueOrStart("conv-attach", "q1", "attach test") { handle ->
+            handle.emitEvent(AgentEvent.AssistantDelta("Before "))
+            beforeAttachReady.complete(Unit)
+            proceedAfterAttach.await()
+            handle.emitEvent(AgentEvent.AssistantDelta("After"))
+            handle.emitEvent(AgentEvent.AssistantMessage("Before After"))
+        }
+
+        beforeAttachReady.await()
+        val attached = coordinator.attach("conv-attach")
+        assertNotNull(attached)
+        assertEquals("Before ", attached!!.snapshot.streamingText)
+
+        val collected = mutableListOf<AgentEvent>()
+        val collectJob = launch {
+            attached.events.toList(collected)
+        }
+
+        proceedAfterAttach.complete(Unit)
+        withTimeout(5_000) {
+            collectJob.join()
+        }
+
+        assertEquals(2, collected.size)
+        assertEquals(AgentEvent.AssistantDelta("After"), collected[0])
+        assertEquals(AgentEvent.AssistantMessage("Before After"), collected[1])
+    }
+
+    @Test
+    fun `enqueueOrStart executes queued follow-up turns sequentially without UI observer`() = runBlocking {
+        val wakeLockManager = mockk<AgentWakeLockManager>(relaxed = true)
+        val coordinator = coordinator(wakeLockManager)
+        val q1Started = CompletableDeferred<Unit>()
+        val finishQ1 = CompletableDeferred<Unit>()
+        val q2Started = CompletableDeferred<Unit>()
+        val finishQ2 = CompletableDeferred<Unit>()
+
+        val first = coordinator.enqueueOrStart("conv-queue", "q1", "first turn") {
+            q1Started.complete(Unit)
+            finishQ1.await()
+        }
+        assertTrue(first.startedImmediately)
+        q1Started.await()
+
+        val second = coordinator.enqueueOrStart("conv-queue", "q2", "second turn") {
+            q2Started.complete(Unit)
+            finishQ2.await()
+        }
+        assertFalse(second.startedImmediately)
+        assertEquals(listOf("q2"), coordinator.queuedRuns.value["conv-queue"]?.map { it.id })
+
+        finishQ1.complete(Unit)
+        withTimeout(5_000) {
+            q2Started.await()
+        }
+        assertTrue(coordinator.isRunning("conv-queue"))
+        assertTrue(coordinator.queuedRuns.value["conv-queue"].isNullOrEmpty())
+
+        finishQ2.complete(Unit)
+        withTimeout(5_000) {
+            while (coordinator.isRunning("conv-queue")) delay(10)
+        }
+        assertFalse(coordinator.isRunning("conv-queue"))
+    }
+
+    @Test
+    fun `steerNow replaces active run while preserving remaining queued turns`() = runBlocking {
+        val wakeLockManager = mockk<AgentWakeLockManager>(relaxed = true)
+        val coordinator = coordinator(wakeLockManager)
+        val q1Started = CompletableDeferred<Unit>()
+        val q1Cancelled = CompletableDeferred<Unit>()
+        val q2Started = CompletableDeferred<Unit>()
+        val finishQ2 = CompletableDeferred<Unit>()
+        val q3Started = CompletableDeferred<Unit>()
+        val finishQ3 = CompletableDeferred<Unit>()
+
+        coordinator.enqueueOrStart("conv-steer", "q1", "turn 1") {
+            q1Started.complete(Unit)
+            try {
+                awaitCancellation()
+            } finally {
+                q1Cancelled.complete(Unit)
+            }
+        }
+        q1Started.await()
+
+        coordinator.enqueueOrStart("conv-steer", "q2", "steer target") {
+            q2Started.complete(Unit)
+            finishQ2.await()
+        }
+        coordinator.enqueueOrStart("conv-steer", "q3", "queued after steer") {
+            q3Started.complete(Unit)
+            finishQ3.await()
+        }
+
+        val steered = coordinator.steerNow("conv-steer", "q2")
+        assertNotNull(steered)
+        withTimeout(5_000) {
+            q1Cancelled.await()
+            q2Started.await()
+        }
+        assertEquals(listOf("q3"), coordinator.queuedRuns.value["conv-steer"]?.map { it.id })
+
+        finishQ2.complete(Unit)
+        withTimeout(5_000) {
+            q3Started.await()
+        }
+        finishQ3.complete(Unit)
+        withTimeout(5_000) {
+            while (coordinator.isRunning("conv-steer")) delay(10)
+        }
+        assertFalse(coordinator.isRunning("conv-steer"))
     }
 
     private fun coordinator(

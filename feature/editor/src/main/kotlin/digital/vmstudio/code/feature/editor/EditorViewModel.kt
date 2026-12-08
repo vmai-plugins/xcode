@@ -9,6 +9,7 @@ import digital.vmstudio.code.core.common.result.VmResult
 import androidx.compose.ui.text.input.TextFieldValue
 import digital.vmstudio.code.core.editor.EditorSnapshot
 import digital.vmstudio.code.core.editor.EditorState
+import digital.vmstudio.code.core.git.GitHubPaths
 import digital.vmstudio.code.core.git.GitHubRepositoryClient
 import digital.vmstudio.code.core.database.entity.ActivityCategory
 import digital.vmstudio.code.core.database.repository.ActivityRepository
@@ -131,10 +132,16 @@ class EditorViewModel @Inject constructor(
         initialValue = EditorUiState(),
     )
 
+    private var lastTabDirtyFlags: Map<String, Boolean> = emptyMap()
+
     private fun publishSnapshot() {
         snapshot.value = currentEditor?.snapshot()
-        // Re-emit tabs so that uiState's openTabs recalculates every tab's isDirty flag immediately
-        tabs.value = tabs.value.toMap()
+        // Re-emit tabs only when a tab's dirty flag actually changes, avoiding O(tabs) map copies per keystroke
+        val currentDirtyFlags = tabs.value.mapValues { it.value.editor.isDirty }
+        if (currentDirtyFlags != lastTabDirtyFlags) {
+            lastTabDirtyFlags = currentDirtyFlags
+            tabs.value = tabs.value.toMap()
+        }
     }
 
     init {
@@ -184,11 +191,9 @@ class EditorViewModel @Inject constructor(
             loadError.value = null
             try {
                 if (targetFilePath.startsWith("/github/")) {
-                    val parts = targetFilePath.removePrefix("/github/").split("/").filter { it.isNotEmpty() }
-                    if (parts.size >= 3) {
-                        val repoFullName = "${parts[0]}/${parts[1]}"
-                        val relativePath = parts.drop(2).joinToString("/")
-                        when (val result = gitHubRepositoryClient.getFileContent(repoFullName, relativePath)) {
+                    val githubPath = GitHubPaths.parseWorkspacePath(targetFilePath)
+                    if (githubPath != null && githubPath.relativePath.isNotBlank()) {
+                        when (val result = gitHubRepositoryClient.getFileContent(githubPath.repoFullName, githubPath.relativePath)) {
                             is VmResult.Success -> {
                                 val newEditor = EditorState(
                                     initialContent = result.value,

@@ -10,6 +10,7 @@ android {
 dependencies {
     api(projects.core.common)
     api(libs.compose.material.icons.extended)
+    implementation(libs.androidx.browser)
     implementation(libs.androidx.core.ktx)
     implementation(libs.compose.material3.window.size)
 }

@@ -69,6 +69,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import digital.vmstudio.code.core.git.codespacesUrl
 import digital.vmstudio.code.core.ui.component.VmDialog
+import digital.vmstudio.code.core.ui.component.openOAuthBrowser
 import digital.vmstudio.code.core.ui.theme.VmTheme
 
 /**
@@ -84,8 +85,6 @@ fun GitHubSettingsScreen(
     val context = LocalContext.current
     @Suppress("DEPRECATION")
     val clipboardManager = LocalClipboardManager.current
-    var tokenDraft by remember { mutableStateOf("") }
-    var showAdvancedToken by remember { mutableStateOf(false) }
     var syncingProject by remember { mutableStateOf<PhoneClonedProject?>(null) }
     var commitMessageInput by remember { mutableStateOf("Update files via X-Codes on phone") }
 
@@ -158,116 +157,104 @@ fun GitHubSettingsScreen(
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                 ) {
-                                    Text(
-                                        "ENTER THIS CODE IN YOUR BROWSER",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    Text(
-                                        text = deviceAuth.userCode,
-                                        style = MaterialTheme.typography.headlineMedium,
-                                        fontWeight = FontWeight.Black,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        letterSpacing = 4.sp,
-                                    )
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                                        Text(
-                                            "Waiting for your approval on GitHub...",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Surface(
-                                            shape = RoundedCornerShape(8.dp),
-                                            color = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier
-                                                .weight(1.5f)
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .clickable {
-                                                    clipboardManager.setText(AnnotatedString(deviceAuth.userCode))
-                                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(deviceAuth.verificationUri))
-                                                    context.startActivity(intent)
-                                                },
-                                        ) {
-                                            Box(
-                                                contentAlignment = Alignment.Center,
-                                                modifier = Modifier.padding(vertical = 10.dp),
-                                            ) {
                                                 Text(
-                                                    "Open GitHub to Approve",
-                                                    style = MaterialTheme.typography.labelMedium,
+                                                    "APPROVE IN BROWSER (PRE-FILLED CODE)",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                                                     fontWeight = FontWeight.Bold,
-                                                    color = MaterialTheme.colorScheme.onPrimary,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 )
+                                                Text(
+                                                    text = deviceAuth.userCode,
+                                                    style = MaterialTheme.typography.headlineMedium,
+                                                    fontWeight = FontWeight.Black,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    letterSpacing = 4.sp,
+                                                )
+                                                Row(
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                                    Text(
+                                                        "Waiting for your approval on GitHub...",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                }
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                ) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier
+                                                            .weight(1.5f)
+                                                            .clip(RoundedCornerShape(8.dp))
+                                                            .clickable {
+                                                                clipboardManager.setText(AnnotatedString(deviceAuth.userCode))
+                                                                openOAuthBrowser(context, deviceAuth.verificationUrlWithCode)
+                                                            },
+                                                    ) {
+                                                        Box(
+                                                            contentAlignment = Alignment.Center,
+                                                            modifier = Modifier.padding(vertical = 10.dp),
+                                                        ) {
+                                                            Text(
+                                                                "Reopen GitHub to Approve",
+                                                                style = MaterialTheme.typography.labelMedium,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = MaterialTheme.colorScheme.onPrimary,
+                                                            )
+                                                        }
+                                                    }
+                                                    Surface(
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .clip(RoundedCornerShape(8.dp))
+                                                            .clickable { viewModel.cancelDeviceAuth() },
+                                                    ) {
+                                                        Box(
+                                                            contentAlignment = Alignment.Center,
+                                                            modifier = Modifier.padding(vertical = 10.dp),
+                                                        ) {
+                                                            Text(
+                                                                "Cancel",
+                                                                style = MaterialTheme.typography.labelMedium,
+                                                                color = MaterialTheme.colorScheme.onSurface,
+                                                            )
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
+                                    } else {
                                         Surface(
-                                            shape = RoundedCornerShape(8.dp),
-                                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = Color(0xFF24292F),
                                             modifier = Modifier
-                                                .weight(1f)
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .clickable { viewModel.cancelDeviceAuth() },
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .clickable { viewModel.connectOneClick(context) },
                                         ) {
-                                            Box(
-                                                contentAlignment = Alignment.Center,
-                                                modifier = Modifier.padding(vertical = 10.dp),
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.Center,
                                             ) {
+                                                Icon(Icons.Default.Code, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+                                                Spacer(Modifier.width(10.dp))
                                                 Text(
-                                                    "Cancel",
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    text = "Continue with GitHub",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color.White,
                                                 )
                                             }
                                         }
                                     }
-                                }
-                            }
-                        } else {
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = Color(0xFF24292F),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable {
-                                        viewModel.startDeviceAuth { userCode, uri ->
-                                            clipboardManager.setText(AnnotatedString(userCode))
-                                            Toast.makeText(context, "Code '$userCode' copied! Approving in browser...", Toast.LENGTH_SHORT).show()
-                                            try {
-                                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(uri))
-                                                context.startActivity(intent)
-                                            } catch (_: Exception) {
-                                                Toast.makeText(context, "Open $uri to authorize", Toast.LENGTH_LONG).show()
-                                            }
-                                        }
-                                    },
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.Center,
-                                ) {
-                                    Icon(Icons.Default.Code, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
-                                    Spacer(Modifier.width(10.dp))
-                                    Text(
-                                        text = "1-Tap Sign in with GitHub",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White,
-                                    )
-                                }
-                            }
-                        }
                     }
                 }
             }
@@ -296,7 +283,10 @@ fun GitHubSettingsScreen(
                                     .background(VmTheme.colors.success),
                             )
                             Text(
-                                "Connected (${state.repositories.size} repos synced)",
+                                text = buildString {
+                                    state.username?.let { append("@$it · ") }
+                                    append("Connected (${state.repositories.size} repos synced)")
+                                },
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurface,
@@ -310,7 +300,7 @@ fun GitHubSettingsScreen(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
                                 .clickable {
-                                    viewModel.clearToken {
+                                    viewModel.signOut {
                                         Toast.makeText(context, "Signed out of GitHub", Toast.LENGTH_SHORT).show()
                                     }
                                 }
@@ -891,75 +881,6 @@ fun GitHubSettingsScreen(
                                             }
                                         }
                                     }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // --- 4. Optional Advanced Custom Token (Collapsed Accordion) ---
-        item {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 4.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = Color.Transparent,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { showAdvancedToken = !showAdvancedToken }
-                        .padding(vertical = 6.dp, horizontal = 12.dp),
-                ) {
-                    Text(
-                        text = if (showAdvancedToken) "▲ Hide Manual Token Settings" else "▼ Advanced: Use Personal Access Token (PAT)",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                    )
-                }
-
-                if (showAdvancedToken) {
-                    Spacer(Modifier.height(8.dp))
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Text(
-                                "Custom Personal Access Token",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            digital.vmstudio.code.core.ui.component.VmSecretField(
-                                value = tokenDraft,
-                                onValueChange = { tokenDraft = it },
-                                placeholder = "ghp_xxxxxxxxxxxxxxxxxxxx",
-                                showPasteButton = true,
-                                shape = RoundedCornerShape(10.dp),
-                            )
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable(enabled = tokenDraft.isNotBlank() && !state.isLoading) {
-                                        viewModel.setToken(tokenDraft) { tokenDraft = "" }
-                                    },
-                            ) {
-                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 10.dp)) {
-                                    Text("Save Custom Token", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimary)
                                 }
                             }
                         }

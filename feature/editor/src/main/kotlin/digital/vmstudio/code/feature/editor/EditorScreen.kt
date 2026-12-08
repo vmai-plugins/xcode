@@ -530,10 +530,16 @@ private class SyntaxHighlightTransformation(
     private val highlighter: SyntaxHighlighter,
     private val scheme: ColorScheme,
 ) : VisualTransformation {
+    private var cachedSource: String? = null
+    private var cachedResult: TransformedText? = null
+
     override fun filter(text: AnnotatedString): TransformedText {
         val source = text.text
         // Re-tokenising a very large file on every keystroke freezes the screen.
         if (source.length > MAX_HIGHLIGHT_CHARS) return TransformedText(text, OffsetMapping.Identity)
+        if (source == cachedSource) {
+            cachedResult?.let { return it }
+        }
         val tokens = runCatching { highlighter.tokenize(source, scheme) }
             .getOrDefault(emptyList())
         val annotated = buildAnnotatedString {
@@ -544,7 +550,10 @@ private class SyntaxHighlightTransformation(
                 if (end > start) addStyle(token.style, start, end)
             }
         }
-        return TransformedText(annotated, OffsetMapping.Identity)
+        return TransformedText(annotated, OffsetMapping.Identity).also {
+            cachedSource = source
+            cachedResult = it
+        }
     }
 }
 

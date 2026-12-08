@@ -55,7 +55,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import digital.vmstudio.code.core.ssh.connection.ServerInfo
 import digital.vmstudio.code.core.ssh.connection.SshConnectionState
 import digital.vmstudio.code.core.ssh.host.HostKeyVerdict
+import digital.vmstudio.code.core.ui.component.HostKeyFingerprintSection
 import digital.vmstudio.code.core.ui.component.VmButton
+import digital.vmstudio.code.core.ui.component.HostKeyFingerprintSection
 import digital.vmstudio.code.core.ui.component.VmButtonStyle
 import digital.vmstudio.code.core.ui.component.VmCard
 import digital.vmstudio.code.core.ui.component.VmDialog
@@ -566,14 +568,14 @@ private fun HostKeyDialog(
             style = MaterialTheme.typography.bodyMedium,
         )
 
-        FingerprintBlock(
+        HostKeyFingerprintSection(
             label = if (isMismatch) "Presented now" else "Fingerprint",
             keyType = candidate.keyType,
             fingerprint = candidate.fingerprintSha256,
         )
 
         (verdict as? HostKeyVerdict.Mismatch)?.let { mismatch ->
-            FingerprintBlock(
+            HostKeyFingerprintSection(
                 label = "Previously trusted",
                 keyType = mismatch.trusted.keyType,
                 fingerprint = mismatch.trusted.fingerprintSha256,
@@ -586,24 +588,6 @@ private fun HostKeyDialog(
             style = VmTheme.code.mono,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-    }
-}
-
-@Composable
-private fun FingerprintBlock(label: String, keyType: String, fingerprint: String) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(MaterialTheme.shapes.small)
-            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-            .padding(VmTheme.spacing.sm),
-    ) {
-        Text(
-            text = "$label ($keyType)",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Text(text = fingerprint, style = VmTheme.code.mono)
     }
 }
 

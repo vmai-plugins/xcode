@@ -7,14 +7,12 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
-import digital.vmstudio.code.core.ai.background.AgentWakeLockManager
 import digital.vmstudio.code.core.ai.background.BackgroundAgentRunner
 import digital.vmstudio.code.core.ai.background.OmniRouteBackgroundRunner
 import digital.vmstudio.code.core.ai.background.BackgroundRun
 import digital.vmstudio.code.core.ai.execution.AgentExecutionCoordinator
 import digital.vmstudio.code.core.ai.model.AgentEvent
 import digital.vmstudio.code.core.ai.model.AgentPermissionMode
-import digital.vmstudio.code.core.ai.model.AgentRunConfig
 import digital.vmstudio.code.core.ai.model.ConversationTurn
 import digital.vmstudio.code.core.ai.model.toPermissionMode
 import digital.vmstudio.code.core.ai.omniroute.OmniRouteModelCatalog
@@ -22,7 +20,6 @@ import digital.vmstudio.code.core.ai.omniroute.OmniRouteModels
 import digital.vmstudio.code.core.ai.provider.AiProviderHealth
 import digital.vmstudio.code.core.ai.provider.AiProviderRegistry
 import digital.vmstudio.code.core.ai.repository.AgentConversationRepository
-import digital.vmstudio.code.core.ai.repository.AgentTaskRepository
 import digital.vmstudio.code.core.ai.repository.StoredEntry
 import digital.vmstudio.code.core.common.error.VmError
 import digital.vmstudio.code.core.common.log.LogCategory
@@ -31,17 +28,19 @@ import digital.vmstudio.code.core.common.preferences.UserPreferences
 import digital.vmstudio.code.core.common.preferences.UserPreferencesRepository
 import digital.vmstudio.code.core.common.preferences.UserPreferencesSource
 import digital.vmstudio.code.core.common.result.VmResult
+import digital.vmstudio.code.core.git.GitHubAuthCoordinator
 import digital.vmstudio.code.core.git.GitHubRepository
 import digital.vmstudio.code.core.git.GitHubRepositoryClient
 import digital.vmstudio.code.core.git.GitHubTreeItem
+import digital.vmstudio.code.core.ui.component.openOAuthBrowser
 import digital.vmstudio.code.core.git.GitError
 import digital.vmstudio.code.core.git.GitResult
 import digital.vmstudio.code.core.git.GitService
 import digital.vmstudio.code.core.project.Project
 import digital.vmstudio.code.core.project.ProjectRepository
-import digital.vmstudio.code.core.security.store.SecureCredentialStore
 import digital.vmstudio.code.core.sftp.fs.RemoteFileSystem
 import digital.vmstudio.code.core.ssh.repository.ServerRepository
+import digital.vmstudio.code.core.ssh.selection.ServerSelectionResolver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -158,6 +157,9 @@ data class AgentChatUiState(
     val gitDiscoveryError: VmError? = null,
     val githubRepositories: List<GitHubRepository> = emptyList(),
     val isLoadingGithubRepositories: Boolean = false,
+    val isGithubConnected: Boolean = false,
+    val isAuthenticatingGithub: Boolean = false,
+    val githubUsername: String? = null,
     val githubError: VmError? = null,
     val githubImportingRepo: String? = null,
     val availableServers: List<ChatServerOption> = emptyList(),
@@ -210,7 +212,6 @@ data class ChatServerOption(
 class AgentChatViewModel @Inject constructor(
     private val providers: AiProviderRegistry,
     private val conversations: AgentConversationRepository,
-    private val tasks: AgentTaskRepository,
     private val remoteFileSystem: RemoteFileSystem,
     private val backgroundRunner: BackgroundAgentRunner,
     private val serverSideRunner: OmniRouteBackgroundRunner,
@@ -221,12 +222,13 @@ class AgentChatViewModel @Inject constructor(
     private val attachmentStager: AttachmentStager,
     private val preferenceStore: UserPreferencesRepository,
     private val serverRepository: ServerRepository,
+    private val serverSelectionResolver: ServerSelectionResolver,
     private val githubRepositoryClient: GitHubRepositoryClient,
-    private val wakeLockManager: AgentWakeLockManager,
-    private val credentialStore: SecureCredentialStore,
+    private val gitHubAuthCoordinator: GitHubAuthCoordinator,
     @ApplicationContext private val context: Context,
     private val projectHubClient: digital.vmstudio.code.core.project.VmProjectHubClient,
     private val executionCoordinator: AgentExecutionCoordinator,
+    private val turnExecutor: AgentTurnExecutor,
     private val apkInstaller: digital.vmstudio.code.core.update.ApkInstaller,
     private val antigravityRemoteBridge: digital.vmstudio.code.core.ai.antigravity.AntigravityRemoteBridge,
     savedStateHandle: SavedStateHandle,
@@ -248,10 +250,10 @@ class AgentChatViewModel @Inject constructor(
     val uiState: StateFlow<AgentChatUiState> = _uiState.asStateFlow()
 
     private var runJob: Job? = null
-    private val detachedJobs = java.util.Collections.synchronizedSet(mutableSetOf<Job>())
+    private var collectingRunId: String? = null
     private var healthJob: Job? = null
     private var gitDiscoveryJob: Job? = null
-    private val projectRulesCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val queuedAttachmentsById = java.util.concurrent.ConcurrentHashMap<String, List<Uri>>()
 
     private val deltas = DeltaBatcher(viewModelScope) { text ->
         _uiState.update { it.copy(transcript = it.transcript.appendDelta(text, STREAMING_ID, ::nextId)) }
@@ -320,6 +322,54 @@ class AgentChatViewModel @Inject constructor(
                 _uiState.update { it.copy(chatBubbleColorHex = prefs.chatBubbleColorHex) }
             }
         }
+        viewModelScope.launch {
+            gitHubAuthCoordinator.state.collect { gh ->
+                _uiState.update { current ->
+                    current.copy(
+                        isGithubConnected = gh.isConnected,
+                        isAuthenticatingGithub = gh.isAuthenticating,
+                        githubUsername = gh.username,
+                        githubRepositories = if (gh.repositories.isNotEmpty()) {
+                            gh.repositories
+                        } else if (!gh.isConnected) {
+                            emptyList()
+                        } else {
+                            current.githubRepositories
+                        },
+                        githubError = gh.error ?: current.githubError,
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            executionCoordinator.queuedRuns.collect { allQueued ->
+                syncQueuedMessages(allQueued)
+            }
+        }
+        viewModelScope.launch {
+            executionCoordinator.activeRunIds.collect { activeIds ->
+                val convId = _uiState.value.conversationId ?: return@collect
+                val activeRunId = activeIds[convId]
+                if (activeRunId == null) {
+                    if (_uiState.value.isRunning && !executionCoordinator.isRunning(convId)) {
+                        deltas.flush()
+                        collectingRunId = null
+                        _uiState.update {
+                            it.copy(
+                                isRunning = false,
+                                transcript = it.transcript.settleStreamingDraft(::nextId),
+                            )
+                        }
+                    }
+                } else if (activeRunId != collectingRunId) {
+                    val attached = executionCoordinator.attach(convId)
+                    if (attached != null && attached.runId == activeRunId) {
+                        maybeAppendAutoDequeuedPrompt(attached.snapshot.prompt)
+                        attachAndCollect(convId, attached)
+                    }
+                }
+            }
+        }
         // Live model sync: refresh the gateway's list whenever the chat opens on a
         // stale one. A failure here is silent; an explicit sync reports it.
         viewModelScope.launch { modelCatalog.syncIfStale() }
@@ -338,21 +388,17 @@ class AgentChatViewModel @Inject constructor(
                 val isLinux = projectPath.startsWith("/home/") || projectPath.startsWith("/var/") || projectPath.startsWith("/opt/") || projectPath.startsWith("/etc/") || projectPath.startsWith("/vmhub/")
                 viewModelScope.launch {
                     val activeServers = serverRepository.servers.first()
-                    val currentSrv = activeServers.firstOrNull { it.id == serverId }
-                    val isPhoneVps = currentSrv != null && (currentSrv.host == "127.0.0.1" || currentSrv.host.equals("localhost", ignoreCase = true))
-                    val isCurrentServerLan = !isPhoneVps && currentSrv != null && (
-                        currentSrv.host.startsWith("192.168.") ||
-                        currentSrv.name.contains("Laptop", ignoreCase = true) ||
-                        currentSrv.host.startsWith("10.") ||
-                        currentSrv.host.startsWith("172.")
-                    )
-                    if (isLinux && !isPhoneVps && (serverId == null || RemoteFileSystem.isLocalServer(serverId) || isCurrentServerLan)) {
-                        val vpsServerId = activeServers.firstOrNull { it.host == "200.234.41.231" || it.host.contains("vmstudio", ignoreCase = true) }?.id
-                            ?: activeServers.firstOrNull { !RemoteFileSystem.isLocalServer(it.id) && !it.host.startsWith("192.168.") }?.id
-                        if (vpsServerId != null) {
-                            _uiState.update { it.copy(serverId = vpsServerId) }
-                            scanServerGitRepos()
-                        }
+                    val selectedServerId = serverSelectionResolver
+                        .select(
+                            servers = activeServers,
+                            requestedServerId = serverId,
+                            path = projectPath,
+                        )
+                        .server
+                        ?.id
+                    if (selectedServerId != null && selectedServerId != serverId) {
+                        _uiState.update { it.copy(serverId = selectedServerId) }
+                        scanServerGitRepos()
                     }
                 }
             }
@@ -522,6 +568,7 @@ class AgentChatViewModel @Inject constructor(
      */
     private fun restoreConversation(conversationId: String) {
         viewModelScope.launch {
+            val attached = executionCoordinator.attach(conversationId)
             val stored = conversations.get(conversationId) ?: return@launch
             val rawEntries = conversations.transcript(conversationId)
             val restored = withContext(Dispatchers.Default) {
@@ -533,33 +580,33 @@ class AgentChatViewModel @Inject constructor(
             val modelToRestore = stored.modelId.takeIf { it.isNotBlank() }
 
             val workingDir = stored.workingDirectory ?: _uiState.value.workingDirectory
-            val isLinux = workingDir.startsWith("/home/") || workingDir.startsWith("/var/") || workingDir.startsWith("/opt/") || workingDir.startsWith("/etc/")
             val activeServers = serverRepository.servers.first()
             val candidateServerId = _uiState.value.serverId ?: stored.serverId
-            val candidateServer = activeServers.firstOrNull { it.id == candidateServerId }
-            val isPhoneVps = candidateServer != null && (candidateServer.host == "127.0.0.1" || candidateServer.host.equals("localhost", ignoreCase = true))
-            val isCandidateServerLan = !isPhoneVps && candidateServer != null && (
-                candidateServer.host.startsWith("192.168.") ||
-                candidateServer.name.contains("Laptop", ignoreCase = true) ||
-                candidateServer.host.startsWith("10.") ||
-                candidateServer.host.startsWith("172.")
-            )
-            val vpsServerId = activeServers.firstOrNull { it.host == "200.234.41.231" || it.host.contains("vmstudio", ignoreCase = true) }?.id
-                ?: activeServers.firstOrNull { !RemoteFileSystem.isLocalServer(it.id) && !it.host.startsWith("192.168.") }?.id
-
-            val effectiveServerId = if (isLinux && !isPhoneVps && (candidateServerId == null || RemoteFileSystem.isLocalServer(candidateServerId) || isCandidateServerLan)) {
-                vpsServerId ?: candidateServerId
-            } else {
-                candidateServerId
-            }
+            val effectiveServerId = serverSelectionResolver
+                .select(
+                    servers = activeServers,
+                    requestedServerId = candidateServerId,
+                    path = workingDir,
+                )
+                .server
+                ?.id
 
             if (effectiveServerId != null && effectiveServerId != stored.serverId) {
                 conversations.updateEnvironment(conversationId, effectiveServerId, workingDir)
             }
 
-            val snapshot = executionCoordinator.getActiveRunSnapshot(conversationId)
-            val initialTranscript = if (snapshot != null) {
+            val initialTranscript = if (attached != null) {
+                val snapshot = attached.snapshot
                 var updated = restored
+                val lastItem = updated.lastOrNull()
+                val needsPrompt = updated.none { it is TranscriptItem.UserPrompt } ||
+                    ((lastItem is TranscriptItem.AssistantText || lastItem is TranscriptItem.Failure) &&
+                        snapshot.runningTools.isEmpty() &&
+                        snapshot.streamingText.isEmpty() &&
+                        snapshot.reasoningText == null)
+                if (needsPrompt && snapshot.prompt.isNotBlank()) {
+                    updated = updated + TranscriptItem.UserPrompt(nextId(), snapshot.prompt)
+                }
                 val reasoning = snapshot.reasoningText
                 if (reasoning != null && updated.none { it is TranscriptItem.Reasoning && it.text == reasoning }) {
                     updated = updated + TranscriptItem.Reasoning(nextId(), reasoning)
@@ -590,6 +637,9 @@ class AgentChatViewModel @Inject constructor(
                 restored
             }
 
+            if (attached != null) {
+                collectingRunId = attached.runId
+            }
             _uiState.update {
                 it.copy(
                     conversationId = conversationId,
@@ -600,23 +650,17 @@ class AgentChatViewModel @Inject constructor(
                     transcript = initialTranscript,
                     serverId = effectiveServerId,
                     selectedModel = modelToRestore ?: it.selectedModel,
-                    isRunning = executionCoordinator.isRunning(conversationId),
+                    isRunning = attached != null || executionCoordinator.isRunning(conversationId),
                 )
             }
+            syncQueuedMessages(executionCoordinator.queuedRuns.value)
             checkHealth()
             refreshBackgroundRuns()
-            if (executionCoordinator.isRunning(conversationId)) {
-                runJob?.cancel()
-                runJob = viewModelScope.launch {
-                    executionCoordinator.observeEvents(conversationId)?.collect { event ->
-                        if (_uiState.value.conversationId == conversationId) {
-                            applyEvent(event)
-                            if (event is AgentEvent.Completed || event is AgentEvent.Failed) {
-                                _uiState.update { it.copy(isRunning = false) }
-                                processNextQueuedMessage()
-                            }
-                        }
-                    }
+            if (attached != null) {
+                attachAndCollect(conversationId, attached)
+            } else if (executionCoordinator.isRunning(conversationId)) {
+                executionCoordinator.attach(conversationId)?.let { fresh ->
+                    attachAndCollect(conversationId, fresh)
                 }
             }
         }
@@ -799,6 +843,22 @@ class AgentChatViewModel @Inject constructor(
         requestGithubRepositories()
     }
 
+    fun connectGitHub() {
+        gitHubAuthCoordinator.startOneClickSignIn(
+            openUrl = { url ->
+                openOAuthBrowser(context, url) { err ->
+                    _uiState.update {
+                        it.copy(githubError = VmError.Network(summary = err))
+                    }
+                }
+            },
+        )
+    }
+
+    fun cancelGitHubAuth() {
+        gitHubAuthCoordinator.cancelSignIn()
+    }
+
     fun loadAntigravitySessions(serverId: String? = _uiState.value.serverId) {
         val sid = serverId ?: return
         viewModelScope.launch {
@@ -858,7 +918,7 @@ class AgentChatViewModel @Inject constructor(
         _uiState.update { it.copy(isLoadingGithubRepositories = true, githubError = null) }
         viewModelScope.launch {
             try {
-                when (val result = githubRepositoryClient.repositories(forceRefresh)) {
+                when (val result = gitHubAuthCoordinator.refreshRepositories(forceRefresh)) {
                     is VmResult.Success -> _uiState.update {
                         it.copy(githubRepositories = result.value, isLoadingGithubRepositories = false)
                     }
@@ -965,22 +1025,17 @@ class AgentChatViewModel @Inject constructor(
 
     fun selectServerFolder(serverId: String, path: String) {
         if (_uiState.value.isRunning) return
-        val isLinux = path.startsWith("/home/") || path.startsWith("/var/") || path.startsWith("/opt/") || path.startsWith("/etc/")
         viewModelScope.launch {
             val activeServers = serverRepository.servers.first()
-            val srv = activeServers.firstOrNull { it.id == serverId }
-            val isSrvLan = srv != null && (
-                srv.host.startsWith("192.168.") ||
-                srv.name.contains("Laptop", ignoreCase = true) ||
-                srv.host.startsWith("10.") ||
-                srv.host.startsWith("172.")
-            )
-            val effectiveServerId = if (isLinux && (isSrvLan || RemoteFileSystem.isLocalServer(serverId))) {
-                activeServers.firstOrNull { it.host == "200.234.41.231" || it.host.contains("vmstudio", ignoreCase = true) }?.id
-                    ?: serverId
-            } else {
-                serverId
-            }
+            val effectiveServerId = serverSelectionResolver
+                .select(
+                    servers = activeServers,
+                    requestedServerId = serverId,
+                    path = path,
+                )
+                .server
+                ?.id
+                ?: serverId
 
             val convId = _uiState.value.conversationId
             if (convId != null) {
@@ -1172,47 +1227,26 @@ class AgentChatViewModel @Inject constructor(
             path = "/opt/vmstudio/repos/saketdham"
         }
 
-        val isLinuxPath = path.startsWith("/home/") || path.startsWith("/var/") || path.startsWith("/opt/") || path.startsWith("/etc/") || path.startsWith("/root/")
         val currentServer = _uiState.value.serverId
-        val sovereignVpsServerId = _uiState.value.availableServers.firstOrNull {
-            it.host == digital.vmstudio.code.core.common.preferences.UserPreferences.SOVEREIGN_VPS_HOST ||
-                it.host == "100.92.2.104" ||
-                it.host.contains("vmstudio", ignoreCase = true) ||
-                it.name.contains("VPS", ignoreCase = true) ||
-                it.id == digital.vmstudio.code.core.common.preferences.UserPreferences.SOVEREIGN_VPS_ID
-        }?.id
-
-        val resolvedServerId = when {
-            project == null -> null
-            isLinuxPath -> {
-                val projServer = _uiState.value.availableServers.firstOrNull { it.id == project.serverId }
-                val isWindowsOrLan = projServer != null && (
-                    projServer.host.startsWith("192.168.") ||
-                    projServer.name.contains("Laptop", ignoreCase = true) ||
-                    projServer.name.contains("PC", ignoreCase = true) ||
-                    projServer.name.contains("MSI", ignoreCase = true)
+        val resolvedServerId = if (project == null) {
+            null
+        } else if (project.remotePath.startsWith("/github/")) {
+            null
+        } else {
+            serverSelectionResolver
+                .select(
+                    servers = _uiState.value.availableServers,
+                    requestedServerId = project.serverId ?: currentServer,
+                    path = path,
                 )
-                if (isWindowsOrLan || project.serverId == null || RemoteFileSystem.isLocalServer(project.serverId)) {
-                    sovereignVpsServerId ?: project.serverId ?: currentServer
-                } else {
-                    project.serverId
-                }
-            }
-            project.serverId != null && !RemoteFileSystem.isLocalServer(project.serverId) -> project.serverId
-            project.remotePath.startsWith("/github/") -> null
-            else -> currentServer ?: RemoteFileSystem.LOCAL_SERVER_ID
+                .server
+                ?.id
+                ?: currentServer
         }
 
-        if (project != null && isLinuxPath && sovereignVpsServerId != null) {
-            val projServer = _uiState.value.availableServers.firstOrNull { it.id == project.serverId }
-            val isMisconfigured = project.serverId == null ||
-                RemoteFileSystem.isLocalServer(project.serverId) ||
-                project.remotePath != path ||
-                (projServer != null && (projServer.name.contains("Laptop", ignoreCase = true) || projServer.host.startsWith("192.168.")))
-            if (isMisconfigured) {
-                viewModelScope.launch {
-                    projectRepository.update(project.copy(serverId = sovereignVpsServerId, remotePath = path))
-                }
+        if (project != null && resolvedServerId != null && resolvedServerId != project.serverId) {
+            viewModelScope.launch {
+                projectRepository.update(project.copy(serverId = resolvedServerId, remotePath = path))
             }
         }
 
@@ -1234,18 +1268,6 @@ class AgentChatViewModel @Inject constructor(
             preferenceStore.setLastChatGeneral(project == null)
             val server = _uiState.value.serverId
             if (project != null && server != null) preferenceStore.setLastFolder(server, project.remotePath)
-
-            // Auto-bind Linux VPS server if not bound yet
-            if (project != null && isLinuxPath && (project.serverId == null || RemoteFileSystem.isLocalServer(project.serverId))) {
-                val activeServers = serverRepository.servers.first()
-                val vpsServer = activeServers.firstOrNull { it.host == "200.234.41.231" || it.host.contains("vmstudio", ignoreCase = true) }
-                    ?: activeServers.firstOrNull { !RemoteFileSystem.isLocalServer(it.id) }
-                if (vpsServer != null) {
-                    _uiState.update { it.copy(serverId = vpsServer.id) }
-                    projectRepository.update(project.copy(serverId = vpsServer.id))
-                    scanServerGitRepos()
-                }
-            }
         }
         refreshBackgroundRuns()
         val activeServer = _uiState.value.serverId
@@ -1298,29 +1320,34 @@ class AgentChatViewModel @Inject constructor(
     }
 
     fun queueMessage(prompt: String, attachments: List<Uri> = emptyList()) {
-        val effectivePrompt = prompt.ifBlank {
-            if (attachments.isNotEmpty()) "Please inspect the attached file(s)." else return
-        }
-        val item = QueuedMessage(id = nextId(), prompt = effectivePrompt, attachments = attachments)
-        _uiState.update { it.copy(queuedMessages = it.queuedMessages + item) }
+        send(prompt, attachments)
     }
 
     fun removeQueuedMessage(id: String) {
-        _uiState.update { it.copy(queuedMessages = it.queuedMessages.filterNot { q -> q.id == id }) }
+        queuedAttachmentsById.remove(id)
+        _uiState.value.conversationId?.let { convId ->
+            turnExecutor.removeQueued(convId, id)
+        }
+        syncQueuedMessages(executionCoordinator.queuedRuns.value)
     }
 
-    /** Antigravity-style 'Steer Now': aborts the current tool iteration gracefully and starts executing this queued prompt immediately. */
+    /** Antigravity-style 'Steer Now': aborts the current turn gracefully and promotes this queued prompt immediately. */
     fun steerNow(queuedId: String) {
-        val target = _uiState.value.queuedMessages.firstOrNull { it.id == queuedId } ?: return
-        removeQueuedMessage(queuedId)
-        stop()
-        send(target.prompt, target.attachments)
-    }
-
-    private fun processNextQueuedMessage() {
-        val next = _uiState.value.queuedMessages.firstOrNull() ?: return
-        _uiState.update { it.copy(queuedMessages = it.queuedMessages.drop(1)) }
-        send(next.prompt, next.attachments)
+        val convId = _uiState.value.conversationId ?: return
+        val queuedPrompt = _uiState.value.queuedMessages.firstOrNull { it.id == queuedId }?.prompt
+        queuedAttachmentsById.remove(queuedId)
+        deltas.clear()
+        _uiState.update { it.copy(transcript = it.transcript.settleStreamingDraft(::nextId)) }
+        val attached = turnExecutor.steerNow(convId, queuedId)
+        syncQueuedMessages(executionCoordinator.queuedRuns.value)
+        if (attached != null) {
+            val userText = attached.snapshot.prompt.ifBlank { queuedPrompt.orEmpty() }
+            if (userText.isNotBlank()) {
+                append(TranscriptItem.UserPrompt(nextId(), userText))
+            }
+            _uiState.update { it.copy(isRunning = true, error = null) }
+            attachAndCollect(convId, attached)
+        }
     }
 
     fun refreshClusterNodes() {
@@ -1474,423 +1501,86 @@ class AgentChatViewModel @Inject constructor(
                 "Do not stop after simply describing what needs to be done. Inspect the code, apply the modifications, and verify completion."
         }
 
-        if (state.isRunning) {
-            queueMessage(resolvedInput, attachments)
-            return
+        val convId = state.conversationId ?: java.util.UUID.randomUUID().toString()
+        val isNewConv = state.conversationId == null
+        val queueItemId = nextId()
+        if (attachments.isNotEmpty()) {
+            queuedAttachmentsById[queueItemId] = attachments
         }
+        val request = TurnRequest(
+            conversationId = convId,
+            isNewConversation = isNewConv,
+            displayPrompt = resolvedInput,
+            resolvedPrompt = resolvedInput,
+            serverId = state.serverId.orEmpty(),
+            workingDirectory = state.workingDirectory.trim(),
+            selectedModel = state.selectedModel,
+            modelFallbackForRecord = state.selectedModel.ifBlank { state.health?.version.orEmpty() },
+            permissionMode = state.permissionMode,
+            attachmentUriStrings = attachments.map { it.toString() },
+            activeAntigravitySessionId = state.activeAntigravitySessionId,
+            availableProjects = state.availableProjects,
+            githubRepositories = state.githubRepositories,
+            squadPreset = state.squadPreset,
+        )
+        val wasRunningOrQueued = state.isRunning || executionCoordinator.isRunning(convId)
+        if (!wasRunningOrQueued) {
+            append(TranscriptItem.UserPrompt(nextId(), resolvedInput))
+        }
+        val result = turnExecutor.enqueueOrStart(queueItemId, request)
+        if (result.startedImmediately) {
+            if (wasRunningOrQueued) {
+                append(TranscriptItem.UserPrompt(nextId(), resolvedInput))
+            }
+            _uiState.update { it.copy(conversationId = convId, isRunning = true, error = null) }
+            val attached = result.attached
+            if (attached != null) {
+                attachAndCollect(convId, attached)
+            }
+        } else {
+            _uiState.update { it.copy(conversationId = convId, isRunning = true, error = null) }
+            syncQueuedMessages(executionCoordinator.queuedRuns.value)
+        }
+    }
 
-        // Blank in a general chat: the gateway then answers without tools.
-        val server = state.serverId.orEmpty()
-        append(TranscriptItem.UserPrompt(nextId(), resolvedInput))
-        _uiState.update { it.copy(isRunning = true, error = null) }
-
+    private fun attachAndCollect(
+        conversationId: String,
+        attached: AgentExecutionCoordinator.AttachedRun,
+    ) {
+        if (collectingRunId == attached.runId && runJob?.isActive == true) return
+        collectingRunId = attached.runId
+        runJob?.cancel()
         runJob = viewModelScope.launch {
-            val selfJob = coroutineContext[Job]
-            var activeConvId: String? = null
             try {
-                val conversationId = state.conversationId ?: createConversation(server, state, resolvedInput)
-                activeConvId = conversationId
-                if (conversationId == null) {
-                    _uiState.update { it.copy(isRunning = false) }
-                    return@launch
-                }
-
-                if (!state.activeAntigravitySessionId.isNullOrBlank() && server.isNotBlank()) {
-                    wakeLockManager.acquire()
-                    try {
-                        append(TranscriptItem.StreamingText(STREAMING_ID, "Executing on Antigravity daemon on $server..."))
-                        val turnResult = antigravityRemoteBridge.executeTurn(
-                            serverId = server,
-                            conversationId = state.activeAntigravitySessionId,
-                            prompt = resolvedInput,
-                            model = state.selectedModel.takeIf { it.isNotBlank() },
-                        )
-                        _uiState.update { it.copy(transcript = it.transcript.dropStreamingDraft()) }
-                        when (turnResult) {
-                            is VmResult.Success -> {
-                                val output = turnResult.value.ifBlank { "Turn executed successfully on Antigravity daemon." }
-                                append(TranscriptItem.AssistantText(nextId(), output))
-                                conversations.record(conversationId, digital.vmstudio.code.core.ai.model.AgentEvent.AssistantMessage(output))
-                            }
-                            is VmResult.Failure -> {
-                                append(TranscriptItem.Failure(nextId(), turnResult.error))
-                            }
-                        }
-                    } finally {
-                        wakeLockManager.release()
-                    }
-                    _uiState.update { it.copy(isRunning = false) }
-                    return@launch
-                }
-                val staged = if (attachments.isEmpty()) {
-                    StagedAttachments(emptyList(), emptyList())
-                } else {
-                    val result = attachmentStager.stage(server, state.workingDirectory.trim(), attachments)
-                    when (result) {
-                        is VmResult.Failure -> {
-                            _uiState.update { it.copy(isRunning = false, error = result.error) }
-                            return@launch
-                        }
-                        is VmResult.Success -> result.value.also { files ->
-                            val names = files.remotePaths
-                                .map { it.substringAfterLast('/') }
-                                .ifEmpty { files.displayNames }
-                            if (names.isNotEmpty()) {
-                                append(
-                                    TranscriptItem.Diagnostic(
-                                        id = nextId(),
-                                        text = "Attached: " + names.joinToString(),
-                                        isStderr = false,
-                                    ),
-                                )
-                            }
-                        }
-                    }
-                }
-                // The agent finds attachments by path, so the prompt names them.
-                var resolvedPrompt = resolvedInput
-                val workDir = state.workingDirectory.trim()
-                if (resolvedPrompt.contains("@git-diff") && server.isNotBlank() && workDir.isNotBlank()) {
-                    when (val diffRes = gitService.diffAll(server, workDir)) {
-                        is digital.vmstudio.code.core.git.GitResult.Success -> {
-                            val diffSnippet = diffRes.value.files.joinToString("\n") { file ->
-                                "--- ${file.displayPath} (+${file.additions} -${file.deletions})\n" +
-                                    file.lines.joinToString("\n") { it.text }
-                            }.take(10000)
-                            if (diffSnippet.isNotBlank()) {
-                                resolvedPrompt = resolvedPrompt.replace("@git-diff", "\n```diff\n$diffSnippet\n```\n")
-                            }
-                        }
-                        is digital.vmstudio.code.core.git.GitResult.Failure -> Unit
-                    }
-                }
-
-                // Expand @file: <path> mentions inserted by the file tree sheet
-                val fileMentions = Regex("""@file:\s*([^\s]+)""").findAll(resolvedPrompt).map { it.groupValues[1] }.distinct().toList()
-                if (fileMentions.isNotEmpty() && workDir.isNotBlank()) {
-                    val fileSnippets = mutableListOf<String>()
-                    val githubInfo = if (workDir.startsWith("/github/")) {
-                        val clean = workDir.removePrefix("/github/").trim('/')
-                        val parts = clean.split('/').filter { it.isNotEmpty() }
-                        if (parts.size >= 2) {
-                            val repo = "${parts[0]}/${parts[1]}"
-                            val subDir = if (parts.size > 2) parts.drop(2).joinToString("/") else ""
-                            repo to subDir
-                        } else null
-                    } else null
-
-                    for (relPath in fileMentions.take(5)) {
-                        val content = when {
-                            githubInfo != null -> {
-                                val (repo, subDir) = githubInfo
-                                val cleanRel = relPath.trimStart('/')
-                                val resolvedPath = if (subDir.isNotBlank() && !cleanRel.startsWith(subDir)) "$subDir/$cleanRel" else cleanRel
-                                (githubRepositoryClient.getFileContent(repo, resolvedPath) as? VmResult.Success)?.value
-                                    ?: (githubRepositoryClient.getFileContent(repo, cleanRel) as? VmResult.Success)?.value
-                            }
-                            server.isNotBlank() -> {
-                                val fullPath = if (relPath.startsWith("/")) relPath else "${workDir.trimEnd('/')}/$relPath"
-                                (remoteFileSystem.readText(server, fullPath) as? VmResult.Success)?.value
-                            }
-                            else -> null
-                        }
-                        if (!content.isNullOrBlank()) {
-                            fileSnippets += "--- $relPath ---\n${content.take(24_000)}"
-                        }
-                    }
-                    if (fileSnippets.isNotEmpty()) {
-                        resolvedPrompt += "\n\nReferenced files:\n" + fileSnippets.joinToString("\n\n")
-                    }
-                }
-
-                // Expand @project and @github mentions
-                val mentionMatches = Regex("""@"([^"]+)"|@([a-zA-Z0-9_\-\./]+)""").findAll(resolvedPrompt)
-                val mentionTokens = mentionMatches.map { it.groupValues[1].ifEmpty { it.groupValues[2] } }.distinct().toList()
-                val candidateTokens = mentionTokens.filterNot { token ->
-                    token.startsWith("file:") ||
-                        token.equals("git-diff", ignoreCase = true) ||
-                        token.equals("terminal", ignoreCase = true)
-                }
-
-                val matchedProjects = candidateTokens.mapNotNull { token ->
-                    state.availableProjects.firstOrNull { project ->
-                        project.name.equals(token, ignoreCase = true) ||
-                            project.name.replace(" ", "-").equals(token, ignoreCase = true) ||
-                            project.id.equals(token, ignoreCase = true)
-                    }
-                }.distinctBy { it.id }
-
-                val matchedRepos = candidateTokens.mapNotNull { token ->
-                    state.githubRepositories.firstOrNull { repo ->
-                        repo.fullName.equals(token, ignoreCase = true) ||
-                            repo.fullName.substringAfterLast('/').equals(token, ignoreCase = true)
-                    } ?: if (token.contains('/') && !token.contains(':') && !token.startsWith("http") && token.count { it == '/' } == 1) {
-                        digital.vmstudio.code.core.git.GitHubRepository(
-                            id = token.hashCode().toLong(),
-                            fullName = token,
-                            description = null,
-                            defaultBranch = "main",
-                            cloneUrl = "https://github.com/$token.git",
-                            isPrivate = false,
-                        )
-                    } else null
-                }.distinctBy { it.fullName.lowercase() }
-
-                val isSwarmRequested = resolvedPrompt.contains("@swarm", ignoreCase = true)
-                val isWebSearchRequested = resolvedPrompt.contains("@web", ignoreCase = true)
-                val requestedRoles = buildList {
-                    if (resolvedPrompt.contains("@architect", ignoreCase = true)) add("Architect (System Design)")
-                    if (resolvedPrompt.contains("@research", ignoreCase = true) || resolvedPrompt.contains("@explorer", ignoreCase = true)) add("Researcher (Codebase & Symbols)")
-                    if (resolvedPrompt.contains("@coder", ignoreCase = true) || resolvedPrompt.contains("@developer", ignoreCase = true)) add("Developer (Implementation)")
-                    if (resolvedPrompt.contains("@security", ignoreCase = true) || resolvedPrompt.contains("@auditor", ignoreCase = true)) add("Auditor (Security & Vulnerabilities)")
-                    if (resolvedPrompt.contains("@tester", ignoreCase = true) || resolvedPrompt.contains("@qa", ignoreCase = true)) add("Tester (QA & Edge Cases)")
-                    if (resolvedPrompt.contains("@frontend", ignoreCase = true)) add("Frontend (UI/Web/Compose)")
-                    if (resolvedPrompt.contains("@backend", ignoreCase = true)) add("Backend (APIs/Databases)")
-                    if (resolvedPrompt.contains("@reviewer", ignoreCase = true)) add("Reviewer (Diff Audit/QA)")
-                }
-
-                if (matchedProjects.isNotEmpty() || matchedRepos.isNotEmpty() || isSwarmRequested || isWebSearchRequested || requestedRoles.isNotEmpty()) {
-                    val elements = (matchedProjects.map { "@${it.name}" } +
-                        matchedRepos.map { "@${it.fullName}" } +
-                        (if (isSwarmRequested) listOf("@swarm") else emptyList()) +
-                        (if (isWebSearchRequested) listOf("@web") else emptyList()) +
-                        requestedRoles.map { "@${it.substringBefore(' ').lowercase()}" }
-                    ).joinToString(", ")
-                    append(
-                        TranscriptItem.Diagnostic(
-                            id = nextId(),
-                            text = "Mentioned Context: $elements",
-                            isStderr = false,
-                        ),
-                    )
-                }
-
-                val fullPrompt = buildString {
-                    append(resolvedPrompt)
-                    if (isWebSearchRequested) {
-                        append("\n\n[Web Search & Grounding Directive]\n")
-                        append("The user requested live web research for this query. Perform real-time web searches and use web_fetch to consult authoritative online documentation, official references, and up-to-date resources before answering.\n")
-                    }
-                    if (isSwarmRequested) {
-                        append("\n\n[Swarm Coordinator Mode]\n")
-                        append("The user requested multi-agent swarm execution across projects. ")
-                        append("Act as the Lead Coordinator: decompose this task into parallel subtasks per project workspace, ")
-                        append("specify execution steps and file modifications for each project separately, and highlight dependencies.\n")
-                    }
-                    if (requestedRoles.isNotEmpty()) {
-                        append("\n\n[Active Specialist Roles]\n")
-                        append("Adopt the following specialist perspectives: ${requestedRoles.joinToString(", ")}. ")
-                        append("Structure your findings, code generation, and verification under these respective roles.\n")
-                    }
-                    if (matchedProjects.isNotEmpty() || matchedRepos.isNotEmpty()) {
-                        append("\n\n[Referenced Projects & Repositories Context]\n")
-                        append("The user explicitly referenced external workspace(s) and repository(ies) in this chat:\n")
-                        matchedProjects.forEachIndexed { idx, p ->
-                            val loc = if (p.isRemote) "Remote Server (${p.serverId})" else "Local Phone Storage"
-                            append("${idx + 1}. Project \"${p.name}\"\n")
-                            append("   - Location: $loc\n")
-                            append("   - Path: ${p.remotePath}\n")
-                            if (!p.branch.isNullOrBlank()) append("   - Branch: ${p.branch}\n")
-                            if (p.projectTypeId.isNotBlank()) append("   - Project Type: ${p.projectTypeId}\n")
-                            if (!p.runtime.isNullOrBlank()) append("   - Runtime: ${p.runtime}\n")
-                            if (!p.packageManager.isNullOrBlank()) append("   - Package Manager: ${p.packageManager}\n")
-                            if (p.isLocal) {
-                                try {
-                                    val listRes = remoteFileSystem.list(RemoteFileSystem.LOCAL_SERVER_ID, p.remotePath)
-                                    if (listRes is VmResult.Success) {
-                                        val files = listRes.value.take(20).map { if (it.isDirectory) "${it.name}/" else it.name }
-                                        if (files.isNotEmpty()) {
-                                            append("   - Files: " + files.joinToString(", ") + "\n")
-                                        }
-                                    }
-                                } catch (e: Exception) {
-                                    VmLog.w(LogCategory.AI, TAG, "Failed to list local directory preview for ${p.name}", e)
-                                }
-                            }
-                        }
-                        matchedRepos.forEachIndexed { idx, r ->
-                            append("${idx + 1}. GitHub Repository \"${r.fullName}\"\n")
-                            append("   - Accessible Path: /github/${r.fullName}\n")
-                            append("   - Default Branch: ${r.defaultBranch}\n")
-                            if (!r.description.isNullOrBlank()) append("   - Description: ${r.description}\n")
-                            try {
-                                val treeResult = githubRepositoryClient.getRepositoryTree(r.fullName)
-                                if (treeResult is VmResult.Success) {
-                                    val topFiles = treeResult.value.take(25).map { if (it.type == "tree") "${it.path}/" else it.path }
-                                    if (topFiles.isNotEmpty()) {
-                                        append("   - Structure Preview: " + topFiles.joinToString(", ") + "\n")
-                                    }
-                                }
-                            } catch (e: Exception) {
-                                VmLog.w(LogCategory.AI, TAG, "Failed to pre-fetch repository tree for ${r.fullName}", e)
-                            }
-                        }
-                        if (matchedRepos.isNotEmpty()) {
-                            append("You have DIRECT zero-clone access to read and inspect referenced GitHub repositories! Use list_directory('/github/<repo>'), read_file('/github/<repo>/<path>'), and edit_file('/github/<repo>/<path>').\n")
-                        }
-                        append("Cross-reference and consider all referenced projects above when answering or fulfilling instructions.\n")
-                    }
-                    if (staged.remotePaths.isNotEmpty()) {
-                        append("\n\nAttached files on the server:\n")
-                        append(staged.remotePaths.joinToString("\n") { "- $it" })
-                    }
-                    if (staged.inlinedTextFiles.isNotEmpty()) {
-                        append("\n\nAttached file contents:\n")
-                        append(
-                            staged.inlinedTextFiles.entries.joinToString("\n\n") { (name, content) ->
-                                "--- $name ---\n$content"
-                            },
-                        )
-                    }
-
-                    // Discover and inject hierarchical project rules (AGENTS.md / GEMINI.md)
-                    val ruleKey = "$server:$workDir"
-                    val discoveredRules = if (projectRulesCache.containsKey(ruleKey)) {
-                        projectRulesCache[ruleKey]?.takeIf { it.isNotBlank() }
-                    } else {
-                        withTimeoutOrNull(2_500L) {
-                            when {
-                                workDir.startsWith("/github/") -> {
-                                    val clean = workDir.removePrefix("/github/").trim('/')
-                                    val parts = clean.split('/').filter { it.isNotEmpty() }
-                                    if (parts.size >= 2) {
-                                        val repo = "${parts[0]}/${parts[1]}"
-                                        (githubRepositoryClient.getFileContent(repo, "AGENTS.md") as? VmResult.Success)?.value
-                                            ?: (githubRepositoryClient.getFileContent(repo, "GEMINI.md") as? VmResult.Success)?.value
-                                            ?: (githubRepositoryClient.getFileContent(repo, ".agents/rules.md") as? VmResult.Success)?.value
-                                    } else null
-                                }
-                                server.isNotBlank() && workDir.isNotBlank() -> {
-                                    val basePath = workDir.trimEnd('/')
-                                    (remoteFileSystem.readText(server, "$basePath/AGENTS.md") as? VmResult.Success)?.value
-                                        ?: (remoteFileSystem.readText(server, "$basePath/GEMINI.md") as? VmResult.Success)?.value
-                                        ?: (remoteFileSystem.readText(server, "$basePath/.agents/rules.md") as? VmResult.Success)?.value
-                                }
-                                workDir.isNotBlank() -> {
-                                    try {
-                                        val f1 = java.io.File(workDir, "AGENTS.md")
-                                        val f2 = java.io.File(workDir, "GEMINI.md")
-                                        val f3 = java.io.File(workDir, ".agents/rules.md")
-                                        when {
-                                            f1.exists() && f1.isFile -> f1.readText()
-                                            f2.exists() && f2.isFile -> f2.readText()
-                                            f3.exists() && f3.isFile -> f3.readText()
-                                            else -> null
-                                        }
-                                    } catch (_: Exception) { null }
-                                }
-                                else -> null
-                            }
-                        }.also { rules ->
-                            projectRulesCache[ruleKey] = rules ?: ""
-                        }
-                    }
-                    if (!discoveredRules.isNullOrBlank()) {
-                        append("\n\n[Project Rules & Guidelines (AGENTS.md)]\n")
-                        append(discoveredRules.take(8000).trim())
-                        append("\nStrictly comply with all project rules and constraints above.\n")
-                    }
-                }
-                conversations.appendUserPrompt(conversationId, fullPrompt)
-
-                val taskId = tasks.start(
-                    conversationId = conversationId,
-                    title = prompt,
-                    projectId = tasks.findProjectId(server, state.workingDirectory.trim()),
-                )
-
-                val gdriveToken = preferenceStore.preferences.first().googleDriveTokenCredentialId?.let { id ->
-                    when (val secRes = credentialStore.read(id)) {
-                        is VmResult.Success -> {
-                            val token = secRes.value.useAsString { it }
-                            secRes.value.wipe()
-                            token
-                        }
-                        is VmResult.Failure -> null
-                    }
-                }
-
-                val gsheetsToken = preferenceStore.preferences.first().googleSheetsTokenCredentialId?.let { id ->
-                    when (val secRes = credentialStore.read(id)) {
-                        is VmResult.Success -> {
-                            val token = secRes.value.useAsString { it }
-                            secRes.value.wipe()
-                            token
-                        }
-                        is VmResult.Failure -> null
-                    }
-                }
-
-                val config = AgentRunConfig(
-                    serverId = server,
-                    workingDirectory = state.workingDirectory.trim(),
-                    prompt = fullPrompt,
-                    images = staged.images,
-                    resumeSessionId = state.providerSessionId?.takeIf { it.startsWith(GATEWAY_SESSION_PREFIX) },
-                    permissionMode = state.permissionMode,
-                    model = state.selectedModel,
-                    history = state.transcript.toConversationTurns(),
-                    autoCompactTokens = preferences.preferences.first().agentMaxContextTokens,
-                    contextChars = preferences.contextChars(),
-                    webAccessEnabled = isWebSearchRequested || preferences.preferences.first().aiWebAccessEnabled,
-                    maxIterations = preferences.preferences.first().agentMaxIterations,
-                    maxCommandsPerRun = preferences.preferences.first().agentMaxCommandsPerRun,
-                    googleDriveToken = gdriveToken,
-                    googleSheetsToken = gsheetsToken ?: gdriveToken,
-                )
-
-                try {
-                    val eventFlow = executionCoordinator.submitRun(
-                        conversationId = conversationId,
-                        taskId = taskId,
-                        prompt = prompt,
-                    ) { emitEvent ->
-                        providers.active().run(config).collect { event ->
-                            emitEvent(event)
-                        }
-                    }
-
-                    eventFlow.collect { event ->
-                        if (_uiState.value.conversationId == conversationId) {
-                            applyEvent(event)
-                            if (event is AgentEvent.Completed || event is AgentEvent.Failed) {
+                attached.events.collect { event ->
+                    if (_uiState.value.conversationId == conversationId) {
+                        applyEvent(event)
+                        if (event is AgentEvent.Completed || event is AgentEvent.Failed) {
+                            if (!executionCoordinator.isRunning(conversationId)) {
                                 _uiState.update { it.copy(isRunning = false) }
                             }
                         }
                     }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (failure: Throwable) {
-                    deltas.clear()
-                    _uiState.update { it.copy(transcript = it.transcript.settleStreamingDraft(::nextId)) }
-                    append(
-                        TranscriptItem.Failure(
-                            id = nextId(),
-                            error = VmError.Ai(
-                                summary = "The run failed",
-                                reason = failure.message,
-                                cause = failure,
-                            ),
-                        ),
-                    )
-                }
-                if (runJob === selfJob) {
-                    _uiState.update { it.copy(isRunning = false) }
-                    processNextQueuedMessage()
                 }
             } finally {
-                selfJob?.let { detachedJobs.remove(it) }
-                if (runJob === selfJob) {
-                    _uiState.update { it.copy(isRunning = false) }
-                }
-                activeConvId?.let { convId ->
-                    viewModelScope.launch {
-                        try {
-                            projectHubClient.syncChatToServer(convId)
-                        } catch (c: kotlinx.coroutines.CancellationException) {
-                            throw c
-                        } catch (e: Exception) {
-                            VmLog.w(LogCategory.AI, TAG, "Background chat sync to server failed", e)
+                if (collectingRunId == attached.runId) {
+                    collectingRunId = null
+                    val stillCurrent = _uiState.value.conversationId == conversationId
+                    if (stillCurrent) {
+                        val nextRunId = executionCoordinator.activeRunIds.value[conversationId]
+                        if (nextRunId != null && nextRunId != attached.runId) {
+                            executionCoordinator.attach(conversationId)?.let { nextAttached ->
+                                maybeAppendAutoDequeuedPrompt(nextAttached.snapshot.prompt)
+                                attachAndCollect(conversationId, nextAttached)
+                            }
+                        } else if (!executionCoordinator.isRunning(conversationId)) {
+                            deltas.flush()
+                            _uiState.update {
+                                it.copy(
+                                    isRunning = false,
+                                    transcript = it.transcript.settleStreamingDraft(::nextId),
+                                )
+                            }
                         }
                     }
                 }
@@ -1898,42 +1588,66 @@ class AgentChatViewModel @Inject constructor(
         }
     }
 
-    /** Detaches the current running task to the background, immediately freeing the chat. */
+    private fun maybeAppendAutoDequeuedPrompt(prompt: String) {
+        if (prompt.isBlank()) return
+        val tail = _uiState.value.transcript.lastOrNull()
+        if (tail !is TranscriptItem.UserPrompt || tail.text != prompt) {
+            append(TranscriptItem.UserPrompt(nextId(), prompt))
+        }
+    }
+
+    private fun syncQueuedMessages(allQueued: Map<String, List<AgentExecutionCoordinator.QueuedPromptItem>>) {
+        val convId = _uiState.value.conversationId
+        val items = if (convId == null) {
+            emptyList()
+        } else {
+            allQueued[convId].orEmpty().map { q ->
+                QueuedMessage(
+                    id = q.id,
+                    prompt = q.prompt,
+                    attachments = queuedAttachmentsById[q.id].orEmpty(),
+                )
+            }
+        }
+        _uiState.update { it.copy(queuedMessages = items) }
+    }
+
+    /** Detaches the current running task from the active screen while keeping execution alive in background. */
     fun detachToBackground() {
-        val current = runJob ?: return
         if (!_uiState.value.isRunning) return
         deltas.flush()
-        current.cancel()
+        runJob?.cancel()
         runJob = null
+        collectingRunId = null
         _uiState.update { state ->
             state.copy(
                 isRunning = false,
                 conversationId = null,
                 providerSessionId = null,
+                queuedMessages = emptyList(),
                 transcript = state.transcript.settleStreamingDraft(::nextId),
             )
         }
         append(
             TranscriptItem.Diagnostic(
                 id = nextId(),
-                text = "Task detached to background. Chat is now available for new tasks.",
+                text = "Task running in background. Chat is now available for new tasks.",
                 isStderr = false,
             ),
         )
-        processNextQueuedMessage()
     }
 
-    /** Stops the run. Cancelling collection terminates the remote process too. */
+    /** Stops the run and clears any queued follow-up turns for this conversation. */
     fun stop() {
         deltas.clear()
-        _uiState.value.conversationId?.let { executionCoordinator.stopRun(it) }
+        _uiState.value.conversationId?.let { executionCoordinator.stopRun(it, clearQueue = true) }
         runJob?.cancel()
         runJob = null
-        detachedJobs.forEach { it.cancel() }
-        detachedJobs.clear()
+        collectingRunId = null
         _uiState.update { state ->
             state.copy(
                 isRunning = false,
+                queuedMessages = emptyList(),
                 transcript = state.transcript.settleStreamingDraft(::nextId),
             )
         }
@@ -1952,11 +1666,13 @@ class AgentChatViewModel @Inject constructor(
             detachToBackground()
         }
         deltas.clear()
+        collectingRunId = null
         _uiState.update {
             it.copy(
                 transcript = emptyList(),
                 conversationId = null,
                 providerSessionId = null,
+                queuedMessages = emptyList(),
                 isRunning = false,
                 error = null,
             )
@@ -1971,26 +1687,6 @@ class AgentChatViewModel @Inject constructor(
     fun dismissError() {
         _uiState.update { it.copy(error = null) }
     }
-
-    private suspend fun createConversation(server: String, state: AgentChatUiState, prompt: String): String? =
-        when (
-            val created = conversations.create(
-                // Named after what was asked, so Recents is not a list of folder names.
-                title = chatTitle(prompt),
-                providerId = providers.all().first().kind.name,
-                modelId = state.selectedModel.ifBlank { state.health?.version.orEmpty() },
-                serverId = server.ifBlank { null },
-                workingDirectory = state.workingDirectory.trim().ifBlank { null },
-            )
-        ) {
-            is VmResult.Success -> created.value.also { id ->
-                _uiState.update { it.copy(conversationId = id) }
-            }
-            is VmResult.Failure -> {
-                _uiState.update { it.copy(error = created.error) }
-                null
-            }
-        }
 
     private fun applyEvent(event: AgentEvent) {
         // Streamed text waiting to be shown goes first, so events stay in order.

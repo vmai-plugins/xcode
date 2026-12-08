@@ -7,6 +7,7 @@ import digital.vmstudio.code.core.common.net.NetworkMonitor
 import digital.vmstudio.code.core.common.preferences.ThemePreference
 import digital.vmstudio.code.core.common.preferences.UserPreferences
 import digital.vmstudio.code.core.common.preferences.UserPreferencesRepository
+import digital.vmstudio.code.core.ssh.selection.ServerSelectionResolver
 import digital.vmstudio.code.core.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -37,9 +38,9 @@ sealed interface MainUiState {
 class MainViewModel @Inject constructor(
     preferencesRepository: UserPreferencesRepository,
     networkMonitor: NetworkMonitor,
-    projectHubClient: digital.vmstudio.code.core.project.VmProjectHubClient,
     serverRepository: digital.vmstudio.code.core.ssh.repository.ServerRepository,
     connectionManager: digital.vmstudio.code.core.ssh.connection.SshConnectionManager,
+    serverSelectionResolver: ServerSelectionResolver,
 ) : ViewModel() {
 
     init {
@@ -64,17 +65,15 @@ class MainViewModel @Inject constructor(
                     }
                 }
 
-                // 2. Zero-config companion master key ensures background hub sync always runs
-                projectHubClient.syncHubCredentialsAndVps()
-                projectHubClient.syncUniversalProjects()
-                projectHubClient.syncAllChatsFromServer()
-
+                // Cloud synchronization is explicit from the Connectors/Projects screens.
+                // Startup must not provision servers or perform remote Hub operations.
                 val currentPrefs = preferencesRepository.preferences.first()
                 if (currentPrefs.vpsAutoConnectEnabled) {
                     val servers = serverRepository.servers.first()
-                    val targetServerId = currentPrefs.autoConnectServerId?.takeIf { id -> servers.any { it.id == id } }
-                        ?: servers.firstOrNull { it.host.contains("vmstudio", ignoreCase = true) || it.host == digital.vmstudio.code.core.common.preferences.UserPreferences.SOVEREIGN_VPS_HOST }?.id
-                        ?: servers.firstOrNull()?.id
+                    val targetServerId = serverSelectionResolver.select(
+                        servers = servers,
+                        autoConnectServerId = currentPrefs.autoConnectServerId,
+                    ).server?.id
 
                     if (targetServerId != null) {
                         connectionManager.session(targetServerId)

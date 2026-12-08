@@ -83,16 +83,28 @@ class PhoneShadowCache @Inject constructor() {
         content: String,
         remoteMtimeSeconds: Long = 0L,
     ) {
-        if (cache.size >= MAX_ENTRIES) {
-            // Evict oldest 20% entries when memory limit is reached
-            val oldest = cache.entries.sortedBy { it.value.timestamp }.take(MAX_ENTRIES / 5)
-            oldest.forEach { cache.remove(it.key) }
+        val incomingBytes = content.length.toLong()
+        var currentBytes = cache.values.sumOf { it.sizeBytes }
+        if (cache.size >= MAX_ENTRIES || currentBytes + incomingBytes > MAX_TOTAL_BYTES) {
+            // Evict oldest entries until both count and byte budget are within limits
+            val sorted = cache.entries.sortedBy { it.value.timestamp }
+            val minEvict = (MAX_ENTRIES / 5).coerceAtLeast(1)
+            var evicted = 0
+            for (entry in sorted) {
+                if (evicted >= minEvict && cache.size < MAX_ENTRIES && currentBytes + incomingBytes <= MAX_TOTAL_BYTES) {
+                    break
+                }
+                if (cache.remove(entry.key) != null) {
+                    currentBytes -= entry.value.sizeBytes
+                    evicted++
+                }
+            }
         }
         cache[key(serverId, path)] = ShadowCacheEntry(
             content = content,
             timestamp = System.currentTimeMillis(),
             remoteMtimeSeconds = remoteMtimeSeconds,
-            sizeBytes = content.length.toLong(),
+            sizeBytes = incomingBytes,
         )
     }
 
@@ -110,7 +122,8 @@ class PhoneShadowCache @Inject constructor() {
      * Invalidates all files under a directory prefix or for a given server.
      */
     fun invalidatePrefix(serverId: String, dirPrefix: String) {
-        val prefix = "$serverId:${dirPrefix.trimEnd('/')}/"
+        val normalized = dirPrefix.trim().replace('\\', '/').trimEnd('/')
+        val prefix = "$serverId:$normalized/"
         val keysToRemove = cache.keys.filter { it.startsWith(prefix) }
         keysToRemove.forEach { cache.remove(it) }
     }
@@ -130,6 +143,7 @@ class PhoneShadowCache @Inject constructor() {
     companion object {
         private const val TAG = "PhoneShadowCache"
         private const val MAX_ENTRIES = 256
+        private const val MAX_TOTAL_BYTES = 16L * 1024 * 1024
         private const val DEFAULT_FRESHNESS_MILLIS = 90_000L // 90 seconds
     }
 }

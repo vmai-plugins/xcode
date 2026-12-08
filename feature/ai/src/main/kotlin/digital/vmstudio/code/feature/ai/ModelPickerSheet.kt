@@ -48,6 +48,8 @@ import androidx.compose.ui.unit.dp
 import digital.vmstudio.code.core.ai.omniroute.OmniRouteModels
 import digital.vmstudio.code.core.ui.theme.VmTheme
 
+private val WHITESPACE_REGEX = Regex("\\s+")
+
 /** The chip's text: a gateway id's last part, so `auto/best-coding` reads `best-coding`. */
 internal fun modelChipLabel(selectedModel: String): String =
     selectedModel.substringAfterLast('/').ifBlank { "Select model" }
@@ -57,7 +59,7 @@ internal fun modelChipLabel(selectedModel: String): String =
  * An id that starts with the first word comes first, so "gem" finds `gemini-…` before `…-gemma`.
  */
 internal fun filterModels(ids: List<String>, query: String): List<String> {
-    val words = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    val words = query.trim().lowercase().split(WHITESPACE_REGEX).filter { it.isNotEmpty() }
     if (words.isEmpty()) return ids
     val matches = ids.filter { id -> words.all { id.lowercase().contains(it) } }
     return matches.sortedBy { id ->
@@ -166,17 +168,17 @@ private fun ModelPickerSheet(
     }
 
     val effectiveFilter = if (query.isNotBlank() && filter == ModelFilter.SMART) ModelFilter.ALL else filter
-    val rawGroups = groupModels(visibleGatewayModels(omniModels.ids, omniModels.freeIds, query, effectiveFilter))
-    val groups = remember(rawGroups) {
-        rawGroups.sortedBy { (vendor, _) ->
-            when (vendor) {
-                "auto" -> "00_auto"
-                "other" -> "01_combos"
-                "antigravity", "agy" -> "02_$vendor"
-                "groq", "g4f-groq" -> "03_$vendor"
-                else -> "10_${vendor.orEmpty()}"
+    val groups = remember(omniModels.ids, omniModels.freeIds, query, effectiveFilter) {
+        groupModels(visibleGatewayModels(omniModels.ids, omniModels.freeIds, query, effectiveFilter))
+            .sortedBy { (vendor, _) ->
+                when (vendor) {
+                    "auto" -> "00_auto"
+                    "other" -> "01_combos"
+                    "antigravity", "agy" -> "02_$vendor"
+                    "groq", "g4f-groq" -> "03_$vendor"
+                    else -> "10_${vendor.orEmpty()}"
+                }
             }
-        }
     }
     val smartCount = remember(omniModels.ids) { omniModels.ids.count(::isSmartRouteModel) }
     val freeCount = remember(omniModels.ids, omniModels.freeIds) {

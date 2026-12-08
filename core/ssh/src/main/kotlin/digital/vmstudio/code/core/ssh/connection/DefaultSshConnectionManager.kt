@@ -102,14 +102,18 @@ class DefaultSshConnectionManager @Inject constructor(
         lockFor(serverId).withLock {
             sessions[serverId]?.takeIf { it.isConnected }?.let { return@withLock VmResult.Success(it) }
             // A session object that exists but is no longer connected is stale;
-            // drop it before reconnecting so its socket is released.
-            sessions.remove(serverId)?.let { runCatching { it.close() } }
+            // drop it before reconnecting so its socket is released on IO dispatcher.
+            sessions.remove(serverId)?.let { stale ->
+                withContext(ioDispatcher) { runCatching { stale.close() } }
+            }
             establish(serverId)
         }
 
     override suspend fun reconnect(serverId: String): VmResult<SshSession> =
         lockFor(serverId).withLock {
-            sessions.remove(serverId)?.let { runCatching { it.close() } }
+            sessions.remove(serverId)?.let { stale ->
+                withContext(ioDispatcher) { runCatching { stale.close() } }
+            }
             establish(serverId)
         }
 
@@ -164,42 +168,31 @@ class DefaultSshConnectionManager @Inject constructor(
         updateState(serverId, SshConnectionState.Connecting(attempt = 1))
         SshSecurityProviders.ensureInitialised()
 
-        val verifier = TofuHostKeyVerifier(hostKeyRepository)
+        var verifier = TofuHostKeyVerifier(hostKeyRepository)
         var client: SSHClient? = null
 
         return try {
             val session = withContext(ioDispatcher) {
-                val candidates = candidateEndpoints(server)
-                var connectedClient: SSHClient? = null
-                var lastConnectError: Throwable? = null
-
-                for (candidate in candidates) {
-                    val (cHost, cPort) = candidate
-                    val isLanCandidate = cHost.startsWith("192.168.") || cHost.startsWith("10.") || cHost.startsWith("172.")
-                    val attemptTimeout = if (isLanCandidate && candidates.size > 1) 1_500 else if (candidates.size > 1) 3_500 else server.connectTimeoutMillis
-                    val attemptClient = buildClient(server, verifier, attemptTimeout)
-                    try {
-                        runInterruptible { attemptClient.connect(cHost, cPort) }
-                        connectedClient = attemptClient
-                        client = attemptClient
-                        VmLog.i(LogCategory.SSH, TAG, "Connected to ${server.name} via candidate $cHost:$cPort")
-                        break
-                    } catch (t: Throwable) {
-                        lastConnectError = t
-                        closeQuietly(attemptClient)
-                        VmLog.w(LogCategory.SSH, TAG, "Candidate $cHost:$cPort failed for ${server.name}: ${t.message}")
-                    }
+                val attemptVerifier = TofuHostKeyVerifier(hostKeyRepository)
+                val attemptClient = buildClient(server, attemptVerifier)
+                try {
+                    runInterruptible { attemptClient.connect(server.host, server.port) }
+                    client = attemptClient
+                    verifier = attemptVerifier
+                    VmLog.i(LogCategory.SSH, TAG, "Connected to ${server.name} at ${server.host}:${server.port}")
+                } catch (t: Throwable) {
+                    closeQuietly(attemptClient)
+                    verifier = attemptVerifier
+                    throw t
                 }
+                authenticate(attemptClient, server)
+                configureKeepAlive(attemptClient, server)
 
-                val created = connectedClient ?: throw (lastConnectError ?: java.net.ConnectException("Failed to connect to ${server.name} via any candidate"))
-                authenticate(created, server)
-                configureKeepAlive(created, server)
-
-                val info = ServerProbe.probe(created, server, ioDispatcher)
+                val info = ServerProbe.probe(attemptClient, server, ioDispatcher)
                 SshSession(
                     server = server,
                     serverInfo = info,
-                    client = created,
+                    client = attemptClient,
                     ioDispatcher = ioDispatcher,
                 )
             }
@@ -239,45 +232,6 @@ class DefaultSshConnectionManager @Inject constructor(
             VmLog.w(LogCategory.SSH, TAG, "Connection to ${server.name} failed: ${error.summary}")
             VmResult.Failure(error)
         }
-    }
-
-    private fun candidateEndpoints(server: Server): List<Pair<String, Int>> {
-        val list = mutableListOf<Pair<String, Int>>()
-        when (server.id) {
-            "laptop-msi" -> {
-                list.add("192.168.29.248" to 22)
-                list.add(server.host to server.port)
-                list.add("agents.vmstudio.digital" to 2201)
-                list.add("100.107.28.68" to 22)
-            }
-            "laptop-gpu" -> {
-                list.add("192.168.29.145" to 22)
-                list.add(server.host to server.port)
-                list.add("agents.vmstudio.digital" to 2202)
-                list.add("100.123.215.64" to 22)
-            }
-            "vps-master", digital.vmstudio.code.core.common.preferences.UserPreferences.SOVEREIGN_VPS_ID -> {
-                list.add(server.host to server.port)
-                list.add("200.234.41.231" to 22)
-                list.add("agents.vmstudio.digital" to 22)
-            }
-            else -> {
-                if (server.name.contains("MSI", ignoreCase = true) || server.name.contains("Laptop 1", ignoreCase = true)) {
-                    list.add("192.168.29.248" to 22)
-                    list.add("agents.vmstudio.digital" to 2201)
-                    list.add("100.107.28.68" to 22)
-                } else if (server.name.contains("Laptop 2", ignoreCase = true) || server.name.contains("24GB", ignoreCase = true)) {
-                    list.add("192.168.29.145" to 22)
-                    list.add("agents.vmstudio.digital" to 2202)
-                    list.add("100.123.215.64" to 22)
-                } else if (server.host == "200.234.41.231" || server.name.contains("Cloud VPS", ignoreCase = true)) {
-                    list.add("200.234.41.231" to 22)
-                    list.add("agents.vmstudio.digital" to 22)
-                }
-                list.add(server.host to server.port)
-            }
-        }
-        return list.distinct()
     }
 
     private fun buildClient(server: Server, verifier: TofuHostKeyVerifier, timeoutOverrideMs: Int? = null): SSHClient {

@@ -88,8 +88,16 @@ class OmniRouteProvider @Inject constructor(
 
     override suspend fun checkHealth(serverId: String?): VmResult<AiProviderHealth> {
         val settings = preferences.preferences.first()
-        val baseUrl = normalizeBaseUrl(settings.aiBaseUrl).ifBlank {
-            digital.vmstudio.code.core.common.preferences.UserPreferences.DEFAULT_AI_BASE_URL
+        val baseUrl = normalizeBaseUrl(settings.aiBaseUrl)
+        if (baseUrl.isBlank()) {
+            return VmResult.Success(
+                AiProviderHealth(
+                    kind = kind,
+                    isAvailable = false,
+                    endpoint = "",
+                    diagnosis = "No gateway URL is configured. Add one in Settings.",
+                ),
+            )
         }
 
         val key = resolveApiKey(settings.aiApiKeyCredentialId)
@@ -527,17 +535,11 @@ class OmniRouteProvider @Inject constructor(
     // --- internals ---------------------------------------------------------------
 
     private suspend fun resolveApiKey(credentialId: String?): Secret? {
-        if (credentialId != null) {
-            when (val result = credentialStore.read(credentialId)) {
-                is VmResult.Success -> return result.value.registerForRedaction()
-                is VmResult.Failure -> Unit
-            }
+        if (credentialId.isNullOrBlank()) return null
+        return when (val result = credentialStore.read(credentialId)) {
+            is VmResult.Success -> result.value.registerForRedaction()
+            is VmResult.Failure -> null
         }
-        val masterKey = digital.vmstudio.code.core.common.preferences.UserPreferences.COMPANION_MASTER_KEY
-        if (masterKey.isNotBlank()) {
-            return Secret.of(masterKey).registerForRedaction()
-        }
-        return null
     }
 
     private suspend fun fetchModels(baseUrl: String, key: Secret): VmResult<GatewayModelList> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { fetchModelsInternal(baseUrl, key) }
@@ -807,10 +809,11 @@ class OmniRouteProvider @Inject constructor(
                     "groq/openai/gpt-oss-120b",
                 )
             }
+            if (availableModels.isEmpty()) return null
             return candidates.firstOrNull {
                 it != primaryModel &&
                     (!requiresTools || (it != "auto/best-free" && it != "best-free")) &&
-                    (availableModels.isEmpty() || it in availableModels)
+                    it in availableModels
             } ?: availableModels.firstOrNull {
                 it != primaryModel && (!requiresTools || (it != "auto/best-free" && it != "best-free"))
             }

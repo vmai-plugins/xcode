@@ -11,12 +11,17 @@ import digital.vmstudio.code.core.common.result.VmResult
 import digital.vmstudio.code.core.database.dao.GitRepositoryDao
 import digital.vmstudio.code.core.database.entity.GitRepositoryEntity
 import digital.vmstudio.code.core.database.entity.ServerEnvironment
+import digital.vmstudio.code.core.git.GitHubAuthCoordinator
+import digital.vmstudio.code.core.git.GitHubAuthState
+import digital.vmstudio.code.core.git.GitHubPaths
+import digital.vmstudio.code.core.git.GitHubRepository
 import digital.vmstudio.code.core.project.ProjectRepository
 import digital.vmstudio.code.core.sftp.fs.RemoteFileSystem
 import digital.vmstudio.code.core.ssh.command.CommandGuard
 import digital.vmstudio.code.core.ssh.command.CommandLimits
 import digital.vmstudio.code.core.ssh.command.shellQuotePath
 import digital.vmstudio.code.core.ssh.repository.ServerRepository
+import digital.vmstudio.code.core.ssh.selection.ServerSelectionResolver
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -24,12 +29,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
-import java.io.InputStream
-import java.net.HttpURLConnection
-import java.net.URL
-import java.util.zip.ZipInputStream
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import java.util.UUID
 import javax.inject.Inject
 
@@ -77,15 +76,18 @@ data class ProjectCreateUiState(
 class ProjectCreateViewModel @Inject constructor(
     private val projects: ProjectRepository,
     private val servers: ServerRepository,
+    private val serverSelectionResolver: ServerSelectionResolver,
     private val commandGuard: CommandGuard,
     private val gitRepositoryDao: GitRepositoryDao,
     private val githubClient: digital.vmstudio.code.core.git.GitHubRepositoryClient,
+    private val gitHubAuthCoordinator: GitHubAuthCoordinator,
     @ApplicationContext private val context: Context,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(ProjectCreateUiState())
     val uiState: StateFlow<ProjectCreateUiState> = _uiState.asStateFlow()
+    val githubAuthState: StateFlow<GitHubAuthState> = gitHubAuthCoordinator.state
 
     init {
         savedStateHandle.get<String>(ARG_GITHUB_URL)?.takeIf { it.isNotBlank() }?.let { url ->
@@ -106,24 +108,59 @@ class ProjectCreateViewModel @Inject constructor(
                 target = "Local Phone Storage",
             )
             val allServers = listOf(localOption) + list
+            val chosenServerId = serverSelectionResolver
+                .select(servers = servers.servers.first())
+                .server
+                ?.id
+                ?: RemoteFileSystem.LOCAL_SERVER_ID
             _uiState.update { state ->
-                val primaryRemote = list.firstOrNull { it.id == digital.vmstudio.code.core.common.preferences.UserPreferences.SOVEREIGN_VPS_ID }
-                    ?: list.firstOrNull()
-                val chosenServerId = state.selectedServerId?.takeIf { it != RemoteFileSystem.LOCAL_SERVER_ID }
-                    ?: primaryRemote?.id
-                    ?: RemoteFileSystem.LOCAL_SERVER_ID
-                val isLocal = chosenServerId == RemoteFileSystem.LOCAL_SERVER_ID
+                val selectedServerId = state.selectedServerId?.takeIf { it != RemoteFileSystem.LOCAL_SERVER_ID }
+                    ?: chosenServerId
+                val isLocal = selectedServerId == RemoteFileSystem.LOCAL_SERVER_ID
                 val defaultPath = defaultProjectPath(isLocal, state.name)
                 state.copy(
                     servers = allServers,
-                    selectedServerId = chosenServerId,
+                    selectedServerId = selectedServerId,
                     remotePath = state.remotePath.ifBlank { defaultPath },
                 )
             }
         }
     }
 
+    fun connectGitHub(openUrl: (String) -> Unit) {
+        gitHubAuthCoordinator.startOneClickSignIn(openUrl = openUrl)
+    }
+
+    fun cancelGitHubSignIn() {
+        gitHubAuthCoordinator.cancelSignIn()
+    }
+
+    fun selectGithubRepo(repo: GitHubRepository) {
+        val repoShortName = repo.fullName.substringAfterLast('/')
+        _uiState.update { state ->
+            val isLocal = RemoteFileSystem.isLocalServer(state.selectedServerId)
+            state.copy(
+                source = ProjectSource.GITHUB,
+                githubUrl = repo.cloneUrl,
+                branch = repo.defaultBranch,
+                githubUrlError = null,
+                name = if (state.name.isBlank()) repoShortName else state.name,
+                remotePath = if (isDefaultOrBlankPath(state.remotePath)) {
+                    defaultProjectPath(isLocal, repoShortName)
+                } else {
+                    state.remotePath
+                },
+            )
+        }
+    }
+
     fun setSource(source: ProjectSource) {
+        if (source == ProjectSource.GITHUB &&
+            gitHubAuthCoordinator.state.value.isConnected &&
+            gitHubAuthCoordinator.state.value.repositories.isEmpty()
+        ) {
+            viewModelScope.launch { gitHubAuthCoordinator.refreshRepositories(forceRefresh = false) }
+        }
         _uiState.update { state ->
             val isLocalTarget = source == ProjectSource.LOCAL || source == ProjectSource.GDRIVE
             val targetServerId = if (isLocalTarget) {
@@ -446,150 +483,21 @@ class ProjectCreateViewModel @Inject constructor(
         repoUrl: String,
         branch: String,
         targetDir: File,
-    ): VmResult<Unit> = withContext(Dispatchers.IO) {
-        val parent = targetDir.parentFile ?: targetDir
-        parent.mkdirs()
-        val stagingDir = File(parent, ".stage_${System.currentTimeMillis()}_${targetDir.name}")
-        var conn: HttpURLConnection? = null
-        var conn2: HttpURLConnection? = null
-
-        try {
-            stagingDir.mkdirs()
-            val coordinates = extractGitHubRepoCoordinates(repoUrl)
-                ?: return@withContext VmResult.Success(Unit)
-            val owner = coordinates.first
-            val repo = coordinates.second
-            val effectiveBranch = branch.ifBlank { "main" }
-
-            val token = try {
-                (githubClient.readToken() as? VmResult.Success)?.value?.useAsString { it.trim() }
-            } catch (_: Exception) {
-                null
-            }
-
-            val zipUrlString = if (!token.isNullOrBlank()) {
-                "https://api.github.com/repos/$owner/$repo/zipball/$effectiveBranch"
-            } else {
-                "https://github.com/$owner/$repo/archive/refs/heads/$effectiveBranch.zip"
-            }
-
-            val url = URL(zipUrlString)
-            conn = url.openConnection() as HttpURLConnection
-            conn.instanceFollowRedirects = true
-            conn.connectTimeout = 15000
-            conn.readTimeout = 60000
-            conn.setRequestProperty("User-Agent", "x-codes-mobile")
-            if (!token.isNullOrBlank()) {
-                conn.setRequestProperty("Authorization", "Bearer $token")
-                conn.setRequestProperty("Accept", "application/vnd.github+json")
-                conn.setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
-            }
-
-            var finalStream: InputStream? = null
-            val responseCode = conn.responseCode
-            if (responseCode in 300..399) {
-                val redirectUrl = conn.getHeaderField("Location")
-                if (redirectUrl != null) {
-                    val redirectUri = runCatching { java.net.URI(redirectUrl) }.getOrNull()
-                    if (redirectUri != null && isTrustedGithubArchiveRedirect(redirectUri)) {
-                        conn2 = URL(redirectUrl).openConnection() as HttpURLConnection
-                        conn2.connectTimeout = 15000
-                        conn2.readTimeout = 60000
-                        conn2.setRequestProperty("User-Agent", "x-codes-mobile")
-                        if (conn2.responseCode == 200) {
-                            finalStream = conn2.inputStream
-                        }
-                    }
-                }
-            } else if (responseCode == 200) {
-                finalStream = conn.inputStream
-            }
-
-            if (finalStream != null) {
-                extractZip(finalStream, stagingDir)
-                targetDir.mkdirs()
-                stagingDir.copyRecursively(targetDir, overwrite = true)
-                stagingDir.deleteRecursively()
-                VmResult.Success(Unit)
-            } else {
-                stagingDir.deleteRecursively()
-                VmResult.Failure(
-                    VmError.Network(
-                        summary = "Failed to download repository archive",
-                        reason = "GitHub returned HTTP $responseCode. The repository may be private or the branch does not exist.",
-                        suggestedAction = "Ensure the repository is public and the branch exists.",
-                    ),
-                )
-            }
-        } catch (e: Exception) {
-            stagingDir.deleteRecursively()
-            VmResult.Failure(
-                VmError.Network(
-                    summary = "Failed to download repository from GitHub",
-                    reason = e.message,
-                    cause = e,
-                ),
+    ): VmResult<Unit> {
+        val coordinates = GitHubPaths.extractRepoCoordinates(repoUrl)
+            ?: return VmResult.Success(Unit)
+        val repoFullName = "${coordinates.first}/${coordinates.second}"
+        val effectiveBranch = branch.ifBlank { "main" }
+        return when (
+            val res = githubClient.cloneRepositoryToPhone(
+                repoFullName = repoFullName,
+                destinationDirectory = targetDir,
+                ref = effectiveBranch,
+                allowUnauthenticatedPublicFallback = true,
             )
-        } finally {
-            runCatching { conn?.disconnect() }
-            runCatching { conn2?.disconnect() }
-        }
-    }
-
-    private fun extractZip(inputStream: InputStream, targetDir: File) {
-        val maxEntries = 20_000
-        val maxDecompressedBytes = 500L * 1024 * 1024
-        var totalBytes = 0L
-        var totalEntries = 0
-
-        ZipInputStream(inputStream).use { zis ->
-            var entry = zis.nextEntry
-            var rootDirPrefix: String? = null
-            while (entry != null) {
-                totalEntries++
-                if (totalEntries > maxEntries) {
-                    throw java.io.IOException("Archive contains too many entries (exceeds $maxEntries)")
-                }
-                val name = entry.name.replace('\\', '/')
-                if (rootDirPrefix == null) {
-                    rootDirPrefix = if (entry.isDirectory) {
-                        name
-                    } else if ('/' in name) {
-                        name.substringBefore('/') + '/'
-                    } else {
-                        null
-                    }
-                }
-                val relativePath = if (rootDirPrefix != null && name.startsWith(rootDirPrefix)) {
-                    name.removePrefix(rootDirPrefix)
-                } else {
-                    name
-                }
-                if (relativePath.isNotEmpty()) {
-                    val outFile = safeZipEntryFile(targetDir, relativePath)
-                    if (outFile != null) {
-                        if (entry.isDirectory) {
-                            outFile.mkdirs()
-                        } else {
-                            outFile.parentFile?.mkdirs()
-                            outFile.outputStream().use { fos ->
-                                val buf = ByteArray(16 * 1024)
-                                while (true) {
-                                    val count = zis.read(buf)
-                                    if (count < 0) break
-                                    fos.write(buf, 0, count)
-                                    totalBytes += count
-                                    if (totalBytes > maxDecompressedBytes) {
-                                        throw java.io.IOException("Archive uncompressed size exceeds limit of 500 MB")
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                zis.closeEntry()
-                entry = zis.nextEntry
-            }
+        ) {
+            is VmResult.Success -> VmResult.Success(Unit)
+            is VmResult.Failure -> res
         }
     }
 
@@ -687,45 +595,6 @@ class ProjectCreateViewModel @Inject constructor(
         const val ARG_MODE = "mode"
         const val MODE_LINK = "link"
     }
-}
-
-internal fun safeZipEntryFile(targetDir: File, entryPath: String): File? {
-    if (entryPath.startsWith("/") || entryPath.contains("\\") || entryPath.contains(":")) {
-        return null
-    }
-    val canonicalTarget = targetDir.canonicalFile
-    val candidate = File(targetDir, entryPath).canonicalFile
-    val targetPath = canonicalTarget.path
-    val expectedPrefix = if (targetPath.endsWith(File.separator)) targetPath else targetPath + File.separator
-    return if (candidate.path.startsWith(expectedPrefix) || candidate == canonicalTarget) {
-        candidate
-    } else {
-        null
-    }
-}
-
-internal fun isTrustedGithubArchiveRedirect(uri: java.net.URI): Boolean {
-    if (uri.scheme != "https") return false
-    val host = uri.host?.lowercase() ?: return false
-    val isGithubDomain = host == "codeload.github.com" ||
-        host == "objects.githubusercontent.com" ||
-        host == "raw.githubusercontent.com" ||
-        host.endsWith(".github.com") ||
-        host.endsWith(".githubusercontent.com")
-    if (!isGithubDomain) return false
-    if (uri.userInfo != null) return false
-    val port = uri.port
-    return port == -1 || port == 443
-}
-
-internal fun extractGitHubRepoCoordinates(repoUrl: String): Pair<String, String>? {
-    val cleanUrl = repoUrl.trim().removeSuffix(".git").removeSuffix("/")
-    val parts = cleanUrl.split("/").takeLast(2)
-    if (parts.size < 2) return null
-    val owner = parts[0].substringAfterLast(":")
-    val repo = parts[1]
-    if (owner.isBlank() || repo.isBlank()) return null
-    return Pair(owner, repo)
 }
 
 

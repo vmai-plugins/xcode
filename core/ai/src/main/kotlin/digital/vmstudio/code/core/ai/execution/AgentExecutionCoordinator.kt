@@ -19,25 +19,31 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.onCompletion
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Manages active AI agent executions across conversations in a process-wide singleton scope.
+ * Manages active AI agent executions and follow-up queues across conversations
+ * in a process-wide singleton scope.
  *
- * This decouples agent execution from transient screen ViewModels so that switching
- * chats, navigating tabs, or backgrounding the app does not abort or interrupt
- * in-flight runs.
+ * This decouples agent execution and follow-up turns from transient screen ViewModels
+ * so that switching chats, navigating tabs, or backgrounding the app never aborts
+ * or interrupts in-flight or queued runs.
  */
 @Singleton
 class AgentExecutionCoordinator @Inject constructor(
@@ -48,8 +54,48 @@ class AgentExecutionCoordinator @Inject constructor(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val activeRuns = ConcurrentHashMap<String, ActiveRun>()
+    private val queuedByConversation = HashMap<String, ArrayDeque<QueuedExecution>>()
+
     private val _runningConversations = MutableStateFlow<Set<String>>(emptySet())
     val runningConversations: StateFlow<Set<String>> = _runningConversations.asStateFlow()
+
+    private val _activeRunIds = MutableStateFlow<Map<String, String>>(emptyMap())
+    val activeRunIds: StateFlow<Map<String, String>> = _activeRunIds.asStateFlow()
+
+    private val _queuedRuns = MutableStateFlow<Map<String, List<QueuedPromptItem>>>(emptyMap())
+    val queuedRuns: StateFlow<Map<String, List<QueuedPromptItem>>> = _queuedRuns.asStateFlow()
+
+    data class QueuedPromptItem(
+        val id: String,
+        val conversationId: String,
+        val prompt: String,
+        val attachmentCount: Int = 0,
+    )
+
+    class ExecutionHandle internal constructor(
+        private val taskIdRef: AtomicReference<String?>,
+        val emitEvent: suspend (AgentEvent) -> Unit,
+    ) {
+        fun bindTaskId(taskId: String?) {
+            taskIdRef.set(taskId)
+        }
+    }
+
+    private data class QueuedExecution(
+        val item: QueuedPromptItem,
+        val runner: suspend (ExecutionHandle) -> Unit,
+    )
+
+    data class AttachedRun(
+        val runId: String,
+        val snapshot: ActiveRunSnapshot,
+        val events: Flow<AgentEvent>,
+    )
+
+    data class EnqueueResult(
+        val startedImmediately: Boolean,
+        val attached: AttachedRun?,
+    )
 
     data class ActiveRunSnapshot(
         val conversationId: String,
@@ -62,19 +108,25 @@ class AgentExecutionCoordinator @Inject constructor(
 
     data class ActiveRun(
         val conversationId: String,
-        val taskId: String?,
+        val taskIdRef: AtomicReference<String?>,
         val prompt: String,
         val job: Job,
         val events: MutableSharedFlow<AgentEvent>,
         val lastEvent: AtomicReference<AgentEvent?>,
+        val runId: String = UUID.randomUUID().toString(),
         val accumulatedText: java.lang.StringBuilder = java.lang.StringBuilder(),
         val accumulatedReasoning: java.lang.StringBuilder = java.lang.StringBuilder(),
         val runningTools: ConcurrentHashMap<String, AgentEvent.ToolStarted> = ConcurrentHashMap(),
+        val subscribers: MutableSet<Channel<AgentEvent>> = mutableSetOf(),
+        @Volatile var finished: Boolean = false,
+        @Volatile var explicitlyStopped: Boolean = false,
     ) {
+        val taskId: String? get() = taskIdRef.get()
+
         fun snapshot(): ActiveRunSnapshot = synchronized(this) {
             ActiveRunSnapshot(
                 conversationId = conversationId,
-                taskId = taskId,
+                taskId = taskIdRef.get(),
                 prompt = prompt,
                 streamingText = accumulatedText.toString(),
                 reasoningText = accumulatedReasoning.toString().takeIf { it.isNotBlank() },
@@ -91,12 +143,108 @@ class AgentExecutionCoordinator @Inject constructor(
     fun getActiveRunSnapshot(conversationId: String): ActiveRunSnapshot? =
         activeRuns[conversationId]?.snapshot()
 
+    /**
+     * Atomically captures the current in-flight snapshot and registers a dedicated
+     * buffered channel before returning, guaranteeing no event emitted during screen
+     * switch / restoration is ever lost.
+     */
+    fun attach(conversationId: String): AttachedRun? {
+        val activeRun = activeRuns[conversationId] ?: return null
+        return attachToRun(activeRun)
+    }
+
+    private fun attachToRun(activeRun: ActiveRun): AttachedRun? = synchronized(activeRun) {
+        if (activeRun.finished) {
+            null
+        } else {
+            val channel = Channel<AgentEvent>(
+                capacity = 1024,
+                onBufferOverflow = BufferOverflow.DROP_OLDEST,
+            )
+            activeRun.subscribers.add(channel)
+            val snapshot = activeRun.snapshot()
+            val flow = channel.receiveAsFlow().onCompletion {
+                synchronized(activeRun) {
+                    activeRun.subscribers.remove(channel)
+                }
+                channel.close()
+            }
+            AttachedRun(
+                runId = activeRun.runId,
+                snapshot = snapshot,
+                events = flow,
+            )
+        }
+    }
+
     fun submitRun(
         conversationId: String,
         taskId: String?,
         prompt: String,
         runner: suspend (emitEvent: suspend (AgentEvent) -> Unit) -> Unit,
     ): SharedFlow<AgentEvent> {
+        val run = synchronized(activeRuns) {
+            launchRunLocked(conversationId, AtomicReference(taskId), prompt) { handle ->
+                runner(handle.emitEvent)
+            }
+        }
+        return run.events.asSharedFlow()
+    }
+
+    /**
+     * Starts [runner] immediately inside `activeRuns` when [conversationId] is idle (returning
+     * an atomically attached [AttachedRun]), or appends it to [queuedRuns] to execute automatically
+     * after the active run finishes—even if the user switches chats.
+     */
+    fun enqueueOrStart(
+        conversationId: String,
+        id: String,
+        prompt: String,
+        attachmentCount: Int = 0,
+        runner: suspend (ExecutionHandle) -> Unit,
+    ): EnqueueResult = synchronized(activeRuns) {
+        val active = activeRuns.containsKey(conversationId)
+        val hasQueue = queuedByConversation[conversationId]?.isNotEmpty() == true
+        if (!active && !hasQueue) {
+            val created = launchRunLocked(conversationId, AtomicReference(null), prompt, runner)
+            EnqueueResult(startedImmediately = true, attached = attachToRun(created))
+        } else {
+            val queue = queuedByConversation.getOrPut(conversationId) { ArrayDeque() }
+            queue.addLast(QueuedExecution(QueuedPromptItem(id, conversationId, prompt, attachmentCount), runner))
+            updateQueueStateLocked()
+            EnqueueResult(startedImmediately = false, attached = null)
+        }
+    }
+
+    fun removeQueued(conversationId: String, queuedId: String) {
+        synchronized(activeRuns) {
+            val queue = queuedByConversation[conversationId] ?: return
+            val removed = queue.removeAll { it.item.id == queuedId }
+            if (queue.isEmpty()) queuedByConversation.remove(conversationId)
+            if (removed) updateQueueStateLocked()
+        }
+    }
+
+    /**
+     * Cancels the currently active turn for [conversationId] (while preserving any other queued turns)
+     * and launches the targeted queued turn immediately in coordinator scope.
+     */
+    fun steerNow(conversationId: String, queuedId: String): AttachedRun? = synchronized(activeRuns) {
+        val queue = queuedByConversation[conversationId] ?: return@synchronized null
+        val match = queue.firstOrNull { it.item.id == queuedId } ?: return@synchronized null
+        queue.remove(match)
+        if (queue.isEmpty()) queuedByConversation.remove(conversationId)
+        updateQueueStateLocked()
+        val run = launchRunLocked(conversationId, AtomicReference(null), match.item.prompt, match.runner)
+        attachToRun(run)
+    }
+
+    private fun launchRunLocked(
+        conversationId: String,
+        taskIdRef: AtomicReference<String?>,
+        prompt: String,
+        runner: suspend (ExecutionHandle) -> Unit,
+    ): ActiveRun {
         VmLog.d(LogCategory.AI, TAG, "Starting execution in conversation $conversationId: ${prompt.take(60)}")
 
         val eventFlow = MutableSharedFlow<AgentEvent>(
@@ -108,42 +256,54 @@ class AgentExecutionCoordinator @Inject constructor(
 
         lateinit var activeRun: ActiveRun
 
+        val handle = ExecutionHandle(taskIdRef) { event ->
+            val persistBeforeBroadcast = event is AgentEvent.AssistantMessage ||
+                event is AgentEvent.Reasoning ||
+                event is AgentEvent.ToolStarted ||
+                event is AgentEvent.ToolFinished
+            if (persistBeforeBroadcast) {
+                conversations.record(conversationId, event)
+            }
+            synchronized(activeRun) {
+                when (event) {
+                    is AgentEvent.AssistantDelta -> activeRun.accumulatedText.append(event.text)
+                    is AgentEvent.Reasoning -> {
+                        if (activeRun.accumulatedReasoning.isNotEmpty()) activeRun.accumulatedReasoning.append("\n")
+                        activeRun.accumulatedReasoning.append(event.text)
+                    }
+                    is AgentEvent.ToolStarted -> activeRun.runningTools[event.toolUseId] = event
+                    is AgentEvent.ToolFinished -> activeRun.runningTools.remove(event.toolUseId)
+                    is AgentEvent.AssistantMessage -> {
+                        // Authoritative reply is persisted to Room immediately; clear streaming
+                        // buffer so a multi-turn tool loop doesn't duplicate previous turn text.
+                        activeRun.accumulatedText.setLength(0)
+                    }
+                    is AgentEvent.Completed, is AgentEvent.Failed -> {
+                        activeRun.runningTools.clear()
+                    }
+                    else -> Unit
+                }
+                lastEvent.set(event)
+                eventFlow.tryEmit(event)
+                activeRun.subscribers.forEach { subscriber -> subscriber.trySend(event) }
+            }
+            if (!persistBeforeBroadcast) {
+                conversations.record(conversationId, event)
+            }
+            taskIdRef.get()?.let { applyTaskEvent(it, event) }
+        }
+
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                runner { event ->
-                    synchronized(activeRun) {
-                        when (event) {
-                            is AgentEvent.AssistantDelta -> activeRun.accumulatedText.append(event.text)
-                            is AgentEvent.Reasoning -> {
-                                if (activeRun.accumulatedReasoning.isNotEmpty()) activeRun.accumulatedReasoning.append("\n")
-                                activeRun.accumulatedReasoning.append(event.text)
-                            }
-                            is AgentEvent.ToolStarted -> activeRun.runningTools[event.toolUseId] = event
-                            is AgentEvent.ToolFinished -> activeRun.runningTools.remove(event.toolUseId)
-                            is AgentEvent.AssistantMessage -> {
-                                // Authoritative reply is persisted to Room immediately; clear streaming
-                                // buffer so a multi-turn tool loop doesn't duplicate previous turn text.
-                                activeRun.accumulatedText.setLength(0)
-                            }
-                            is AgentEvent.Completed, is AgentEvent.Failed -> {
-                                activeRun.runningTools.clear()
-                            }
-                            else -> Unit
-                        }
-                    }
-                    lastEvent.set(event)
-                    eventFlow.tryEmit(event)
-                    conversations.record(conversationId, event)
-                    taskId?.let { applyTaskEvent(it, event) }
-                }
+                runner(handle)
             } catch (cancelled: CancellationException) {
                 withContext(NonCancellable) {
-                    taskId?.let { tasks.cancel(it) }
+                    taskIdRef.get()?.let { tasks.cancel(it) }
                 }
                 throw cancelled
             } catch (failure: Throwable) {
                 VmLog.e(LogCategory.AI, TAG, "Execution failed in conversation $conversationId: ${failure.message}", failure)
-                taskId?.let { tasks.fail(it, failure.message ?: "The run failed") }
+                taskIdRef.get()?.let { tasks.fail(it, failure.message ?: "The run failed") }
                 val errorEvent = AgentEvent.Failed(
                     VmError.Ai(
                         summary = "The run failed",
@@ -151,36 +311,71 @@ class AgentExecutionCoordinator @Inject constructor(
                         cause = failure,
                     ),
                 )
-                lastEvent.set(errorEvent)
-                eventFlow.tryEmit(errorEvent)
+                synchronized(activeRun) {
+                    activeRun.runningTools.clear()
+                    lastEvent.set(errorEvent)
+                    eventFlow.tryEmit(errorEvent)
+                    activeRun.subscribers.forEach { subscriber -> subscriber.trySend(errorEvent) }
+                }
                 conversations.record(conversationId, errorEvent)
             } finally {
-                val wasActiveRun = activeRuns.remove(conversationId, activeRun)
-                if (wasActiveRun) {
-                    updateState()
+                synchronized(activeRun) {
+                    activeRun.finished = true
+                    activeRun.subscribers.forEach { subscriber -> subscriber.close() }
+                    activeRun.subscribers.clear()
+                }
+                var shouldStopService = false
+                synchronized(activeRuns) {
+                    val wasActiveRun = activeRuns.remove(conversationId, activeRun)
+                    if (wasActiveRun) {
+                        if (!activeRun.explicitlyStopped) {
+                            val queue = queuedByConversation[conversationId]
+                            val nextQueued = queue?.removeFirstOrNull()
+                            if (queue != null && queue.isEmpty()) {
+                                queuedByConversation.remove(conversationId)
+                            }
+                            if (nextQueued != null) {
+                                updateQueueStateLocked()
+                                launchRunLocked(
+                                    conversationId = conversationId,
+                                    taskIdRef = AtomicReference(null),
+                                    prompt = nextQueued.item.prompt,
+                                    runner = nextQueued.runner,
+                                )
+                            }
+                        }
+                        updateStateLocked()
+                        shouldStopService = activeRuns.isEmpty()
+                    }
                 }
                 wakeLockManager.release()
-                if (wasActiveRun && activeRuns.isEmpty()) notifyServiceStop()
+                if (shouldStopService) notifyServiceStop()
             }
         }
 
-        activeRun = ActiveRun(conversationId, taskId, prompt, job, eventFlow, lastEvent)
-        synchronized(activeRuns) {
-            activeRuns[conversationId]?.job?.cancel()
-            activeRuns[conversationId] = activeRun
-            updateState()
-            wakeLockManager.acquire()
-            notifyServiceStart()
-            job.start()
+        activeRun = ActiveRun(conversationId, taskIdRef, prompt, job, eventFlow, lastEvent)
+        activeRuns[conversationId]?.let { previous ->
+            previous.explicitlyStopped = true
+            previous.job.cancel()
         }
-        return eventFlow.asSharedFlow()
+        activeRuns[conversationId] = activeRun
+        updateStateLocked()
+        wakeLockManager.acquire()
+        notifyServiceStart()
+        job.start()
+        return activeRun
     }
 
-    fun stopRun(conversationId: String) {
+    fun stopRun(conversationId: String, clearQueue: Boolean = true) {
         synchronized(activeRuns) {
             val run = activeRuns.remove(conversationId)
+            run?.explicitlyStopped = true
             run?.job?.cancel()
-            updateState()
+            if (clearQueue) {
+                queuedByConversation.remove(conversationId)
+                updateQueueStateLocked()
+            }
+            updateStateLocked()
             if (activeRuns.isEmpty()) {
                 notifyServiceStop()
             }
@@ -189,15 +384,25 @@ class AgentExecutionCoordinator @Inject constructor(
 
     fun stopAll() {
         synchronized(activeRuns) {
-            activeRuns.values.forEach { it.job.cancel() }
+            activeRuns.values.forEach {
+                it.explicitlyStopped = true
+                it.job.cancel()
+            }
             activeRuns.clear()
-            updateState()
+            queuedByConversation.clear()
+            updateQueueStateLocked()
+            updateStateLocked()
             notifyServiceStop()
         }
     }
 
-    private fun updateState() {
+    private fun updateStateLocked() {
         _runningConversations.value = activeRuns.keys.toSet()
+        _activeRunIds.value = activeRuns.mapValues { it.value.runId }
+    }
+
+    private fun updateQueueStateLocked() {
+        _queuedRuns.value = queuedByConversation.mapValues { (_, queue) -> queue.map { it.item } }
     }
 
     private suspend fun applyTaskEvent(taskId: String, event: AgentEvent) {
