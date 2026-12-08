@@ -96,7 +96,7 @@ class ApkInstaller @Inject constructor(
                     packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0)
                 }
             }.getOrNull()
-            return basicInfo == null || basicInfo.packageName == context.packageName
+            return basicInfo != null && basicInfo.packageName == context.packageName
         }
 
         return archiveCertificates.toSet() == installedCertificates.toSet()

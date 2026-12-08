@@ -182,12 +182,12 @@ fun BrowserScreen(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                         )
                         settings.apply {
-                            javaScriptEnabled = true
+                            javaScriptEnabled = false
                             domStorageEnabled = true
                             loadsImagesAutomatically = true
                             useWideViewPort = true
                             loadWithOverviewMode = true
-                            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                             setSupportZoom(true)
                             builtInZoomControls = true
                             displayZoomControls = false
@@ -294,7 +294,7 @@ private fun normalizeBrowserUrl(rawUrl: String): String {
     return when {
         trimmed.isBlank() -> "about:blank"
         trimmed.startsWith("http://") || trimmed.startsWith("https://") ||
-            trimmed.startsWith("about:") -> trimmed
+            trimmed.startsWith("about:blank", ignoreCase = true) -> "about:blank"
         else -> "https://$trimmed"
     }
 }

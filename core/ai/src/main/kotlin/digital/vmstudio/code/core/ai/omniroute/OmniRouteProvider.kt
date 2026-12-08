@@ -601,7 +601,12 @@ class OmniRouteProvider @Inject constructor(
         key: Secret,
         preferredModel: String? = null,
     ): OmniRouteDialect {
-        val probeModel = preferredModel?.takeIf { it.isNotBlank() } ?: "probe"
+        // Use a generic probe model for dialect detection. The purpose of this
+        // probe is only to determine which API dialect the gateway speaks (OpenAI
+        // vs Anthropic), not to validate a specific model. Using the user's
+        // selected model here would fail if that model isn't in the gateway's
+        // catalog (e.g., "mistral/codestral-latest" not found).
+        val probeModel = "probe"
         suspend fun probe(dialect: OmniRouteDialect): Boolean {
             val body = buildJsonObject {
                 put("model", probeModel)
@@ -630,11 +635,14 @@ class OmniRouteProvider @Inject constructor(
             }
         }
 
-        val dialectsToProbe = if (probeModel.contains("claude", ignoreCase = true) ||
-            probeModel.contains("anthropic", ignoreCase = true)
+        val dialectsToProbe = if (preferredModel != null &&
+            (preferredModel.contains("claude", ignoreCase = true) ||
+             preferredModel.contains("anthropic", ignoreCase = true))
         ) {
+            // If the user's model hints at Anthropic, probe that dialect first
             listOf(OmniRouteDialect.ANTHROPIC_MESSAGES, OmniRouteDialect.OPENAI_CHAT)
         } else {
+            // Default: probe OpenAI first (more common)
             listOf(OmniRouteDialect.OPENAI_CHAT, OmniRouteDialect.ANTHROPIC_MESSAGES)
         }
 

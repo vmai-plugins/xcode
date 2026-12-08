@@ -14,7 +14,7 @@ import digital.vmstudio.code.core.database.entity.ServerEnvironment
 import digital.vmstudio.code.core.sftp.fs.RemoteFileSystem
 import digital.vmstudio.code.core.ssh.command.CommandLimits
 import digital.vmstudio.code.core.ssh.command.shellQuotePath
-import digital.vmstudio.code.core.ssh.connection.SshConnectionManager
+import digital.vmstudio.code.core.ssh.command.CommandGuard
 import digital.vmstudio.code.core.ssh.repository.ServerRepository
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
@@ -43,7 +43,7 @@ import javax.inject.Singleton
  */
 @Singleton
 class OmniRouteBackgroundRunner @Inject constructor(
-    private val connectionManager: SshConnectionManager,
+    private val commandGuard: CommandGuard,
     private val remoteFileSystem: RemoteFileSystem,
     private val serverRepository: ServerRepository,
     private val omniRoute: OmniRouteProvider,
@@ -217,8 +217,8 @@ class OmniRouteBackgroundRunner @Inject constructor(
     }
 
     private suspend fun execute(serverId: String, command: String): VmResult<String> =
-        connectionManager.withSession(serverId) { session ->
-            when (val result = session.execute(command, CommandLimits.QUICK)) {
+        run {
+            when (val result = commandGuard.run(serverId, command, CommandLimits.QUICK, requestedByAgent = true)) {
                 is VmResult.Failure -> result
                 // A command that ran but failed (a missing folder for `cd`, a refused
                 // mkdir) used to count as success: the run was reported as started

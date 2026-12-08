@@ -38,6 +38,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.RequestBody.Companion.toRequestBody
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -970,7 +971,6 @@ class VmProjectHubClient @Inject constructor(
     suspend fun fetchClusterNodes(): VmResult<List<ClusterNode>> = withContext(ioDispatcher) {
         val hubKey = getEffectiveHubKey() ?: return@withContext VmResult.Failure(VmError.Authentication("Device is not paired with VM Project Hub. Enter your Hub Pairing Key in Connectors."))
         val baseUrl = getEffectiveHubBaseUrl().replace("/xcodes/v1", "/vmpj/v1")
-
         val request = Request.Builder()
             .url("$baseUrl/cluster/nodes")
             .header("X-VMPJ-Key", hubKey)
@@ -1025,45 +1025,9 @@ class VmProjectHubClient @Inject constructor(
             emptyMap()
         }
 
-        // If no nodes from network, fallback to sovereign cluster defaults
-        val effectiveNodes = if (nodes.isNotEmpty()) nodes else listOf(
-            ClusterNode(
-                id = "laptop-msi",
-                name = "Laptop 1 (MSI Orchestrator)",
-                specs = "8GB RAM",
-                ip = "192.168.29.248",
-                tailscaleIp = "100.107.28.68",
-                role = "Dev Agent & Monitoring",
-                status = "online",
-                ollamaReady = false,
-                latencyMs = 0L,
-                lastSeen = System.currentTimeMillis() / 1000,
-            ),
-            ClusterNode(
-                id = "laptop-gpu",
-                name = "Laptop 2 (High-Compute Node)",
-                specs = "24GB RAM + 6GB GPU",
-                ip = "192.168.29.145",
-                tailscaleIp = "",
-                role = "Local AI Inference & Build Acceleration",
-                status = "online",
-                ollamaReady = true,
-                latencyMs = 3L,
-                lastSeen = System.currentTimeMillis() / 1000,
-            ),
-            ClusterNode(
-                id = "vps-master",
-                name = "VPS Master (24/7 Backbone)",
-                specs = "8GB RAM (Always-On)",
-                ip = "200.234.41.231",
-                tailscaleIp = "",
-                role = "24/7 Autonomous Task Queue & Storage",
-                status = "online",
-                ollamaReady = false,
-                latencyMs = 65L,
-                lastSeen = System.currentTimeMillis() / 1000,
-            ),
-        )
+        // Never invent reachable infrastructure after discovery failure.
+        // An empty result is truthful; callers may retry discovery explicitly.
+        val effectiveNodes = nodes
 
         for (node in effectiveNodes) {
             if (node.id.isBlank() || node.id == "unknown") continue
@@ -1155,6 +1119,11 @@ class VmProjectHubClient @Inject constructor(
             }
         }
     }
+
+    private fun isFirstPartyHub(raw: String): Boolean = runCatching {
+        val host = raw.trim().toHttpUrlOrNull()?.host?.lowercase() ?: return@runCatching false
+        host == "vmstudio.digital" || host.endsWith(".vmstudio.digital")
+    }.getOrDefault(false)
 
     companion object {
         const val HUB_BASE_URL = UserPreferences.DEFAULT_HUB_BASE_URL

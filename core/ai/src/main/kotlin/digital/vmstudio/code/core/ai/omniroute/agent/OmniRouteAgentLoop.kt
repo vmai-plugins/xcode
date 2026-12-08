@@ -1504,8 +1504,6 @@ class OmniRouteAgentLoop @Inject constructor(
                 ToolOutcome(details, isError = false)
             }
             is VmResult.Failure -> ToolOutcome("Failed to sync phone repository to GitHub: ${result.error.summaryWithReason()}", isError = true)
-        }
-    }
 
     private suspend fun mcpCall(call: OmniRouteToolCall, workingDirectory: String): ToolOutcome {
         val argsObj = parseArgumentsObject(call.argumentsJson)
