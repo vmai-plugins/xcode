@@ -134,6 +134,10 @@ internal fun ModernComposer(
     onEditDirectory: () -> Unit,
     availableProjects: List<Project> = emptyList(),
     githubRepositories: List<GitHubRepository> = emptyList(),
+    availableServers: List<ChatServerOption> = emptyList(),
+    onPinGitHubRepo: ((GitHubRepository) -> Unit)? = null,
+    onPinProject: ((Project) -> Unit)? = null,
+    onRefreshGitHub: (() -> Unit)? = null,
     onSend: (String) -> Unit,
     onSendInBackground: (String, () -> Unit) -> Unit,
     onStop: () -> Unit,
@@ -546,10 +550,11 @@ internal fun ModernComposer(
 
         var showDevToolsPills by remember { mutableStateOf(false) }
 
-        // Minimal Gemini / Claude / VS Code Copilot top selector chips (Model & Mode)
+        // Minimal Gemini / Claude / VS Code Copilot top selector chips (Model, Context & Mode)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 6.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -562,6 +567,48 @@ internal fun ModernComposer(
                 onModelChange = onModelChange,
                 onSync = onSyncModels,
             )
+            if (workingDirectory.isNotBlank()) {
+                val isGitHubContext = workingDirectory.startsWith("/github/")
+                val contextLabel = if (isGitHubContext) {
+                    "🐙 ${workingDirectory.removePrefix("/github/").trim('/')}"
+                } else {
+                    "📁 ${workingDirectory.trimEnd('/').substringAfterLast('/').ifBlank { "~" }}"
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (isGitHubContext) {
+                        MaterialTheme.colorScheme.tertiary.copy(alpha = 0.14f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        if (isGitHubContext) {
+                            MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f)
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                        },
+                    ),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showMentionSheet = true
+                        },
+                ) {
+                    Text(
+                        text = contextLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (isGitHubContext) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .widthIn(max = 156.dp)
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
+            }
             if (permissionMode.changesThings()) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -571,6 +618,8 @@ internal fun ModernComposer(
                         text = "⚡ ${permissionMode.chatLabel()}",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = VmTheme.colors.warning,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                     )
                 }
@@ -584,6 +633,8 @@ internal fun ModernComposer(
                         text = "👥 ${squadPreset.title}",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                     )
                 }
@@ -616,6 +667,8 @@ internal fun ModernComposer(
                         text = if (showDevToolsPills) "Actions ▴" else "Actions ▾",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = if (showDevToolsPills) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
             }
@@ -777,6 +830,7 @@ internal fun ModernComposer(
         ProjectMentionSheet(
             availableProjects = availableProjects,
             githubRepositories = githubRepositories,
+            availableServers = availableServers,
             onSelectMention = { token ->
                 val formatted = if (token.contains(" ")) "@\"$token\" " else "@$token "
                 val cur = textState.text
@@ -792,6 +846,10 @@ internal fun ModernComposer(
                 textState.text = updated
                 showMentionSheet = false
             },
+            onPinGitHubRepo = onPinGitHubRepo,
+            onPinProject = onPinProject,
+            onRefreshGitHub = onRefreshGitHub,
+            onOpenConnectors = onOpenConnectors,
             onDismiss = { showMentionSheet = false },
         )
     }

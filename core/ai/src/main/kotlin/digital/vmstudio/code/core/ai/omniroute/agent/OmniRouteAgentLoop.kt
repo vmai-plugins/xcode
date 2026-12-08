@@ -481,6 +481,10 @@ class OmniRouteAgentLoop @Inject constructor(
         add(OmniRouteTool.PLAY_STORE_STATUS)
         add(OmniRouteTool.KAGGLE_STATUS)
         add(OmniRouteTool.HUB_SYSTEM_STATUS)
+        add(OmniRouteTool.GITHUB_LIST_WORKFLOWS)
+        add(OmniRouteTool.GITHUB_LIST_RUNS)
+        add(OmniRouteTool.GITHUB_GET_RUN_JOBS)
+        add(OmniRouteTool.GITHUB_GET_JOB_LOGS)
         add(OmniRouteTool.MCP_LIST_TOOLS)
         add(OmniRouteTool.MCP_RESOURCE_READ)
         if (config.permissionMode != AgentPermissionMode.PLAN) {
@@ -489,10 +493,6 @@ class OmniRouteAgentLoop @Inject constructor(
             add(OmniRouteTool.WORDPRESS_FILE_WRITE)
             add(OmniRouteTool.KAGGLE_DISPATCH)
             add(OmniRouteTool.GITHUB_DISPATCH_ACTION)
-            add(OmniRouteTool.GITHUB_LIST_WORKFLOWS)
-            add(OmniRouteTool.GITHUB_LIST_RUNS)
-            add(OmniRouteTool.GITHUB_GET_RUN_JOBS)
-            add(OmniRouteTool.GITHUB_GET_JOB_LOGS)
             add(OmniRouteTool.GITHUB_CREATE_WORKFLOW)
             add(OmniRouteTool.GITHUB_SYNC_LOCAL)
             add(OmniRouteTool.MCP_CALL)
@@ -2568,7 +2568,12 @@ class OmniRouteAgentLoop @Inject constructor(
             append("Use ask_user to ask the user clarifying questions, prompt for setup credentials (e.g. WordPress Application Password, MCP credentials, API keys, tokens), or confirm decisions. Always provide a recommended default when asking. ")
         }
         if (gitHubRepositoryClient.hasToken()) {
-            append(" GitHub Integration: CONNECTED. You have zero-clone access to read, search, and edit GitHub repositories via '/github/<owner>/<repo>/<path>' using list_directory, read_file, grep_search, and edit_file. ")
+            append(
+                " GitHub Integration: CONNECTED (authenticated with OAuth token). " +
+                "You have zero-clone access to read, search, and edit GitHub repositories via '/github/<owner>/<repo>/<path>' using list_directory, read_file, grep_search, and edit_file, " +
+                "AND authenticated GitHub Actions/CI tools (github_list_workflows, github_list_runs, github_get_run_jobs, github_get_job_logs, github_dispatch_action, github_create_workflow, github_sync_local). " +
+                "Always use these built-in GitHub tools (passing 'repo' as 'owner/repo') instead of running unauthenticated curl or gh commands on the VPS. ",
+            )
         }
         append(
             "Antigravity Execution Contract: " +
