@@ -55,6 +55,8 @@ class ConnectorDetailViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(ConnectorDetailUiState())
     val uiState: StateFlow<ConnectorDetailUiState> = _uiState.asStateFlow()
 
+    private var activeJob: Job? = null
+
     private var observationJob: Job? = null
 
     fun load(connectorId: String) {
@@ -151,22 +153,27 @@ class ConnectorDetailViewModel @Inject constructor(
 
     fun startOneClickOAuth(openUrl: (String) -> Unit) {
         val connector = registry.find(uiState.value.connectorId.orEmpty()) ?: return
-        viewModelScope.launch {
+        activeJob?.cancel()
+        activeJob = viewModelScope.launch {
             _uiState.update { it.copy(isConfiguring = true, configResult = null, error = null) }
-            val result = connector.startOneClickOAuth(openUrl)
-            val status = if (connector.status == ConnectorStatus.CONNECTING) {
-                ConnectorStatus.CONNECTING
-            } else {
-                connector.status()
-            }
-            val refreshedFields = connector.currentFieldValues()
-            _uiState.update { current ->
-                current.copy(
-                    isConfiguring = false,
-                    configResult = result,
-                    status = status,
-                    fieldValues = current.fieldValues + refreshedFields,
-                )
+            try {
+                val result = connector.startOneClickOAuth(openUrl)
+                val status = if (connector.status == ConnectorStatus.CONNECTING) {
+                    ConnectorStatus.CONNECTING
+                } else {
+                    connector.status()
+                }
+                val refreshedFields = connector.currentFieldValues()
+                _uiState.update { current ->
+                    current.copy(
+                        isConfiguring = false,
+                        configResult = result,
+                        status = status,
+                        fieldValues = current.fieldValues + refreshedFields,
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(isConfiguring = false, error = e.message) }
             }
         }
     }
@@ -177,32 +184,42 @@ class ConnectorDetailViewModel @Inject constructor(
 
     fun testConnection() {
         val connector = registry.find(uiState.value.connectorId.orEmpty()) ?: return
-        viewModelScope.launch {
+        activeJob?.cancel()
+        activeJob = viewModelScope.launch {
             _uiState.update { it.copy(isTesting = true, testResult = null, error = null) }
-            val result = connector.testConnection()
-            val refreshedStatus = connector.status()
-            _uiState.update {
-                it.copy(
-                    isTesting = false,
-                    testResult = result,
-                    status = if (result.success) ConnectorStatus.CONNECTED else refreshedStatus.takeUnless { s -> s == ConnectorStatus.CONNECTED } ?: ConnectorStatus.ERROR,
-                )
+            try {
+                val result = connector.testConnection()
+                val refreshedStatus = connector.status()
+                _uiState.update {
+                    it.copy(
+                        isTesting = false,
+                        testResult = result,
+                        status = if (result.success) ConnectorStatus.CONNECTED else refreshedStatus.takeUnless { s -> s == ConnectorStatus.CONNECTED } ?: ConnectorStatus.ERROR,
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(isTesting = false, error = e.message) }
             }
         }
     }
 
     fun configure(settings: Map<String, String>) {
         val connector = registry.find(uiState.value.connectorId.orEmpty()) ?: return
-        viewModelScope.launch {
+        activeJob?.cancel()
+        activeJob = viewModelScope.launch {
             _uiState.update { it.copy(isConfiguring = true, configResult = null, error = null) }
-            val result = connector.configure(settings)
-            val liveStatus = connector.status()
-            _uiState.update {
-                it.copy(
-                    isConfiguring = false,
-                    configResult = result,
-                    status = if (result.success) liveStatus else ConnectorStatus.ERROR,
-                )
+            try {
+                val result = connector.configure(settings)
+                val liveStatus = connector.status()
+                _uiState.update {
+                    it.copy(
+                        isConfiguring = false,
+                        configResult = result,
+                        status = if (result.success) liveStatus else ConnectorStatus.ERROR,
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(isConfiguring = false, error = e.message) }
             }
         }
     }
@@ -231,17 +248,22 @@ class ConnectorDetailViewModel @Inject constructor(
     }
 
     fun testMcpServer(server: McpServerConfig) {
-        viewModelScope.launch {
+        activeJob?.cancel()
+        activeJob = viewModelScope.launch {
             _uiState.update { it.copy(isTesting = true, testResult = null) }
-            val res = mcpManager.testServer(server)
-            _uiState.update {
-                it.copy(
-                    isTesting = false,
-                    testResult = when (res) {
-                        is VmResult.Success -> ConnectorResult(true, "${server.name}: ${res.value.size} tool(s) discovered")
-                        is VmResult.Failure -> ConnectorResult(false, null, "${server.name}: ${res.error.displayText()}")
-                    },
-                )
+            try {
+                val res = mcpManager.testServer(server)
+                _uiState.update {
+                    it.copy(
+                        isTesting = false,
+                        testResult = when (res) {
+                            is VmResult.Success -> ConnectorResult(true, "${server.name}: ${res.value.size} tool(s) discovered")
+                            is VmResult.Failure -> ConnectorResult(false, null, "${server.name}: ${res.error.displayText()}")
+                        },
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(isTesting = false, error = e.message) }
             }
         }
     }
