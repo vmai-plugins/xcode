@@ -111,8 +111,6 @@ class ProjectsViewModel @Inject constructor(
                         error.value = res.error
                     }
                 }
-                    }
-                }
             } finally {
                 isSyncingHub.value = false
             }

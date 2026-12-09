@@ -268,7 +268,8 @@ class GitHubSettingsViewModel @Inject constructor(
                 _uiState.update { it.copy(isTestingConnection = false, connectionDiagnostics = diagnostics) }
                 if (!diagnostics.allOk) {
                     val first = diagnostics.firstFailure
-                    _uiState.update { it.copy(connectionTestError = first?.let { "Connection failed at ${it.name}: ${it.result.summary}" } ?: "Connection test failed") }
+                    val summary = (first?.result as? digital.vmstudio.code.core.git.GitHubConnectionResult.Failed)?.summary ?: "Check failed"
+                    _uiState.update { it.copy(connectionTestError = first?.let { "Connection failed at ${it.name}: $summary" } ?: "Connection test failed") }
                 }
             } catch (cancellation: CancellationException) {
                 throw cancellation

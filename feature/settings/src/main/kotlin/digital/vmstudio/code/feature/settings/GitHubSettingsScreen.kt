@@ -509,8 +509,8 @@ fun GitHubSettingsScreen(
         }
 
         // --- 3. Live GitHub Actions CI/CD Dashboard Card ---
-        if (state.hasToken && state.selectedRepo != null) {
-            val selectedRepo = state.selectedRepo
+        val selectedRepo = state.selectedRepo
+        if (state.hasToken && selectedRepo != null) {
             item {
                 Surface(
                     shape = RoundedCornerShape(18.dp),

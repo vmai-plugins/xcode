@@ -16,9 +16,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.decodeFromString
 import kotlin.runCatching
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -63,8 +63,8 @@ interface ToolApprovalGate {
     /** Suspends until the user decides. Returns true when approved, false when rejected or timed out. */
     suspend fun request(request: ToolApprovalRequest): Boolean
 
-    /** Called by the UI. Resolves the request with the given ID. */
-    fun resolve(id: String, approved: Boolean)
+    /** Called by the UI. Resolves the request with the given ID, returning true if found. */
+    fun resolve(id: String, approved: Boolean): Boolean
 
     /** Denies all outstanding requests, e.g. on shutdown/screen dismiss. */
     fun denyAllPending()
@@ -79,11 +79,17 @@ interface ToolApprovalGate {
     suspend fun loadPersisted(): Map<String, ToolApprovalRequest>
 }
 
+private val Context.toolApprovalDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "tool_approval_gate",
+)
+
 @Singleton
 class DefaultToolApprovalGate @Inject constructor(
     @ApplicationContext private val context: Context,
-    private val dataStore: DataStore<Preferences>,
 ) : ToolApprovalGate {
+
+    private val dataStore: DataStore<Preferences>
+        get() = context.toolApprovalDataStore
 
     private val _pending = MutableStateFlow<Map<String, ToolApprovalRequest>>(emptyMap())
     override val pending: StateFlow<Map<String, ToolApprovalRequest>> = _pending.asStateFlow()
@@ -143,11 +149,11 @@ class DefaultToolApprovalGate @Inject constructor(
         }
     }
 
-    override suspend fun removePersisted(requestId: String) {
+    private suspend fun removePersisted(requestId: String) {
         val existing = dataStore.data.first()[stringSetPreferencesKey(KEY_PENDING_REQUESTS)] ?: emptySet()
         val updated = existing.filterNot { raw ->
             ToolApprovalRequest.fromSerializedString(raw)?.id == requestId
-        }
+        }.toSet()
         dataStore.edit { preferences ->
             preferences[stringSetPreferencesKey(KEY_PENDING_REQUESTS)] = updated
         }

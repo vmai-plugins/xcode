@@ -1827,7 +1827,7 @@ class AgentChatViewModel @Inject constructor(
             is AgentEvent.ToolStarted -> {
                 _uiState.update { it.copy(transcript = it.transcript.settleStreamingDraft(::nextId)) }
                 val policy = policyManager.getPolicy(event.name)
-                val isPending = policy == ActionPolicy.REQUIRE_APPROVAL
+                val isPending = policy == digital.vmstudio.code.core.ai.policy.ActionPolicy.REQUIRE_APPROVAL
                 val id = toolItemId(event.toolUseId).takeIf { id ->
                     _uiState.value.transcript.none { it.id == id }
                 } ?: nextId()

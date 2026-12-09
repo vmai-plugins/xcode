@@ -96,7 +96,7 @@ import digital.vmstudio.code.core.git.GitHubRepository
 import digital.vmstudio.code.core.project.Project
 import digital.vmstudio.code.core.ui.theme.VmTheme
 import digital.vmstudio.code.core.voice.VoiceManager
-import dagger.hilt.EntryPointAccessors
+import dagger.hilt.android.EntryPointAccessors
 
 private fun AgentPermissionMode.changesThings(): Boolean =
     this == AgentPermissionMode.ACCEPT_EDITS || this == AgentPermissionMode.BYPASS

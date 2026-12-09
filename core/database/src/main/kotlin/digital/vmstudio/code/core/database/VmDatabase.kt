@@ -72,7 +72,6 @@ import digital.vmstudio.code.core.database.entity.WorkspaceEntity
         WorkspaceEntity::class,
     ],
     version = VmDatabase.VERSION,
-    migrations = [MIGRATION_1_2],
     exportSchema = true,
 )
 abstract class VmDatabase : RoomDatabase() {
@@ -101,7 +100,7 @@ abstract class VmDatabase : RoomDatabase() {
         const val NAME = "vmstudio.db"
 
         /** Migration from version 1 (initial schema) to version 2 (gitLocation + llmModel). */
-        val MIGRATION_1_2 = object : androidx.room.Migration(1, 2) {
+        val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE server ADD COLUMN gitLocation TEXT")
                 db.execSQL("ALTER TABLE server ADD COLUMN llmModel TEXT")

@@ -135,6 +135,8 @@ internal fun ToolBatchRow(
     onPreview: ((String) -> Unit)? = null,
     onFixError: ((errorMessage: String) -> Unit)? = null,
     onInstallApk: ((apkPath: String) -> Unit)? = null,
+    onApprove: (String) -> Unit = {},
+    onReject: (String) -> Unit = {},
 ) {
     var expanded by remember { mutableStateOf(false) }
     val isRunning = batch.tools.any { it.isRunning }
@@ -1061,6 +1063,7 @@ private fun ToolRow(
                 }
             }
         }
+    }
     }
 }
 

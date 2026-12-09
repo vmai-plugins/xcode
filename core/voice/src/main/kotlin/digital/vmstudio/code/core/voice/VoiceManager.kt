@@ -240,15 +240,24 @@ val wakeWordDetected: StateFlow<Boolean> = _wakeWordDetected.asStateFlow()
         }
     }
 
+    private var _speechRate: Float = 1.0f
+    private var _pitch: Float = 1.0f
+
     /** Current TTS speech rate (1.0 = normal). */
     var speechRate: Float
-        get() = tts?.speechRate ?: 1.0f
-        set(value) { tts?.speechRate = value }
+        get() = _speechRate
+        set(value) {
+            _speechRate = value
+            tts?.setSpeechRate(value)
+        }
 
     /** Current TTS pitch (1.0 = normal). */
     var pitch: Float
-        get() = tts?.pitch ?: 1.0f
-        set(value) { tts?.pitch = value }
+        get() = _pitch
+        set(value) {
+            _pitch = value
+            tts?.setPitch(value)
+        }
 
     /** Data class describing an available TTS voice. */
     data class VoiceInfo(
@@ -356,7 +365,7 @@ val wakeWordDetected: StateFlow<Boolean> = _wakeWordDetected.asStateFlow()
                             val partial = matches?.firstOrNull()
                             partial?.let { _lastRecognizedText.value = it }
                             // Wake-word detection via partial results
-                            val trimmed = partial?.lowercase().trim() ?: return
+                            val trimmed = partial?.lowercase()?.trim() ?: return
                             if (!trimmed.contains(WAKE_WORD)) return
                             _wakeWordDetected.value = true
                             stopListening()

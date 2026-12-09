@@ -189,8 +189,9 @@ class AiSettingsViewModel @Inject constructor(
                 if (!pendingKey.isNullOrBlank()) onKeySaved()
 
                 val refreshedPrefs = preferencesRepository.preferences.first()
-                val keyMissing = refreshedPrefs.aiApiKeyCredentialId == null ||
-            credentialStore.reference(refreshedPrefs.aiApiKeyCredentialId) is VmResult.Failure
+                val aiKeyCredId = refreshedPrefs.aiApiKeyCredentialId
+                val keyMissing = aiKeyCredId == null ||
+                    credentialStore.reference(aiKeyCredId) is VmResult.Failure
                 if (keyMissing && pendingKey.isNullOrBlank() && !projectHubClient.getEffectiveHubKey().isNullOrBlank()) {
                     // Auto-pull OmniRoute key, base URL, and model from paired X-Brain Hub plugin
                     projectHubClient.syncHubCredentialsAndVps()

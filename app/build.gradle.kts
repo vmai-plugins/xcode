@@ -103,6 +103,7 @@ dependencies {
     implementation(projects.core.update)
     implementation(projects.core.connectors)
     implementation(projects.core.project)
+    implementation(projects.core.voice)
 
     implementation(projects.feature.servers)
     implementation(projects.feature.settings)
@@ -114,6 +115,7 @@ dependencies {
     implementation(projects.feature.tasks)
     implementation(projects.feature.connectors)
     implementation(projects.feature.browser)
+    implementation(projects.feature.diff)
     implementation(libs.androidx.browser)
 
 

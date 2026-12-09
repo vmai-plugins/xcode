@@ -1,5 +1,8 @@
 package digital.vmstudio.code.core.ai.policy
 
+import javax.inject.Inject
+import javax.inject.Singleton
+
 enum class ActionPolicy {
     ALWAYS_ALLOW,
     REQUIRE_APPROVAL,
@@ -10,7 +13,8 @@ interface PolicyManager {
     fun getPolicy(toolName: String): ActionPolicy
 }
 
-class DefaultPolicyManager : PolicyManager {
+@Singleton
+class DefaultPolicyManager @Inject constructor() : PolicyManager {
     private val policyRegistry = mapOf(
         "edit_file" to ActionPolicy.REQUIRE_APPROVAL,
         "write_file" to ActionPolicy.REQUIRE_APPROVAL,
