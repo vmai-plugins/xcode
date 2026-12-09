@@ -110,7 +110,7 @@ class OmniRouteConnector @Inject constructor(
             preferencesRepository.setAiBaseUrl(UserPreferences.DEFAULT_AI_BASE_URL)
         }
         val credMissing = prefs.aiApiKeyCredentialId == null ||
-            credentialStore.reference(prefs.aiApiKeyCredentialId!!) is VmResult.Failure
+            credentialStore.reference(prefs.aiApiKeyCredentialId) is VmResult.Failure
         if (credMissing && !hubClient.getEffectiveHubKey().isNullOrBlank()) {
             // Auto-pull OmniRoute key & URL from paired X-Brain Hub plugin
             hubClient.syncHubCredentialsAndVps()
