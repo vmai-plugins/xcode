@@ -698,6 +698,8 @@ fun AgentChatScreen(
                                         },
                                         onFixError = viewModel::fixErrorWithAi,
                                         onInstallApk = viewModel::installApk,
+                                        onApprove = viewModel::approveToolCall,
+                                        onReject = viewModel::rejectToolCall,
                                         chatBubbleColorHex = activeBubbleColorHex,
                                     )
                                     is TranscriptRowItem.ToolBatch -> ToolBatchRow(
@@ -707,6 +709,8 @@ fun AgentChatScreen(
                                         onPreview = previewTarget,
                                         onFixError = viewModel::fixErrorWithAi,
                                         onInstallApk = viewModel::installApk,
+                                        onApprove = viewModel::approveToolCall,
+                                        onReject = viewModel::rejectToolCall,
                                     )
                                 }
                             }

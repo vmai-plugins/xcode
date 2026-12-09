@@ -7,6 +7,8 @@ import digital.vmstudio.code.core.ai.model.ConversationTurn
 import digital.vmstudio.code.core.ai.omniroute.OmniRouteDialect
 import digital.vmstudio.code.core.ai.omniroute.applyOmniRouteAuth
 import digital.vmstudio.code.core.ai.omniroute.resolveToolCapableModel
+import digital.vmstudio.code.core.ai.policy.ActionPolicy
+import digital.vmstudio.code.core.ai.policy.PolicyManager
 import digital.vmstudio.code.core.common.error.VmError
 import digital.vmstudio.code.core.common.format.PhoneVpsConfig
 import digital.vmstudio.code.core.common.format.shellQuote
@@ -75,6 +77,8 @@ class OmniRouteAgentLoop @Inject constructor(
     private val hubCredentialManager: HubCredentialManager,
     private val mcpManager: digital.vmstudio.code.core.ai.mcp.McpManager,
     private val credentialStore: digital.vmstudio.code.core.security.store.SecureCredentialStore,
+    private val policyManager: PolicyManager,
+    private val toolApprovalGate: ToolApprovalGate,
 ) {
 
     private val json = VmLenientJson
@@ -645,6 +649,13 @@ class OmniRouteAgentLoop @Inject constructor(
         // filename itself instead of the actual working directory.
         val resolvedPath = path?.let { resolvePath(config.workingDirectory, it) }
 
+        // HITL: emit ToolStarted BEFORE suspending on the gate, so the UI immediately
+        // shows the pending state rather than seeing it only after resumption.
+        val policy = policyManager.getPolicy(call.name)
+        val isPending = policy == ActionPolicy.REQUIRE_APPROVAL
+
+        // Emit ToolStarted immediately so the UI sees the tool in progress / pending
+        // before we potentially block on user approval.
         emit(
             AgentEvent.ToolStarted(
                 toolUseId = call.id,
@@ -654,6 +665,36 @@ class OmniRouteAgentLoop @Inject constructor(
                 affectedPath = resolvedPath,
             ),
         )
+
+        if (isPending) {
+            // Use the same id the transcript assigns (toolItemId = "tool-$call.id")
+            // so the UI's approveToolCall / resolve can match this request.
+            val transcriptToolId = "tool-$call.id"
+            val approved = toolApprovalGate.request(
+                ToolApprovalRequest(
+                    id = transcriptToolId,
+                    toolName = call.name,
+                    summary = summarize(tool, call.name, targetArg),
+                    affectedPath = resolvedPath,
+                    argumentsJson = call.argumentsJson,
+                ),
+            )
+            if (!approved) {
+                emit(
+                    AgentEvent.ToolFinished(
+                        toolUseId = call.id,
+                        isError = true,
+                        output = "The ${call.name} tool call was not approved.",
+                    ),
+                )
+                return OmniRouteMessage.ToolResult(
+                    toolCallId = call.id,
+                    toolName = call.name,
+                    content = "The tool call was not approved by the user.",
+                    isError = true,
+                )
+            }
+        }
 
         val outcome = try {
             when (tool) {

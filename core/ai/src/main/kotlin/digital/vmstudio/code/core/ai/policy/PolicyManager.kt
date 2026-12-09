@@ -1,0 +1,26 @@
+package digital.vmstudio.code.core.ai.policy
+
+enum class ActionPolicy {
+    ALWAYS_ALLOW,
+    REQUIRE_APPROVAL,
+    NEVER_ALLOW
+}
+
+interface PolicyManager {
+    fun getPolicy(toolName: String): ActionPolicy
+}
+
+class DefaultPolicyManager : PolicyManager {
+    private val policyRegistry = mapOf(
+        "edit_file" to ActionPolicy.REQUIRE_APPROVAL,
+        "write_file" to ActionPolicy.REQUIRE_APPROVAL,
+        "run_command" to ActionPolicy.REQUIRE_APPROVAL,
+        "bash" to ActionPolicy.REQUIRE_APPROVAL,
+        "multiedit" to ActionPolicy.REQUIRE_APPROVAL,
+        "notebookedit" to ActionPolicy.REQUIRE_APPROVAL,
+    )
+
+    override fun getPolicy(toolName: String): ActionPolicy {
+        return policyRegistry[toolName.lowercase()] ?: ActionPolicy.ALWAYS_ALLOW
+    }
+}

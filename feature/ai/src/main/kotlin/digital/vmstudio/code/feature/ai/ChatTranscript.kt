@@ -322,6 +322,8 @@ internal fun ToolBatchRow(
                                     onPreview = onPreview,
                                     onFixError = onFixError,
                                     onInstallApk = onInstallApk,
+                                    onApprove = onApprove,
+                                    onReject = onReject,
                                 )
                             }
                         }
@@ -360,6 +362,8 @@ internal fun TranscriptRow(
     onDeletePrompt: ((promptId: String, text: String) -> Unit)? = null,
     onFixError: ((errorMessage: String) -> Unit)? = null,
     onInstallApk: ((apkPath: String) -> Unit)? = null,
+    onApprove: (String) -> Unit = {},
+    onReject: (String) -> Unit = {},
     chatBubbleColorHex: String? = null,
 ) {
     val spacing = VmTheme.spacing
@@ -486,6 +490,8 @@ internal fun TranscriptRow(
                 onPreview = onPreview,
                 onFixError = onFixError,
                 onInstallApk = onInstallApk,
+                onApprove = onApprove,
+                onReject = onReject,
             )
 
         is TranscriptItem.Diagnostic -> Surface(
@@ -765,6 +771,8 @@ private fun ToolRow(
     onPreview: ((String) -> Unit)? = null,
     onFixError: ((errorMessage: String) -> Unit)? = null,
     onInstallApk: ((apkPath: String) -> Unit)? = null,
+    onApprove: (String) -> Unit = {},
+    onReject: (String) -> Unit = {},
 ) {
     var expanded by remember { mutableStateOf(false) }
     val hasOutput = !item.output.isNullOrBlank()
@@ -813,7 +821,7 @@ private fun ToolRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(6.dp))
-                .clickable(enabled = hasOutput) { expanded = !expanded }
+                .clickable(enabled = hasOutput || item.isPendingApproval) { if (hasOutput) expanded = !expanded }
                 .padding(vertical = 3.dp, horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -830,6 +838,13 @@ private fun ToolRow(
                     modifier = Modifier.size(12.dp),
                     strokeWidth = 1.5.dp,
                     color = Color(0xFFA855F7),
+                )
+            } else if (item.isPendingApproval) {
+                Icon(
+                    imageVector = Icons.Default.WarningAmber,
+                    contentDescription = "Pending Approval",
+                    tint = MaterialTheme.colorScheme.error.copy(alpha = 0.85f),
+                    modifier = Modifier.size(13.dp),
                 )
             } else if (item.isError) {
                 Icon(
@@ -861,24 +876,34 @@ private fun ToolRow(
                 modifier = Modifier.weight(1f, fill = false),
             )
 
-            if (diffPlus != null) {
-                Text(
-                    text = "+$diffPlus",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
-                    color = Color(0xFF22C55E),
-                )
-            }
-            if (diffMinus != null) {
-                Text(
-                    text = "-$diffMinus",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
-                    color = Color(0xFFEF4444),
-                )
-            }
+            if (item.isPendingApproval) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { onReject(item.id) }, colors = androidx.compose.material3.ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
+                        Text("Reject")
+                    }
+                    TextButton(onClick = { onApprove(item.id) }, colors = androidx.compose.material3.ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary)) {
+                        Text("Approve")
+                    }
+                }
+            } else {
+                if (diffPlus != null) {
+                    Text(
+                        text = "+$diffPlus",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                        color = Color(0xFF22C55E),
+                    )
+                }
+                if (diffMinus != null) {
+                    Text(
+                        text = "-$diffMinus",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                        color = Color(0xFFEF4444),
+                    )
+                }
 
-            item.affectedPath?.let { path ->
-                FileActions(item, path, onOpenDiff, onRollback, onPreview)
-            }
+                item.affectedPath?.let { path ->
+                    FileActions(item, path, onOpenDiff, onRollback, onPreview)
+                }
 
             val apkCandidate = remember(item.output, item.affectedPath) {
                 if (item.affectedPath?.endsWith(".apk", ignoreCase = true) == true) {

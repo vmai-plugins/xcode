@@ -18,6 +18,9 @@ import digital.vmstudio.code.core.ai.model.toPermissionMode
 import digital.vmstudio.code.core.ai.omniroute.OmniRouteModelCatalog
 import digital.vmstudio.code.core.ai.omniroute.OmniRouteModels
 import digital.vmstudio.code.core.ai.provider.AiProviderHealth
+import digital.vmstudio.code.core.ai.policy.PolicyManager
+import digital.vmstudio.code.core.ai.omniroute.agent.ToolApprovalGate
+
 import digital.vmstudio.code.core.ai.provider.AiProviderRegistry
 import digital.vmstudio.code.core.ai.repository.AgentConversationRepository
 import digital.vmstudio.code.core.ai.repository.StoredEntry
@@ -85,6 +88,7 @@ sealed interface TranscriptItem {
         val summary: String,
         val affectedPath: String?,
         val isRunning: Boolean,
+        val isPendingApproval: Boolean = false,
         val isError: Boolean = false,
         val output: String? = null,
         val isReverted: Boolean = false,
@@ -172,6 +176,9 @@ data class AgentChatUiState(
     val antigravitySessions: List<digital.vmstudio.code.core.ai.antigravity.AntigravitySessionSummary> = emptyList(),
     val isLoadingAntigravitySessions: Boolean = false,
     val activeAntigravitySessionId: String? = null,
+    /** New: Track tools awaiting user approval for HITL policy enforcement. */
+    val pendingToolCalls: Map<String, TranscriptItem.ToolCall> = emptyMap(),
+
 ) {
     /**
      * Claude Code runs on a server, in a folder. A gateway model needs neither: with
@@ -225,6 +232,8 @@ class AgentChatViewModel @Inject constructor(
     private val serverSelectionResolver: ServerSelectionResolver,
     private val githubRepositoryClient: GitHubRepositoryClient,
     private val gitHubAuthCoordinator: GitHubAuthCoordinator,
+    private val policyManager: PolicyManager,
+    private val toolApprovalGate: ToolApprovalGate,
     @ApplicationContext private val context: Context,
     private val projectHubClient: digital.vmstudio.code.core.project.VmProjectHubClient,
     private val executionCoordinator: AgentExecutionCoordinator,
@@ -295,6 +304,30 @@ class AgentChatViewModel @Inject constructor(
 
     init {
         applyStoredDefaults()
+        // Restore pending tool approvals survived from a prior process run so the UI
+        // can show them again immediately instead of losing them on restart.
+        viewModelScope.launch {
+            val persisted = toolApprovalGate.loadPersisted()
+            if (persisted.isNotEmpty()) {
+                _uiState.update { state ->
+                    val toolCalls = persisted.values.map { req ->
+                        TranscriptItem.ToolCall(
+                            id = req.id,
+                            name = req.toolName,
+                            summary = req.summary,
+                            affectedPath = req.affectedPath,
+                            isRunning = false,
+                            isPendingApproval = true,
+                        )
+                    }
+                    val pendingMap = toolCalls.associateBy { it.id }
+                    state.copy(
+                        transcript = state.transcript + toolCalls,
+                        pendingToolCalls = pendingMap,
+                    )
+                }
+            }
+        }
         viewModelScope.launch {
             projectRepository.observeAll().collect { projects ->
                 _uiState.update { it.copy(availableProjects = projects) }
@@ -1323,6 +1356,70 @@ class AgentChatViewModel @Inject constructor(
         _uiState.update { it.copy(permissionMode = mode) }
     }
 
+    /** Approves a pending tool call awaiting HITL policy enforcement. */
+    fun approveToolCall(toolId: String) {
+        val item = _uiState.value.transcript.firstOrNull { it.id == toolId } as? TranscriptItem.ToolCall
+            ?: run {
+                VmLog.w(LogCategory.AI, TAG, "Approve requested for unknown toolId: $toolId")
+                return
+            }
+        // Update UI state first so the user sees immediate feedback,
+        // then unblock the agent loop. This avoids a window where the
+        // agent continues execution while the UI still shows "pending".
+        _uiState.update { state ->
+            val updated = state.transcript.map { t ->
+                if (t.id == toolId && t is TranscriptItem.ToolCall) t.copy(isPendingApproval = false, isRunning = true)
+                else t
+            }
+            val pending = updated.filterIsInstance<TranscriptItem.ToolCall>()
+                .filter { it.isPendingApproval }
+                .associateBy { it.id }
+            state.copy(
+                transcript = updated,
+                pendingToolCalls = pending,
+            )
+        }
+        // Notify the agent loop's ToolApprovalGate that the user approved this call,
+        // which unblocks OmniRouteAgentLoop.request(...) and lets execution continue.
+        val resolved = toolApprovalGate.resolve(toolId, approved = true)
+        if (!resolved) {
+            VmLog.w(LogCategory.AI, TAG, "Approve resolved false for toolId: $toolId - no outstanding gate request")
+        }
+    }
+
+    /** Rejects a pending tool call awaiting HITL policy enforcement. */
+    fun rejectToolCall(toolId: String) {
+        val item = _uiState.value.transcript.firstOrNull { it.id == toolId } as? TranscriptItem.ToolCall
+            ?: run {
+                VmLog.w(LogCategory.AI, TAG, "Reject requested for unknown toolId: $toolId")
+                return
+            }
+        // Update UI state first so the user sees immediate feedback
+        _uiState.update { state ->
+            val updated = state.transcript.map { t ->
+                if (t.id == toolId && t is TranscriptItem.ToolCall) t.copy(
+                    isPendingApproval = false,
+                    isRunning = false,
+                    isError = true,
+                    output = "Rejected by user",
+                )
+                else t
+            }
+            val pending = updated.filterIsInstance<TranscriptItem.ToolCall>()
+                .filter { it.isPendingApproval }
+                .associateBy { it.id }
+            state.copy(
+                transcript = updated,
+                pendingToolCalls = pending,
+            )
+        }
+        // Notify the agent loop's ToolApprovalGate
+        val resolved = toolApprovalGate.resolve(toolId, approved = false)
+        if (!resolved) {
+            VmLog.w(LogCategory.AI, TAG, "Reject resolved false for toolId: $toolId - no outstanding gate request")
+        }
+    }
+
     fun queueMessage(prompt: String, attachments: List<Uri> = emptyList()) {
         send(prompt, attachments)
     }
@@ -1728,18 +1825,25 @@ class AgentChatViewModel @Inject constructor(
 
             is AgentEvent.ToolStarted -> {
                 _uiState.update { it.copy(transcript = it.transcript.settleStreamingDraft(::nextId)) }
-                append(
-                    TranscriptItem.ToolCall(
-                        // A provider that repeats a tool id must not give two rows one key.
-                        id = toolItemId(event.toolUseId).takeIf { id ->
-                            _uiState.value.transcript.none { it.id == id }
-                        } ?: nextId(),
-                        name = event.name,
-                        summary = event.summary,
-                        affectedPath = event.affectedPath,
-                        isRunning = true,
-                    ),
+                val policy = policyManager.getPolicy(event.name)
+                val isPending = policy == ActionPolicy.REQUIRE_APPROVAL
+                val id = toolItemId(event.toolUseId).takeIf { id ->
+                    _uiState.value.transcript.none { it.id == id }
+                } ?: nextId()
+                val toolCall = TranscriptItem.ToolCall(
+                    id = id,
+                    name = event.name,
+                    summary = event.summary,
+                    affectedPath = event.affectedPath,
+                    isRunning = !isPending,
+                    isPendingApproval = isPending,
                 )
+                _uiState.update { state ->
+                    state.copy(
+                        transcript = state.transcript + toolCall,
+                        pendingToolCalls = if (isPending) state.pendingToolCalls + (id to toolCall) else state.pendingToolCalls,
+                    )
+                }
             }
 
             is AgentEvent.ToolFinished -> _uiState.update { state ->
@@ -1749,6 +1853,13 @@ class AgentChatViewModel @Inject constructor(
                         isError = event.isError,
                         output = event.output,
                     ),
+                    pendingToolCalls = state.transcript.finishToolCall(
+                        toolItemId = event.toolUseId.takeIf { it.isNotBlank() }?.let(::toolItemId),
+                        isError = event.isError,
+                        output = event.output,
+                    ).filterIsInstance<TranscriptItem.ToolCall>()
+                        .filter { it.isPendingApproval }
+                        .associateBy { it.id },
                 )
             }
 
