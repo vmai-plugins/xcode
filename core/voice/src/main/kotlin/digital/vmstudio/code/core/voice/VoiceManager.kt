@@ -27,6 +27,9 @@ import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/** Wake-word phrase used to trigger hands-free voice interaction. */
+internal const val WAKE_WORD = "hey vm studio"
+
 /**
  * Handles Bluetooth audio routing (SCO and modern CommunicationDevice API on Android 12+),
  * Text-to-Speech (TTS) output with lifecycle management, and SpeechRecognizer input.
@@ -34,6 +37,7 @@ import javax.inject.Singleton
 @Singleton
 class VoiceManager @Inject constructor(
     @ApplicationContext private val context: Context,
+    private val voiceWakeLockManager: VoiceWakeLockManager,
 ) {
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -46,6 +50,8 @@ class VoiceManager @Inject constructor(
 
     private val _isSpeaking = MutableStateFlow(false)
     val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
+private val _wakeWordDetected = MutableStateFlow(false)
+val wakeWordDetected: StateFlow<Boolean> = _wakeWordDetected.asStateFlow()
 
     private val _lastRecognizedText = MutableStateFlow<String?>(null)
     val lastRecognizedText: StateFlow<String?> = _lastRecognizedText.asStateFlow()
@@ -161,6 +167,97 @@ class VoiceManager @Inject constructor(
         tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
     }
 
+    /**
+     * Speaks text wrapped in SSML prosody for more natural, human-like pacing.
+     * Uses a slightly slower rate and subtle pitch lift. Falls back to plain
+     * [speak] if SSML is not supported by the active TTS engine.
+     */
+    fun speakNaturally(
+        text: String,
+        rate: Float = 0.92f,
+        pitch: Float = 1.05f,
+    ) {
+        if (!isTtsInitialized || text.isBlank()) return
+        val utteranceId = UUID.randomUUID().toString()
+        val escaped = text
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+        val ssml = "<speak><prosody rate=\"$rate\" pitch=\"$pitch\">$escaped</prosody></speak>"
+        val params = Bundle().apply {
+            putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, utteranceId)
+        }
+        val result = tts?.speak(ssml, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
+        // -1 == ERROR, SSML not supported — fall back to plain text
+        if (result == TextToSpeech.ERROR) {
+            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+        }
+    }
+
+    /**
+     * Returns the list of available TTS voices for the current locale,
+     * sorted with the most natural-sounding (non-network, non-legacy) first.
+     * Empty list if TTS is not initialized or no voices are available.
+     */
+    fun availableVoices(): List<VoiceInfo> {
+        val engine = tts ?: return emptyList()
+        val locale = Locale.getDefault()
+        val voices = try {
+            engine.voices?.filter { voice ->
+                voice.locale.language == locale.language
+            } ?: emptyList()
+        } catch (e: Exception) {
+            VmLog.w(LogCategory.VOICE, TAG, "Failed to list voices", e)
+            emptyList()
+        }
+        return voices.map { voice ->
+            VoiceInfo(
+                name = voice.name,
+                locale = voice.locale.toString(),
+                isNetwork = voice.isNetworkConnectionRequired,
+                quality = voice.quality,
+            )
+        }.sortedWith(
+            compareBy<VoiceInfo>({ it.isNetwork }, { -it.quality }, { it.name })
+        )
+    }
+
+    /**
+     * Sets the active TTS voice by name. Returns true if the voice was applied.
+     */
+    fun setVoice(voiceName: String): Boolean {
+        val engine = tts ?: return false
+        val voice = try {
+            engine.voices?.firstOrNull { it.name == voiceName }
+        } catch (e: Exception) {
+            null
+        }
+        return if (voice != null) {
+            engine.voice = voice
+            true
+        } else {
+            false
+        }
+    }
+
+    /** Current TTS speech rate (1.0 = normal). */
+    var speechRate: Float
+        get() = tts?.speechRate ?: 1.0f
+        set(value) { tts?.speechRate = value }
+
+    /** Current TTS pitch (1.0 = normal). */
+    var pitch: Float
+        get() = tts?.pitch ?: 1.0f
+        set(value) { tts?.pitch = value }
+
+    /** Data class describing an available TTS voice. */
+    data class VoiceInfo(
+        val name: String,
+        val locale: String,
+        val isNetwork: Boolean,
+        val quality: Int,
+    )
+
     fun stopSpeaking() {
         try {
             tts?.stop()
@@ -201,8 +298,14 @@ class VoiceManager @Inject constructor(
                 return@runOnMainThread
             }
 
+            // Keep CPU & Wi-Fi alive so speech recognition survives screen lock / Doze.
+            voiceWakeLockManager.acquire()
+
             try {
                 stopListening()
+                // Barge-in: stop any ongoing TTS when user begins speaking
+                stopSpeaking()
+                _wakeWordDetected.value = false
 
                 speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context).apply {
                     setRecognitionListener(object : RecognitionListener {
@@ -210,7 +313,10 @@ class VoiceManager @Inject constructor(
                             _isListening.value = true
                         }
 
-                        override fun onBeginningOfSpeech() {}
+                        override fun onBeginningOfSpeech() {
+                            // Interrupt TTS mid-utterance so the user can barge in
+                            stopSpeaking()
+                        }
                         override fun onRmsChanged(rmsdB: Float) {}
                         override fun onBufferReceived(buffer: ByteArray?) {}
 
@@ -247,7 +353,14 @@ class VoiceManager @Inject constructor(
 
                         override fun onPartialResults(partialResults: Bundle?) {
                             val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                            matches?.firstOrNull()?.let { _lastRecognizedText.value = it }
+                            val partial = matches?.firstOrNull()
+                            partial?.let { _lastRecognizedText.value = it }
+                            // Wake-word detection via partial results
+                            val trimmed = partial?.lowercase().trim() ?: return
+                            if (!trimmed.contains(WAKE_WORD)) return
+                            _wakeWordDetected.value = true
+                            stopListening()
+                            onResult(trimmed.removePrefix(WAKE_WORD).trim())
                         }
 
                         override fun onEvent(eventType: Int, params: Bundle?) {}
@@ -267,6 +380,28 @@ class VoiceManager @Inject constructor(
         }
     }
 
+    /**
+     * Passive wake-word mode: continuously listens for the [WAKE_WORD] phrase.
+     * When the wake word is detected via partial results, [onWakeWordDetected]
+     * fires and the recognizer automatically restarts in active mode so the user
+     * can issue a command. If no wake word is heard the recognizer recycles so
+     * monitoring survives Android's ~60s recognizer session limit.
+     */
+    fun startPassiveListening(
+        onWakeWordDetected: () -> Unit,
+        onError: (String) -> Unit = {},
+    ) {
+        _wakeWordDetected.value = false
+        startListening(
+            onResult = { text ->
+                if (_wakeWordDetected.value) {
+                    onWakeWordDetected()
+                }
+            },
+            onError = onError,
+        )
+    }
+
     fun stopListening() {
         runOnMainThread {
             try {
@@ -274,6 +409,8 @@ class VoiceManager @Inject constructor(
                 speechRecognizer?.destroy()
                 speechRecognizer = null
                 _isListening.value = false
+                // Release CPU/Wi-Fi lock when listening ends
+                voiceWakeLockManager.release()
             } catch (e: Exception) {
                 VmLog.w(LogCategory.VOICE, TAG, "Failed to stop speech recognizer", e)
             }

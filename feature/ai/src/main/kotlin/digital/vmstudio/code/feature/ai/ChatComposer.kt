@@ -95,6 +95,8 @@ import digital.vmstudio.code.core.ai.omniroute.OmniRouteModels
 import digital.vmstudio.code.core.git.GitHubRepository
 import digital.vmstudio.code.core.project.Project
 import digital.vmstudio.code.core.ui.theme.VmTheme
+import digital.vmstudio.code.core.voice.VoiceManager
+import dagger.hilt.EntryPointAccessors
 
 private fun AgentPermissionMode.changesThings(): Boolean =
     this == AgentPermissionMode.ACCEPT_EDITS || this == AgentPermissionMode.BYPASS
@@ -153,6 +155,7 @@ internal fun ModernComposer(
     lastUserPrompt: String? = null,
     onRecallLastPrompt: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    voiceManager: VoiceManager,
 ) {
     val spacing = VmTheme.spacing
     val canSend by remember(enabled, attachments, textState) {
@@ -884,7 +887,18 @@ internal fun ModernComposer(
                     arrayOf(Manifest.permission.RECORD_AUDIO)
                 }
                 if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                    launchSpeech()
+                    voiceManager.startListening(
+                        onResult = { text ->
+                            if (!text.isNullOrBlank()) {
+                                val updated = if (textState.text.isBlank()) text else "${textState.text} $text"
+                                textState.text = updated
+                                showVoiceRefineChip = true
+                            }
+                        },
+                        onError = { error ->
+                            Toast.makeText(context, error, Toast.LENGTH_SHORT).show()
+                        },
+                    )
                 } else {
                     audioPermissionLauncher.launch(perms)
                 }
@@ -1161,6 +1175,21 @@ private fun ComposerInputCapsule(
                         )
                     }
                 }
+                IconButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onLaunchMic()
+                    },
+                    modifier = Modifier.size(30.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Mic,
+                        contentDescription = "Voice input",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+
 
                 Surface(
                     shape = CircleShape,

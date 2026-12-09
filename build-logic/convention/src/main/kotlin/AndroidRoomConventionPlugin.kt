@@ -14,7 +14,6 @@ class AndroidRoomConventionPlugin : Plugin<Project> {
         val schemaDir = layout.projectDirectory.dir("schemas")
         extensions.configure<KspExtension> {
             arg("room.schemaLocation", schemaDir.asFile.absolutePath)
-            arg("room.generateKotlin", "true")
         }
 
         dependencies {

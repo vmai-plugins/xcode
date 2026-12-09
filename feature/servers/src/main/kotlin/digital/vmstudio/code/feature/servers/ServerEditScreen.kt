@@ -531,6 +531,22 @@ fun ServerEditScreen(
                     monospace = true,
                 )
 
+                VmField(
+                    value = state.draft.gitLocation,
+                    onValueChange = viewModel::setGitLocation,
+                    label = "Git Location",
+                    supporting = "Remote repository path to clone/init on this server",
+                    monospace = true,
+                )
+
+                VmField(
+                    value = state.draft.llmModel,
+                    onValueChange = viewModel::setLlmModel,
+                    label = "LLM Model",
+                    supporting = "Default model to route AI tasks to on this server",
+                    monospace = true,
+                )
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(spacing.sm),

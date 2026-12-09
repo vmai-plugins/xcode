@@ -49,8 +49,8 @@ import androidx.compose.material3.TextButton
 import digital.vmstudio.code.core.ui.theme.VmColorPalette
 import digital.vmstudio.code.core.ui.theme.contrastOnColor
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -63,6 +63,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -70,11 +71,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import android.widget.Toast
-import android.speech.tts.TextToSpeech
-import java.util.Locale
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import digital.vmstudio.code.core.voice.VoiceManager
+import digital.vmstudio.code.core.voice.VoiceManagerEntryPoint
+import dagger.hilt.android.EntryPointAccessors
 import digital.vmstudio.code.core.ui.component.VmErrorPanel
 import digital.vmstudio.code.core.ui.markdown.MarkdownText
 import digital.vmstudio.code.core.ui.theme.VmTheme
@@ -1164,16 +1165,15 @@ private fun AssistantReply(text: String) {
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
-    var isSpeaking by remember { mutableStateOf(false) }
-    var ttsInstance by remember { mutableStateOf<TextToSpeech?>(null) }
 
-    DisposableEffect(Unit) {
-        onDispose {
-            ttsInstance?.stop()
-            ttsInstance?.shutdown()
-            ttsInstance = null
-        }
-    }
+    // Single shared VoiceManager instance (Hilt singleton) — no per-message TextToSpeech.
+    val voiceManager = EntryPointAccessors.fromApplication(
+        context.applicationContext,
+        VoiceManagerEntryPoint::class.java,
+    ).voiceManager()
+
+    // Collect the speaking state so the icon reflects actual TTS activity.
+    val isSpeaking by voiceManager.isSpeaking.collectAsState()
 
     Column(
         modifier = Modifier
@@ -1205,22 +1205,10 @@ private fun AssistantReply(text: String) {
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     if (isSpeaking) {
-                        ttsInstance?.stop()
-                        isSpeaking = false
+                        voiceManager.stopSpeaking()
                     } else {
                         val speechText = stripMarkdownForSpeech(text)
-                        if (ttsInstance == null) {
-                            ttsInstance = TextToSpeech(context) { status ->
-                                if (status == TextToSpeech.SUCCESS) {
-                                    ttsInstance?.language = Locale.getDefault()
-                                    ttsInstance?.speak(speechText, TextToSpeech.QUEUE_FLUSH, null, "tts_reply")
-                                    isSpeaking = true
-                                }
-                            }
-                        } else {
-                            ttsInstance?.speak(speechText, TextToSpeech.QUEUE_FLUSH, null, "tts_reply")
-                            isSpeaking = true
-                        }
+                        voiceManager.speakNaturally(speechText)
                     }
                 },
                 modifier = Modifier.size(32.dp),
@@ -1312,12 +1300,46 @@ private const val ONE_SECOND_MILLIS = 1_000L
 
 private val TTS_MARKUP_REGEX = Regex("[#*`_~>\\[\\]]")
 private val TTS_URL_REGEX = Regex("\\(https?://[^)]+\\)")
+private val TTS_CODE_BLOCK_REGEX = Regex("```[\\s\\S]*?```")
+private val TTS_INLINE_CODE_REGEX = Regex("`[^`]+`")
+private val TTS_HEADING_REGEX = Regex("^#{1,6}\\s+", RegexOption.MULTILINE)
+private val TTS_BULLET_REGEX = Regex("^[\\-•*+]\\s+", RegexOption.MULTILINE)
+private val TTS_DOUBLE_SPACE_REGEX = Regex("\\s{2,}")
 
-private fun stripMarkdownForSpeech(text: String): String = text
-    .take(2000)
-    .replace(TTS_MARKUP_REGEX, "")
-    .replace(TTS_URL_REGEX, "")
-    .take(1500)
+/**
+ * Converts assistant markdown reply text into speech-friendly plain text:
+ * - Removes code blocks entirely (replaced with "code block")
+ * - Expands inline code as "code [name]"
+ * - Removes headings/bullets as list cues
+ * - Strips URLs (says nothing rather than reading raw links)
+ * - Collapses whitespace
+ * - Limits length so long replies don't dominate the conversation
+ */
+private fun stripMarkdownForSpeech(text: String): String {
+    val result = text
+        // Code blocks → say "code block" once
+        .replace(TTS_CODE_BLOCK_REGEX, " code block ")
+        // Inline code → say "code <name>"
+        .replace(TTS_INLINE_CODE_REGEX) { match ->
+            val inner = match.value.trim('`').trim()
+            if (inner.isBlank()) " code " else " code $inner "
+        }
+        // Headings → newline
+        .replace(TTS_HEADING_REGEX, "")
+        // Bullets → pause-friendly prefix
+        .replace(TTS_BULLET_REGEX, " point ")
+        // URLs → nothing
+        .replace(TTS_URL_REGEX, "")
+        // Remaining markdown punctuation
+        .replace(TTS_MARKUP_REGEX, "")
+        // Collapse whitespace
+        .replace(TTS_DOUBLE_SPACE_REGEX, " ")
+        .trim()
+
+    return result.take(1500).let {
+        if (result.length > 1500) it + "..." else it
+    }
+}
 
 /**
  * Keeps the newest output in view while the user is reading at the bottom, also

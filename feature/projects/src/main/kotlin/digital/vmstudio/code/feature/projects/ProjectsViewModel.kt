@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import digital.vmstudio.code.core.sftp.fs.RemoteFileSystem
 import javax.inject.Inject
+import digital.vmstudio.code.core.voice.VoiceManager
 
 data class ProjectsUiState(
     val projects: List<Project> = emptyList(),
@@ -48,6 +49,7 @@ class ProjectsViewModel @Inject constructor(
     private val conversations: AgentConversationRepository,
     private val projectHubClient: digital.vmstudio.code.core.project.VmProjectHubClient,
     servers: ServerRepository,
+    private val voice: VoiceManager,
 ) : ViewModel() {
 
     private val error = MutableStateFlow<VmError?>(null)
@@ -94,6 +96,7 @@ class ProjectsViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 when (val res = projectHubClient.syncUniversalProjects()) {
+                        voice.speakNaturally(hubStatusMessage.value!!)
                     is VmResult.Success -> {
                         hubStatusMessage.value = "Synced ${res.value} universal workspaces from VM Project Hub"
                         viewModelScope.launch {
@@ -145,11 +148,17 @@ class ProjectsViewModel @Inject constructor(
     fun delete(project: Project) {
         viewModelScope.launch {
             when (val result = projects.delete(project.id)) {
-                is VmResult.Failure -> error.value = result.error
+                is VmResult.Failure -> {
+                    error.value = result.error
+                    voice.speakNaturally("Failed to delete project")
+                }
                 // Its chats go too; otherwise Recents keeps pointing at a project that is gone.
-                is VmResult.Success -> conversations.observeConversations().first()
-                    .filter { it.belongsTo(project) }
-                    .forEach { conversations.delete(it.id) }
+                is VmResult.Success -> {
+                    voice.speakNaturally("Project deleted")
+                    conversations.observeConversations().first()
+                        .filter { it.belongsTo(project) }
+                        .forEach { conversations.delete(it.id) }
+                }
             }
         }
     }

@@ -98,5 +98,13 @@ abstract class VmDatabase : RoomDatabase() {
     companion object {
         const val VERSION = 1
         const val NAME = "vmstudio.db"
+
+        /** Migration from version 1 (initial schema) to version 2 (gitLocation + llmModel). */
+        // val MIGRATION_1_2 = object : androidx.room.Migration(1, 2) {
+        //     override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        //         db.execSQL("ALTER TABLE server ADD COLUMN gitLocation TEXT")
+        //         db.execSQL("ALTER TABLE server ADD COLUMN llmModel TEXT")
+        //     }
+        // }
     }
 }

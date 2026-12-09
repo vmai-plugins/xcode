@@ -173,6 +173,10 @@ class ServerEditViewModel @Inject constructor(
 
     fun setDefaultDirectory(value: String) = updateDraft { it.copy(defaultDirectory = value) }
 
+    fun setGitLocation(value: String) = updateDraft { it.copy(gitLocation = value) }
+
+    fun setLlmModel(value: String) = updateDraft { it.copy(llmModel = value) }
+
     fun setNotes(value: String) = updateDraft { it.copy(notes = value) }
 
     fun setConnectTimeout(value: String) = updateDraft {

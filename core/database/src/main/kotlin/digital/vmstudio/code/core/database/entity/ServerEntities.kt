@@ -75,9 +75,10 @@ data class ServerEntity(
     /** Preferred login shell; null means detect on connect. */
     val preferredShell: String? = null,
     val defaultDirectory: String? = null,
+    /** Remote path to the Git repository to clone/init on this server. */val gitLocation: String? = null,
+    /** Default LLM model to route tasks to on this server. */val llmModel: String? = null,
     val notes: String = "",
-    /** Hex colour used in the UI to distinguish servers at a glance. */
-    val colorHex: String? = null,
+    /** Hex colour used in the UI to distinguish servers at a glance. */val colorHex: String? = null,
     val createdAtMillis: Long,
     val updatedAtMillis: Long,
     val lastConnectedAtMillis: Long = 0L,

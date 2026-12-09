@@ -916,14 +916,15 @@ class AgentChatViewModel @Inject constructor(
     }
 
     fun triggerCloudBuild(
+        repoFullName: String,
         workflowFileName: String = "build.yml",
         onTriggered: (Boolean, String) -> Unit = { _, _ -> },
     ) {
         viewModelScope.launch {
             try {
-                when (val result = githubRepositoryClient.dispatchWorkflow("vmai-plugins/xcode", workflowFileName, "main")) {
+                when (val result = githubRepositoryClient.dispatchWorkflow(repoFullName, workflowFileName, "main")) {
                     is VmResult.Success -> {
-                        onTriggered(true, "Cloud APK build '$workflowFileName' dispatched to GitHub Actions! Finished APK will deploy to App Hub.")
+                        onTriggered(true, "Cloud APK build '$workflowFileName' dispatched to GitHub repository $repoFullName! Finished APK will deploy to App Hub.")
                     }
                     is VmResult.Failure -> {
                         val reason = (result.error as? VmError.Network)?.reason

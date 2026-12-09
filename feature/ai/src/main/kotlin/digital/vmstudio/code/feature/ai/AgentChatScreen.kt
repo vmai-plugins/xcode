@@ -79,6 +79,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import dagger.hilt.EntryPointAccessors
+import digital.vmstudio.code.core.voice.VoiceManagerEntryPoint
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.geometry.Offset
@@ -400,18 +402,23 @@ fun AgentChatScreen(
             },
             confirmButton = {
                 TextButton(
-                    enabled = !isCloudBuilding,
+                    enabled = !isCloudBuilding && githubRepoFullName != null,
                     onClick = {
                         isCloudBuilding = true
                         cloudBuildError = null
-                        viewModel.triggerCloudBuild { success, msg ->
-                            isCloudBuilding = false
-                            if (success) {
-                                showCloudBuildDialog = false
-                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                            } else {
-                                cloudBuildError = msg
+                        githubRepoFullName?.let { repo ->
+                            viewModel.triggerCloudBuild(repo) { success, msg ->
+                                isCloudBuilding = false
+                                if (success) {
+                                    showCloudBuildDialog = false
+                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                } else {
+                                    cloudBuildError = msg
+                                }
                             }
+                        } ?: run {
+                            isCloudBuilding = false
+                            cloudBuildError = "No GitHub repository selected. Please select a project with a GitHub repository first."
                         }
                     },
                 ) {
@@ -995,6 +1002,7 @@ fun AgentChatScreen(
                 onDetach = viewModel::detachToBackground,
                 focusRequester = composerFocusRequester,
                 lastUserPrompt = lastUserPrompt,
+                voiceManager = EntryPointAccessors.fromApplication(context, VoiceManagerEntryPoint::class.java).voiceManager(),
                 onRecallLastPrompt = lastUserPrompt?.let { prompt ->
                     {
                         composerTextState.text = prompt

@@ -16,6 +16,7 @@ dependencies {
     implementation(projects.core.sftp)
     implementation(projects.core.project)
     implementation(projects.core.update)
+    implementation(projects.core.voice)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.documentfile)
 }
