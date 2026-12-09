@@ -79,6 +79,7 @@ class OmniRouteAgentLoop @Inject constructor(
     private val credentialStore: digital.vmstudio.code.core.security.store.SecureCredentialStore,
     private val policyManager: PolicyManager,
     private val toolApprovalGate: ToolApprovalGate,
+    private val projectDao: dagger.Lazy<digital.vmstudio.code.core.database.dao.ProjectDao>,
 ) {
 
     private val json = VmLenientJson
@@ -2577,6 +2578,27 @@ class OmniRouteAgentLoop @Inject constructor(
                 "Treat all inquiries regarding VPS setups, offline or non-running services, databases, websites, and digital businesses as technical DevOps, systems engineering, and business architecture tasks. " +
                 "Never issue consumer financial crisis disclaimers when discussing developer infrastructure, digital businesses, or server hosting. ",
         )
+        runCatching {
+            val servers = serverRepository.servers.first()
+            val projects = projectDao.get().observeAll().first().take(15)
+            val prefs = userPreferencesRepository.preferences.first()
+            append("\n[Environment Awareness]")
+            append(" Active workingDirectory='$workingDirectory'.")
+            if (servers.isNotEmpty()) {
+                append(" Configured servers: ")
+                append(servers.joinToString("; ") { s -> "${s.name} (id=${s.id}, ${s.host}:${s.port}, env=${s.environment})" })
+                append(".")
+            }
+            if (projects.isNotEmpty()) {
+                append(" Saved projects: ")
+                append(projects.joinToString("; ") { p -> "${p.name} -> path='${p.remotePath}' (server=${p.serverId})" })
+                append(". If the user asks about a project by name, inspect its listed path directly.")
+            }
+            if (!prefs.githubUsername.isNullOrBlank()) {
+                append(" Connected GitHub user: @${prefs.githubUsername}.")
+            }
+            append(" ")
+        }
         if (OmniRouteTool.INVOKE_SUBAGENT in allowedTools) {
             append("Use invoke_subagent to spawn specialized subagents (research, architect, coder, auditor, tester) for deep investigations, architecture reviews, parallel coding, or security audits. ")
         }

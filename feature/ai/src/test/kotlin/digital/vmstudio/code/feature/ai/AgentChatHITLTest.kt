@@ -3,6 +3,7 @@ package digital.vmstudio.code.feature.ai
 import digital.vmstudio.code.core.ai.policy.ActionPolicy
 import digital.vmstudio.code.core.ai.policy.DefaultPolicyManager
 import io.mockk.mockk
+import io.mockk.coEvery
 import io.mockk.every
 import digital.vmstudio.code.core.ai.omniroute.agent.ToolApprovalGate
 import digital.vmstudio.code.core.ai.omniroute.agent.ToolApprovalRequest
@@ -81,7 +82,7 @@ class AgentChatPendingToolTest {
         val remaining = updated.filterIsInstance<TranscriptItem.ToolCall>()
             .filter { it.isPendingApproval }
             .associateBy { it.id }
-        assertEquals(emptyMap(), remaining)
+        assertEquals(emptyMap<String, TranscriptItem.ToolCall>(), remaining)
         val approved = updated.firstOrNull { it.id == "tool-1" } as? TranscriptItem.ToolCall
         assertFalse(approved?.isPendingApproval == true)
         assertTrue(approved?.isRunning == true)
@@ -102,7 +103,7 @@ class AgentChatPendingToolTest {
         val remaining = updated.filterIsInstance<TranscriptItem.ToolCall>()
             .filter { it.isPendingApproval }
             .associateBy { it.id }
-        assertEquals(emptyMap(), remaining)
+        assertEquals(emptyMap<String, TranscriptItem.ToolCall>(), remaining)
         val rejected = updated.firstOrNull { it.id == "tool-2" } as? TranscriptItem.ToolCall
         assertTrue(rejected?.isError == true)
         assertEquals("Rejected by user", rejected?.output)
@@ -136,7 +137,7 @@ class AgentChatPendingToolTest {
             affectedPath = "/README.md",
             argumentsJson = "{}",
         )
-        every { gate.loadPersisted() } returns mapOf(persistedReq.id to persistedReq)
+        coEvery { gate.loadPersisted() } returns mapOf(persistedReq.id to persistedReq)
 
         // Build UI state as if persisted requests were loaded at init time.
         val restoredToolCalls = persistedReq.id to TranscriptItem.ToolCall(
@@ -148,7 +149,7 @@ class AgentChatPendingToolTest {
             isPendingApproval = true,
         )
         val state = AgentChatUiState(
-            transcript = listOf(restoredToolCalls.value),
+            transcript = listOf(restoredToolCalls.second),
             pendingToolCalls = mapOf(restoredToolCalls),
         )
 

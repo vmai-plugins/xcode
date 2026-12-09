@@ -142,20 +142,24 @@ class DefaultToolApprovalGate @Inject constructor(
     }
 
     override suspend fun persistPending(request: ToolApprovalRequest) {
-        val existing = dataStore.data.first()[stringSetPreferencesKey(KEY_PENDING_REQUESTS)] ?: emptySet()
-        val updated = existing + request.toSerializedString()
-        dataStore.edit { preferences ->
-            preferences[stringSetPreferencesKey(KEY_PENDING_REQUESTS)] = updated
+        runCatching {
+            val existing = dataStore.data.first()[stringSetPreferencesKey(KEY_PENDING_REQUESTS)] ?: emptySet()
+            val updated = existing + request.toSerializedString()
+            dataStore.edit { preferences ->
+                preferences[stringSetPreferencesKey(KEY_PENDING_REQUESTS)] = updated
+            }
         }
     }
 
     private suspend fun removePersisted(requestId: String) {
-        val existing = dataStore.data.first()[stringSetPreferencesKey(KEY_PENDING_REQUESTS)] ?: emptySet()
-        val updated = existing.filterNot { raw ->
-            ToolApprovalRequest.fromSerializedString(raw)?.id == requestId
-        }.toSet()
-        dataStore.edit { preferences ->
-            preferences[stringSetPreferencesKey(KEY_PENDING_REQUESTS)] = updated
+        runCatching {
+            val existing = dataStore.data.first()[stringSetPreferencesKey(KEY_PENDING_REQUESTS)] ?: emptySet()
+            val updated = existing.filterNot { raw ->
+                ToolApprovalRequest.fromSerializedString(raw)?.id == requestId
+            }.toSet()
+            dataStore.edit { preferences ->
+                preferences[stringSetPreferencesKey(KEY_PENDING_REQUESTS)] = updated
+            }
         }
     }
 

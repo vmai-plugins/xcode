@@ -42,6 +42,7 @@ class DevRadar @Inject constructor() {
     companion object {
         val KEY_DEV_PORTS = mapOf(
             22 to ("OpenSSH Server" to ServiceCategory.SSH),
+            8022 to ("Termux SSH Server" to ServiceCategory.SSH),
             11434 to ("Ollama AI Engine" to ServiceCategory.AI_INFERENCE),
             5555 to ("Wireless ADB Debugging" to ServiceCategory.WIRELESS_ADB),
             3000 to ("Web Dev Server (Node/React/Next)" to ServiceCategory.WEB_DEV),
