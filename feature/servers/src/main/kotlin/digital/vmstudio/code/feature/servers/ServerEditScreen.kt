@@ -204,7 +204,7 @@ fun ServerEditScreen(
                             modifier = Modifier.size(20.dp),
                         )
                         Text(
-                            text = state.testSuccessMessage!!,
+                            text = state.testSuccessMessage ?: "",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                             fontWeight = FontWeight.SemiBold,

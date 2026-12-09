@@ -95,10 +95,11 @@ class ProjectsViewModel @Inject constructor(
         hubStatusMessage.value = null
         viewModelScope.launch {
             try {
-                when (val res = projectHubClient.syncUniversalProjects()) {
-                        voice.speakNaturally(hubStatusMessage.value!!)
+                val res = projectHubClient.syncUniversalProjects()
+                when (res) {
                     is VmResult.Success -> {
                         hubStatusMessage.value = "Synced ${res.value} universal workspaces from VM Project Hub"
+                        hubStatusMessage.value?.let { voice.speakNaturally(it) }
                         viewModelScope.launch {
                             delay(4_000)
                             if (hubStatusMessage.value?.startsWith("Synced ") == true) {
@@ -108,6 +109,8 @@ class ProjectsViewModel @Inject constructor(
                     }
                     is VmResult.Failure -> {
                         error.value = res.error
+                    }
+                }
                     }
                 }
             } finally {

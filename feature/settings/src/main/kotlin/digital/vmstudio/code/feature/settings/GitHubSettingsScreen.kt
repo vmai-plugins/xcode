@@ -1228,7 +1228,8 @@ fun GitHubSettingsScreen(
     }
 
     if (syncingProject != null) {
-        val target = syncingProject!!
+        val target = syncingProject
+        if (target == null) return
         VmDialog(
             title = "Sync to GitHub",
             confirmLabel = if (state.isSyncingPhoneProject) "Syncing..." else "Commit & Push",
