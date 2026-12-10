@@ -1,6 +1,7 @@
 package digital.vmstudio.code.core.ai.mcp
 
 import digital.vmstudio.code.core.common.error.VmError
+import digital.vmstudio.code.core.common.error.displayText
 import digital.vmstudio.code.core.common.preferences.UserPreferencesRepository
 import digital.vmstudio.code.core.common.result.VmResult
 import digital.vmstudio.code.core.common.result.vmCatching
@@ -77,7 +78,9 @@ class McpManager @Inject constructor(
                     }
                     config.copy(apiKey = null, apiKeyCredentialId = stored.value.id)
                 }
-                is VmResult.Failure -> config
+                is VmResult.Failure -> error(
+                    "Could not securely store the MCP credential: ${stored.error.displayText()}",
+                )
             }
         } else {
             config.copy(

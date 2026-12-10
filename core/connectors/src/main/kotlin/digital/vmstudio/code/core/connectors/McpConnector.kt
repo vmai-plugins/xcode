@@ -9,6 +9,10 @@ import javax.inject.Singleton
 
 /**
  * Connector adapter for MCP (Model Context Protocol) servers.
+ *
+ * Exposes each configured MCP server as a connector so the connectors screen
+ * can test and enumerate MCP endpoints generically.
+ *
  */
 @Singleton
 class McpConnector @Inject constructor(
@@ -22,46 +26,15 @@ class McpConnector @Inject constructor(
         id = "mcp",
         name = "MCP Servers",
         category = ConnectorCategory.DEV_TOOLS,
-        description = "Connect Model Context Protocol tools (Streamable HTTP, HTTP, SSE, WordPress).",
+        description = "Connect Model Context Protocol tools over Streamable HTTP, HTTP, SSE, or WordPress.",
         capabilities = setOf(ConnectorCapability.TEST_CONNECTION, ConnectorCapability.LIST_FILES),
         requiresConfiguration = true,
         configFields = listOf(
-            ConnectorFieldSpec(
-                key = "name",
-                label = "Server Name",
-                placeholder = "e.g. WordPress MCP or Local Bridge",
-                isSecret = false,
-                required = true,
-            ),
-            ConnectorFieldSpec(
-                key = "endpoint",
-                label = "Endpoint URL",
-                placeholder = "https://example.com/mcp",
-                isSecret = false,
-                required = true,
-            ),
-            ConnectorFieldSpec(
-                key = "serverType",
-                label = "Protocol (STREAMABLE_HTTP / HTTP / WORDPRESS / SSE)",
-                placeholder = "STREAMABLE_HTTP",
-                isSecret = false,
-                defaultValue = "STREAMABLE_HTTP",
-                required = false,
-            ),
-            ConnectorFieldSpec(
-                key = "apiKey",
-                label = "Bearer Token / API Key (optional)",
-                placeholder = "Stored encrypted",
-                isSecret = true,
-                required = false,
-            ),
-            ConnectorFieldSpec(
-                key = "projectPath",
-                label = "Project Scope (optional)",
-                placeholder = "Leave blank for all projects",
-                isSecret = false,
-                required = false,
-            ),
+            ConnectorFieldSpec("name", "Server Name", "e.g. WordPress MCP", required = true),
+            ConnectorFieldSpec("endpoint", "Endpoint URL", "https://example.com/mcp", required = true),
+            ConnectorFieldSpec("serverType", "Protocol (STREAMABLE_HTTP / HTTP / WORDPRESS)", "STREAMABLE_HTTP", defaultValue = "STREAMABLE_HTTP", required = false),
+            ConnectorFieldSpec("apiKey", "Bearer Token / API Key", "Stored securely", isSecret = true, required = false),
+            ConnectorFieldSpec("projectPath", "Project Scope", "Leave blank for all projects", required = false),
         ),
     )
 
@@ -70,100 +43,90 @@ class McpConnector @Inject constructor(
 
     override suspend fun status(): ConnectorStatus {
         val servers = mcpManager.getServers()
-        val next = when {
-            servers.any { it.isEnabled } -> ConnectorStatus.CONNECTED
-            servers.isNotEmpty() -> ConnectorStatus.DISCONNECTED
-            else -> ConnectorStatus.NOT_CONFIGURED
+        val status = when {
+            servers.isEmpty() -> ConnectorStatus.NOT_CONFIGURED
+            servers.none { it.isEnabled } -> ConnectorStatus.DISCONNECTED
+            else -> cachedStatus.takeIf { it == ConnectorStatus.CONNECTED || it == ConnectorStatus.ERROR }
+                ?: ConnectorStatus.DISCONNECTED
         }
-        cachedStatus = next
-        return next
+        cachedStatus = status
+        return status
     }
 
     override suspend fun testConnection(): ConnectorResult {
         val servers = mcpManager.getServers()
         if (servers.isEmpty()) {
             cachedStatus = ConnectorStatus.NOT_CONFIGURED
-            return ConnectorResult(false, null, "No MCP servers configured")
+            return ConnectorResult(false, error = "No MCP servers configured")
         }
         val enabled = servers.filter { it.isEnabled }
         if (enabled.isEmpty()) {
             cachedStatus = ConnectorStatus.DISCONNECTED
-            return ConnectorResult(false, null, "No MCP servers enabled")
+            return ConnectorResult(false, error = "No MCP servers enabled")
         }
-        var ok = 0
-        var totalTools = 0
+
+        var reachable = 0
+        var toolCount = 0
         var lastError: String? = null
         for (server in enabled) {
-            when (val res = mcpManager.testServer(server)) {
-                is VmResult.Success -> {
-                    ok++
-                    totalTools += res.value.size
-                }
-                is VmResult.Failure -> {
-                    lastError = res.error.displayText()
-                }
+            when (val result = mcpManager.testServer(server)) {
+                is VmResult.Success -> { reachable++; toolCount += result.value.size }
+                is VmResult.Failure -> lastError = result.error.displayText()
             }
         }
-        cachedStatus = if (ok > 0) ConnectorStatus.CONNECTED else ConnectorStatus.ERROR
+        cachedStatus = if (reachable > 0) ConnectorStatus.CONNECTED else ConnectorStatus.ERROR
         return ConnectorResult(
-            success = ok == enabled.size,
-            message = "$ok of ${enabled.size} MCP server(s) reachable ($totalTools tool(s))",
-            error = if (ok == enabled.size) null else lastError ?: "${enabled.size - ok} server(s) failed",
+            success = reachable == enabled.size,
+            message = "$reachable of ${enabled.size} MCP server(s) reachable ($toolCount tool(s))",
+            error = if (reachable == enabled.size) null else lastError ?: "${enabled.size - reachable} server(s) failed",
         )
     }
 
     override suspend fun configure(settings: Map<String, String>): ConnectorResult {
-        val endpoint = settings["endpoint"]?.trim()?.takeIf { it.isNotBlank() }
-            ?: return ConnectorResult(false, null, "MCP endpoint URL is required")
-        val existingServers = mcpManager.getServers()
-        val matchingExisting = settings["id"]?.trim()?.takeIf { it.isNotBlank() }
-            ?.let { targetId -> existingServers.firstOrNull { it.id == targetId } }
-            ?: existingServers.firstOrNull { it.endpointUrl.equals(endpoint, ignoreCase = true) }
-
-        val id = matchingExisting?.id ?: java.util.UUID.randomUUID().toString()
-        val name = settings["name"]?.trim()?.takeIf { it.isNotBlank() }
-            ?: matchingExisting?.name
-            ?: "MCP Server"
-        val apiKey = settings["apiKey"]?.trim()?.takeIf { it.isNotBlank() }
-        val projectPath = settings["projectPath"]?.trim()?.takeIf { it.isNotBlank() }
-        val serverType = settings["serverType"]?.trim()?.uppercase()?.takeIf {
-            it in setOf("STREAMABLE_HTTP", "HTTP", "WORDPRESS", "SSE")
-        } ?: matchingExisting?.serverType ?: "STREAMABLE_HTTP"
-
+        val endpoint = settings["endpoint"]?.trim()?.takeIf(String::isNotBlank)
+            ?: return ConnectorResult(false, error = "MCP endpoint URL is required")
+        val existing = mcpManager.getServers()
+        val matched = settings["id"]?.trim()?.takeIf(String::isNotBlank)
+            ?.let { id -> existing.firstOrNull { it.id == id } }
+            ?: existing.firstOrNull { it.endpointUrl.equals(endpoint, ignoreCase = true) }
+        val normalizedType = settings["serverType"]?.trim()?.uppercase()?.takeIf {
+            it in SUPPORTED_SERVER_TYPES
+        } ?: matched?.serverType ?: "STREAMABLE_HTTP"
+        val apiKey = settings["apiKey"]?.trim()?.takeIf(String::isNotBlank)
         val config = McpServerConfig(
-            id = id,
-            name = name,
+            id = matched?.id ?: java.util.UUID.randomUUID().toString(),
+            name = settings["name"]?.trim()?.takeIf(String::isNotBlank) ?: matched?.name ?: "MCP Server",
             endpointUrl = endpoint,
-            serverType = serverType,
+            serverType = normalizedType,
             apiKey = apiKey,
-            apiKeyCredentialId = if (apiKey == null) matchingExisting?.apiKeyCredentialId else null,
-            projectPath = projectPath,
+            apiKeyCredentialId = if (apiKey == null) matched?.apiKeyCredentialId else null,
+            projectPath = settings["projectPath"]?.trim()?.takeIf(String::isNotBlank),
             isEnabled = true,
         )
-        return when (val res = mcpManager.addOrUpdateServer(config)) {
+        return when (val result = mcpManager.addOrUpdateServer(config)) {
             is VmResult.Success -> {
-                cachedStatus = ConnectorStatus.CONNECTED
-                ConnectorResult(true, "MCP server '$name' saved ($serverType)")
+                cachedStatus = ConnectorStatus.DISCONNECTED
+                ConnectorResult(true, "MCP server '${config.name}' saved. Test the connection to verify it.")
             }
             is VmResult.Failure -> {
                 cachedStatus = ConnectorStatus.ERROR
-                ConnectorResult(false, null, res.error.displayText())
+                ConnectorResult(false, error = result.error.displayText())
             }
         }
     }
 
     override suspend fun disconnect(): ConnectorResult {
-        val enabledServers = mcpManager.getServers().filter { it.isEnabled }
-        var disabled = 0
-        for (server in enabledServers) {
-            if (mcpManager.toggleServer(server.id, false) is VmResult.Success) {
-                disabled++
-            }
-        }
-        cachedStatus = if (enabledServers.isEmpty()) status() else ConnectorStatus.DISCONNECTED
+        val enabled = mcpManager.getServers().filter { it.isEnabled }
+        var disabledCount = 0
+        enabled.forEach { if (mcpManager.toggleServer(it.id, false) is VmResult.Success) disabledCount++ }
+        cachedStatus = if (disabledCount == enabled.size) ConnectorStatus.DISCONNECTED else ConnectorStatus.ERROR
         return ConnectorResult(
-            success = disabled == enabledServers.size,
-            message = "$disabled MCP server(s) disabled",
+            success = disabledCount == enabled.size,
+            message = "$disabledCount MCP server(s) disabled",
         )
+    }
+
+    private companion object {
+        val SUPPORTED_SERVER_TYPES = setOf("STREAMABLE_HTTP", "HTTP", "WORDPRESS")
     }
 }

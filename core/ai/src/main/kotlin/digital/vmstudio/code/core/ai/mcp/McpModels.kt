@@ -9,7 +9,7 @@ import java.util.UUID
 
 /**
  * Configuration for an external Model Context Protocol (MCP) server.
- * Supports Streamable HTTP (`STREAMABLE_HTTP`), HTTP JSON-RPC, WordPress REST MCP bridge, and SSE endpoints.
+ * Supports Streamable HTTP (`STREAMABLE_HTTP`), HTTP JSON-RPC, and the WordPress REST MCP bridge.
  */
 @Serializable
 data class McpServerConfig(
@@ -19,7 +19,7 @@ data class McpServerConfig(
     val apiKey: String? = null,
     val apiKeyCredentialId: String? = null,
     val isEnabled: Boolean = true,
-    val serverType: String = "HTTP", // "HTTP", "STREAMABLE_HTTP", "WORDPRESS", "SSE"
+    val serverType: String = "HTTP", // "HTTP", "STREAMABLE_HTTP", "WORDPRESS"
     val projectPath: String? = null,
     val description: String = "",
 ) {
