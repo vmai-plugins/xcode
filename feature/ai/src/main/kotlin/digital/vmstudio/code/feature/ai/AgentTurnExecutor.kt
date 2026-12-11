@@ -1,6 +1,5 @@
 package digital.vmstudio.code.feature.ai
 
-import digital.vmstudio.code.core.common.error.summaryWithReason
 
 import android.net.Uri
 import digital.vmstudio.code.core.ai.antigravity.AntigravityRemoteBridge
@@ -140,20 +139,8 @@ class AgentTurnExecutor @Inject constructor(
                 }
                 val startedAt = android.os.SystemClock.elapsedRealtime()
                 val target = serverRepository.servers.first().firstOrNull { it.id == server }?.name ?: server
-                val (verified, result) = if (RemoteFileSystem.isLocalServer(server) || workDir.isBlank() ||
-                    workDir.startsWith("/github/") || workDir.startsWith("/vmhub/") || workDir.startsWith("content://")
-                ) {
-                    false to "Select a remote server and its folder in this chat, then use Verify access."
-                } else {
-                    when (val check = kotlinx.coroutines.withTimeoutOrNull(15_000L) {
-                        remoteFileSystem.list(server, workDir)
-                    }) {
-                        is VmResult.Success -> true to "Verified SFTP access to $workDir on $target. The folder contains ${check.value.size} visible entries."
-                        is VmResult.Failure -> false to "Could not list $workDir on $target. ${check.error.summaryWithReason()}"
-                        null -> false to "The SFTP check for $workDir on $target timed out."
-                    }
-                }
-                val safeResult = digital.vmstudio.code.core.common.log.SecretRedactor.redact(result)
+                val (verified, message) = verifySftpWorkspace(remoteFileSystem, server, workDir, target)
+                val safeResult = digital.vmstudio.code.core.common.log.SecretRedactor.redact(message)
                 handle.emitEvent(AgentEvent.AssistantMessage(safeResult))
                 handle.emitEvent(AgentEvent.Completed(
                     sessionId = null,
@@ -535,7 +522,7 @@ class AgentTurnExecutor @Inject constructor(
                 append("After edits, use the available tools to run the repository's relevant checks. Use check output to fix regressions introduced by the change and verify again. ")
                 append("In the handoff, name the changed files and distinguish checks that passed, failed, or could not be run. Only report results backed by tool output. ")
             } else {
-                append("Agent tools are currently disabled. Do not pretend to have inspected live files or servers; tell the user the 'Agent tools off' control in the chat composer enables direct inspection. ")
+                append("Agent tools are off for this turn. The app can still perform its built-in Verify VPS folder check separately. Never claim the folder was inspected without evidence. ")
             }
             append("Never claim a configured GitHub token or saved server is online until a real request succeeds.")
         }

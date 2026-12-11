@@ -644,11 +644,11 @@ fun AgentChatScreen(
                                 )
                             }
                         }
-                        if (!RemoteFileSystem.isLocalServer(state.serverId) && githubRepoFullName == null) {
+                        if (canVerifySftpWorkspace(state.serverId, state.workingDirectory) && githubRepoFullName == null) {
                             TextButton(
                                 enabled = !state.isRunning && !state.isRunningVerification,
                                 onClick = { viewModel.send("/verify workspace") },
-                            ) { Text("Verify access") }
+                            ) { Text("Verify folder") }
                         }
                     }
                 }

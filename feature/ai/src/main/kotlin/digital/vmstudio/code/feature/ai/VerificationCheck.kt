@@ -1,14 +1,5 @@
 package digital.vmstudio.code.feature.ai
 
-private val workspaceAccessQuestion = Regex(
-    """(?:can you (?:see|access|read)|(?:check|verify)(?: access to)?) (?:my |the |this |our )?(?:vps(?: folder| workspace)?|(?:selected |current )?(?:workspace|project folder))""",
-)
-
-internal fun isWorkspaceAccessQuestion(prompt: String): Boolean {
-    val text = prompt.trim().trimEnd('?', '.', '!').lowercase()
-    return text == "/verify workspace" || workspaceAccessQuestion.matches(text)
-}
-
 internal enum class CheckKind(val label: String) {
     TEST("Tests"), LINT("Lint"), BUILD("Build"), TYPE_CHECK("Type check"),
 }
