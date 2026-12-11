@@ -649,11 +649,6 @@ fun AgentChatScreen(
                                 onClick = { viewModel.send("/verify workspace") },
                             ) { Text("Verify access") }
                         }
-                        if (currentProject != null || lastUserPrompt != null || artifacts.isNotEmpty()) {
-                            TextButton(onClick = { showArtifactsSheet = true }) {
-                                Text("Task Review")
-                            }
-                        }
                     }
                 }
             }
