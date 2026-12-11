@@ -13,6 +13,7 @@ class McpWorkspaceScopeTest {
         assertFalse(scoped.isAvailableIn("/srv/project-other"))
         assertFalse(scoped.isAvailableIn(null))
         assertFalse(scoped.isAvailableIn(""))
+        assertFalse(scoped.copy(projectPath = "/").isAvailableIn(""))
     }
 
     @Test
