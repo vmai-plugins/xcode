@@ -147,14 +147,6 @@ internal object ClaudeCodeCommandBuilder {
         "$binary --version 2>&1 || echo __VM_CLAUDE_MISSING__"
 
     /**
-     * Reports authentication state as JSON. Used by the health check so the AI
-     * screen can say "installed but not signed in" rather than failing on the first
-     * real prompt with an opaque error.
-     */
-    fun authStatusCommand(binary: String = DEFAULT_BINARY): String =
-        "$binary auth status 2>&1 || echo __VM_CLAUDE_AUTH_FAILED__"
-
-    /**
      * Wraps a value in single quotes, which suppress every form of shell expansion.
      * A literal single quote is closed, escaped and reopened, the standard POSIX
      * idiom, because nothing can escape a character inside single quotes.

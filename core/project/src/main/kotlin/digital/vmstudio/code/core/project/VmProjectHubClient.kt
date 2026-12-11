@@ -1192,11 +1192,6 @@ class VmProjectHubClient @Inject constructor(
         }
     }
 
-    private fun isFirstPartyHub(raw: String): Boolean = runCatching {
-        val host = raw.trim().toHttpUrlOrNull()?.host?.lowercase() ?: return@runCatching false
-        host == "vmstudio.digital" || host.endsWith(".vmstudio.digital")
-    }.getOrDefault(false)
-
     companion object {
         const val HUB_BASE_URL = UserPreferences.DEFAULT_HUB_BASE_URL
         const val FALLBACK_HUB_BASE_URL = UserPreferences.FALLBACK_HUB_BASE_URL
