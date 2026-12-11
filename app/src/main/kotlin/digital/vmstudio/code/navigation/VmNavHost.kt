@@ -78,8 +78,13 @@ fun VmNavHost(
         composable(VmDestination.Auth.route) {
             digital.vmstudio.code.ui.auth.AuthScreen(
                 onSignedIn = {
-                    val next = if (hasCompletedOnboarding) VmDestination.NewChat.route else VmDestination.Onboarding.route
-                    navController.navigate(next) { popUpTo(VmDestination.Auth.route) { inclusive = true } }
+                    val previousRoute = navController.previousBackStackEntry?.destination?.route
+                    if (previousRoute == VmDestination.Files.route || previousRoute == VmDestination.Settings.route) {
+                        navController.popBackStack()
+                    } else {
+                        val next = if (hasCompletedOnboarding) VmDestination.NewChat.route else VmDestination.Onboarding.route
+                        navController.navigate(next) { popUpTo(VmDestination.Auth.route) { inclusive = true } }
+                    }
                 }
             )
         }
@@ -218,7 +223,7 @@ fun VmNavHost(
                 onOpenMenu = onOpenMenu,
                 onOpenDeviceFiles = { navController.navigate(VmDestination.DeviceFiles.route) },
                 onConnectDrive = { navController.navigate(VmDestination.ConnectorDetail.routeFor("google-drive")) },
-                onSignInToHub = { navController.navigate(VmDestination.ConnectorDetail.routeFor("vm-hub")) },
+                onSignInToHub = { navController.navigate(VmDestination.Auth.route) },
             )
         }
 
@@ -412,6 +417,7 @@ fun VmNavHost(
                     onOpenGitHub = { navController.navigate(VmDestination.GitHubSettings.route) },
                     onOpenAbout = { navController.navigate(VmDestination.SettingsAbout.route) },
                     onOpenActivityTimeline = { navController.navigate(VmDestination.ActivityTimeline.route) },
+                    onOpenAccount = { navController.navigate(VmDestination.Auth.route) },
                     onSignOut = {
                         navController.navigate(VmDestination.Auth.route) {
                             popUpTo(0) { inclusive = true }

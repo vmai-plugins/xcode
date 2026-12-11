@@ -1181,7 +1181,7 @@ class OmniRouteAgentLoop @Inject constructor(
         return VmResult.Failure(
             VmError.Authentication(
                 summary = "No Hub credential is configured",
-                suggestedAction = "Add a Hub credential in Settings before using Hub tools.",
+                suggestedAction = "Sign in with Google in X-Codes before using Hub tools.",
             ),
         )
     }
@@ -1203,7 +1203,7 @@ class OmniRouteAgentLoop @Inject constructor(
     private suspend fun executeHubRequest(
         endpointSuffix: String,
         postPayload: String? = null,
-        missingKeyMessage: String = "WordPress REST bridge requires a Hub API key. Configure it in Settings > Connectors > VM Project Hub.",
+        missingKeyMessage: String = "Sign in with Google in X-Codes to use the X-Brain WordPress connection.",
     ): Result<String> {
         val prefs = userPreferencesRepository.preferences.first()
         val hubKey = when (val result = wordpressHubKey()) {

@@ -12,7 +12,6 @@ import digital.vmstudio.code.core.connectors.ConnectorFieldSpec
 import digital.vmstudio.code.core.connectors.ConnectorRegistry
 import digital.vmstudio.code.core.connectors.ConnectorResult
 import digital.vmstudio.code.core.connectors.ConnectorStatus
-import digital.vmstudio.code.core.connectors.HubConnector
 import digital.vmstudio.code.core.git.GitHubAuthCoordinator
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,7 +34,6 @@ data class ConnectorDetailUiState(
     val primaryOAuthLabel: String? = null,
     val isConfiguring: Boolean = false,
     val isTesting: Boolean = false,
-    val isSyncingHub: Boolean = false,
     val testResult: ConnectorResult? = null,
     val configResult: ConnectorResult? = null,
     val mcpServers: List<McpServerConfig> = emptyList(),
@@ -131,7 +129,7 @@ class ConnectorDetailViewModel @Inject constructor(
                         }
                     }
                 }
-                "vm-hub", "google-drive", "omniroute" -> {
+                "google-drive", "omniroute" -> {
                     preferencesRepository.preferences.collect {
                         val liveStatus = connector.status()
                         val storedFields = connector.currentFieldValues()
@@ -220,23 +218,6 @@ class ConnectorDetailViewModel @Inject constructor(
                 }
             } catch (e: Exception) {
                 _uiState.update { it.copy(isConfiguring = false, error = e.message) }
-            }
-        }
-    }
-
-    fun syncHubProjects() {
-        val connector = registry.find("vm-hub") as? HubConnector ?: return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isSyncingHub = true, testResult = null) }
-            val res = connector.syncProjects()
-            _uiState.update {
-                it.copy(
-                    isSyncingHub = false,
-                    testResult = when (res) {
-                        is VmResult.Success -> ConnectorResult(true, "Synced ${res.value} X-Brain workspaces & tasks")
-                        is VmResult.Failure -> ConnectorResult(false, null, res.error.displayText())
-                    },
-                )
             }
         }
     }

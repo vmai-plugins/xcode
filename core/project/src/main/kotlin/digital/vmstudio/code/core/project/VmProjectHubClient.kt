@@ -225,36 +225,6 @@ class VmProjectHubClient @Inject constructor(
         return "$root/wp-json/xcodes/v1"
     }
 
-    suspend fun testHubKey(key: String, customBaseUrl: String? = null): VmResult<Int> = withContext(ioDispatcher) {
-        val trimmed = key.trim()
-        if (trimmed.isBlank()) {
-            return@withContext VmResult.Failure(VmError.Validation("Key cannot be empty"))
-        }
-        val baseUrl = customBaseUrl?.trim()?.takeIf { it.isNotBlank() }?.let { configured ->
-            val root = configured.substringBefore("/wp-admin").substringBefore("/wp-json").trimEnd('/')
-            "$root/wp-json/xcodes/v1"
-        } ?: getEffectiveHubBaseUrl()
-        if (baseUrl.toHttpUrlOrNull()?.isHttps != true) {
-            return@withContext VmResult.Failure(VmError.Validation("Use a valid HTTPS X-Brain URL"))
-        }
-        val request = Request.Builder()
-            .url("$baseUrl/projects")
-            .header("X-VMPJ-Key", trimmed)
-            .header("X-Hub-Key", trimmed)
-            .header("Authorization", "Bearer $trimmed")
-            .header("Accept", "application/json")
-            .get()
-            .build()
-
-        when (val result = httpClient.execute(request, RetryPolicy(maxAttempts = 1))) {
-            is VmResult.Failure -> result
-            is VmResult.Success -> {
-                val projects = parseProjects(result.value)
-                VmResult.Success(projects.size)
-            }
-        }
-    }
-
     suspend fun exchangeGoogleAuthorizationCode(
         code: String,
         codeVerifier: String,
@@ -359,7 +329,7 @@ class VmProjectHubClient @Inject constructor(
 
     suspend fun fetchProjects(): VmResult<List<HubProjectItem>> = withContext(ioDispatcher) {
         val hubKey = getEffectiveHubKey()
-            ?: return@withContext VmResult.Failure(VmError.Authentication("Device is not paired with VM Project Hub. Enter your Hub Pairing Key in Connectors."))
+            ?: return@withContext VmResult.Failure(VmError.Authentication("Sign in with Google in X-Codes to connect to X-Brain."))
 
         val baseUrl = getEffectiveHubBaseUrl()
         val request = Request.Builder()
@@ -420,7 +390,7 @@ class VmProjectHubClient @Inject constructor(
 
     suspend fun fetchTasks(cachedProjects: List<HubProjectItem>? = null): VmResult<List<HubTaskItem>> = withContext(ioDispatcher) {
         val hubKey = getEffectiveHubKey()
-            ?: return@withContext VmResult.Failure(VmError.Authentication("Device is not paired with VM Project Hub. Enter your Hub Pairing Key in Connectors."))
+            ?: return@withContext VmResult.Failure(VmError.Authentication("Sign in with Google in X-Codes to connect to X-Brain."))
 
         val projectsById = cachedProjects?.associateBy({ it.id }, { it.name })
             ?: (fetchProjects() as? VmResult.Success)?.value
@@ -444,7 +414,7 @@ class VmProjectHubClient @Inject constructor(
 
     suspend fun fetchCredentials(): VmResult<HubCredentials> = withContext(ioDispatcher) {
         val hubKey = getEffectiveHubKey()
-            ?: return@withContext VmResult.Failure(VmError.Authentication("Device is not paired with VM Project Hub. Enter your Hub Pairing Key in Connectors."))
+            ?: return@withContext VmResult.Failure(VmError.Authentication("Sign in with Google in X-Codes to connect to X-Brain."))
 
         val baseUrl = getEffectiveHubBaseUrl()
         val request = Request.Builder()
@@ -494,7 +464,7 @@ class VmProjectHubClient @Inject constructor(
 
     suspend fun updateTaskStatus(taskId: String, newStatus: String): VmResult<Unit> = withContext(ioDispatcher) {
         val hubKey = getEffectiveHubKey()
-            ?: return@withContext VmResult.Failure(VmError.Authentication("Device is not paired with VM Project Hub. Enter your Hub Pairing Key in Connectors."))
+            ?: return@withContext VmResult.Failure(VmError.Authentication("Sign in with Google in X-Codes to connect to X-Brain."))
 
         val body = buildJsonObject {
             put("status", newStatus)
@@ -773,7 +743,7 @@ class VmProjectHubClient @Inject constructor(
 
     suspend fun syncChatToServer(conversationId: String): VmResult<Unit> = withContext(ioDispatcher) {
         val hubKey = getEffectiveHubKey()
-            ?: return@withContext VmResult.Failure(VmError.Authentication("Device is not paired with VM Project Hub. Enter your Hub Pairing Key in Connectors."))
+            ?: return@withContext VmResult.Failure(VmError.Authentication("Sign in with Google in X-Codes to connect to X-Brain."))
 
         val conv = conversationDao.getById(conversationId)
             ?: return@withContext VmResult.Failure(VmError.NotFound("Conversation $conversationId not found locally"))
@@ -857,7 +827,7 @@ class VmProjectHubClient @Inject constructor(
 
     private suspend fun syncAllChatsInternal(): VmResult<Int> {
         val hubKey = getEffectiveHubKey()
-            ?: return VmResult.Failure(VmError.Authentication("Device is not paired with VM Project Hub. Enter your Hub Pairing Key in Connectors."))
+            ?: return VmResult.Failure(VmError.Authentication("Sign in with Google in X-Codes to connect to X-Brain."))
 
         val baseUrl = getEffectiveHubBaseUrl()
         val listRequest = Request.Builder()
@@ -958,7 +928,7 @@ class VmProjectHubClient @Inject constructor(
      */
     suspend fun deleteChatFromServer(conversationId: String): VmResult<Unit> = withContext(ioDispatcher) {
         val hubKey = getEffectiveHubKey()
-            ?: return@withContext VmResult.Failure(VmError.Authentication("Device is not paired with VM Project Hub. Enter your Hub Pairing Key in Connectors."))
+            ?: return@withContext VmResult.Failure(VmError.Authentication("Sign in with Google in X-Codes to connect to X-Brain."))
 
         val baseUrl = getEffectiveHubBaseUrl()
         val request = Request.Builder()
@@ -1043,7 +1013,7 @@ class VmProjectHubClient @Inject constructor(
     }
 
     suspend fun fetchClusterNodes(): VmResult<List<ClusterNode>> = withContext(ioDispatcher) {
-        val hubKey = getEffectiveHubKey() ?: return@withContext VmResult.Failure(VmError.Authentication("Device is not paired with VM Project Hub. Enter your Hub Pairing Key in Connectors."))
+        val hubKey = getEffectiveHubKey() ?: return@withContext VmResult.Failure(VmError.Authentication("Sign in with Google in X-Codes to connect to X-Brain."))
         val baseUrl = getEffectiveHubBaseUrl().replace("/xcodes/v1", "/vmpj/v1")
         val request = Request.Builder()
             .url("$baseUrl/cluster/nodes")
@@ -1166,7 +1136,7 @@ class VmProjectHubClient @Inject constructor(
         val effectivePath = path.trim().ifBlank { "/home" }
         val encoded = java.net.URLEncoder.encode(effectivePath, "UTF-8")
         val hubKey = getEffectiveHubKey()
-            ?: return@withContext VmResult.Failure(VmError.Authentication("Device is not paired with VM Project Hub. Enter your Hub Pairing Key in Connectors."))
+            ?: return@withContext VmResult.Failure(VmError.Authentication("Sign in with Google in X-Codes to connect to X-Brain."))
         val request = Request.Builder()
             .url("${getEffectiveHubBaseUrl()}/fs/list?path=$encoded")
             .header("X-VMPJ-Key", hubKey)

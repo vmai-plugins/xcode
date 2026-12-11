@@ -1,6 +1,5 @@
 package digital.vmstudio.code.ui.auth
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -17,30 +16,24 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import digital.vmstudio.code.core.ui.component.openOAuthBrowser
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -56,11 +49,10 @@ fun AuthScreen(
     val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val githubState by viewModel.githubAuthState.collectAsStateWithLifecycle()
-    var showTokenInput by remember { mutableStateOf(false) }
-    var tokenText by remember { mutableStateOf("") }
 
     LaunchedEffect(uiState.isSignedIn) {
         if (uiState.isSignedIn) {
+            viewModel.consumeSignIn()
             onSignedIn()
         }
     }
@@ -87,7 +79,7 @@ fun AuthScreen(
         )
         Spacer(modifier = Modifier.height(10.dp))
         Text(
-            text = "Use your Google account to set this device's profile. Connect optional services from Settings.",
+            text = "Continue with Google to connect your X-Brain projects and files.",
             style = MaterialTheme.typography.bodyLarge,
             textAlign = TextAlign.Center,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -105,7 +97,7 @@ fun AuthScreen(
                 .fillMaxWidth()
                 .height(54.dp),
         ) {
-            if (uiState.isLoading && !showTokenInput) {
+            if (uiState.isLoading) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(24.dp),
                     color = MaterialTheme.colorScheme.onPrimary,
@@ -195,64 +187,6 @@ fun AuthScreen(
         }
 
         Spacer(modifier = Modifier.height(14.dp))
-
-        // Secondary: Expandable Token Entry
-        AnimatedVisibility(visible = showTokenInput) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                OutlinedTextField(
-                    value = tokenText,
-                    onValueChange = { tokenText = it },
-                    label = { Text("API Key or Hub Token") },
-                    placeholder = { Text("xc_... or token") },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    leadingIcon = {
-                        Icon(Icons.Default.VpnKey, contentDescription = null, modifier = Modifier.size(20.dp))
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp),
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                Button(
-                    onClick = {
-                        viewModel.signInWithToken(tokenText)
-                    },
-                    enabled = tokenText.isNotBlank() && !uiState.isLoading,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp),
-                ) {
-                    if (uiState.isLoading) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            strokeWidth = 2.dp,
-                        )
-                    } else {
-                        Text("Log In with Token")
-                    }
-                }
-            }
-        }
-
-        if (!showTokenInput) {
-            TextButton(
-                onClick = { showTokenInput = true },
-                enabled = !uiState.isLoading,
-            ) {
-                Text(
-                    text = "Or sign in with an API Token",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            }
-        }
 
         Spacer(modifier = Modifier.height(8.dp))
 

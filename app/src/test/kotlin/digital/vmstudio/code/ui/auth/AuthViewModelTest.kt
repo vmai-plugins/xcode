@@ -150,6 +150,8 @@ class AuthViewModelTest {
             projectHubClient.syncAllChatsToServer()
         }
         assertTrue(viewModel.uiState.value.isSignedIn)
+        viewModel.consumeSignIn()
+        assertFalse(viewModel.uiState.value.isSignedIn)
     }
 
     @Test
@@ -205,17 +207,8 @@ class AuthViewModelTest {
     }
 
     @Test
-    fun `manual Hub key login validates pairing before storing the key`() = runTest {
-        coEvery { projectHubClient.testHubKey("pairing-key") } returns VmResult.Success(1)
-        coEvery { hubCredentialManager.store("pairing-key") } returns VmResult.Success(Unit)
-
-        viewModel.signInWithToken(" pairing-key ")
-
-        io.mockk.coVerifyOrder {
-            projectHubClient.testHubKey("pairing-key")
-            hubCredentialManager.store("pairing-key")
-            preferencesRepository.setHasSignedIn(true)
-        }
-        assertTrue(viewModel.uiState.value.isSignedIn)
+    fun sign-in completion is consumed before the account screen can reopen() {
+        viewModel.consumeSignIn()
+        assertFalse(viewModel.uiState.value.isSignedIn)
     }
 }

@@ -221,16 +221,6 @@ fun ConnectorDetailScreen(
                 }
             }
 
-            if (connectorId == "vm-hub") {
-                Button(
-                    onClick = { viewModel.syncHubProjects() },
-                    enabled = !state.isSyncingHub,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(if (state.isSyncingHub) "Syncing X-Brain…" else "Sync Workspaces & Tasks")
-                }
-            }
-
             state.testResult?.let { testRes ->
                 ConnectorResultBanner(testRes)
             }

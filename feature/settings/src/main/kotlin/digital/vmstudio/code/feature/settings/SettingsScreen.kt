@@ -82,6 +82,7 @@ fun SettingsScreen(
     onOpenGitHub: () -> Unit = {},
     onOpenAbout: () -> Unit = {},
     onOpenActivityTimeline: () -> Unit = {},
+    onOpenAccount: () -> Unit = {},
     onSignOut: () -> Unit = {},
     viewModel: SettingsViewModel = hiltViewModel(),
     modifier: Modifier = Modifier,
@@ -210,16 +211,20 @@ fun SettingsScreen(
                             }
                         } else {
                             androidx.compose.material3.Button(
-                                onClick = onSignOut,
+                                onClick = onOpenAccount,
                                 shape = RoundedCornerShape(8.dp),
                                 colors = androidx.compose.material3.ButtonDefaults.buttonColors(
                                     containerColor = MaterialTheme.colorScheme.primary,
                                 ),
                                 contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             ) {
-                                Text("Account", style = MaterialTheme.typography.labelMedium)
+                                Text("Sign In", style = MaterialTheme.typography.labelMedium)
                             }
                         }
+                    }
+
+                    if (preferences.hubUserTokenCredentialId == null && preferences.hasSignedIn && !preferences.userEmail.isNullOrBlank()) {
+                        TextButton(onClick = onOpenAccount) { Text("Sign in to X-Brain with Google") }
                     }
 
                     // Live OmniRoute Gateway Status Chip

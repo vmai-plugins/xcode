@@ -301,7 +301,7 @@ private fun ApiKeyField(
     digital.vmstudio.code.core.ui.component.VmSecretField(
         value = key,
         onValueChange = onKeyChange,
-        placeholder = if (hasStoredKey) "Saved in Android Keystore" else "Enter API key or pair via Project Hub",
+        placeholder = if (hasStoredKey) "Saved in Android Keystore" else "Enter an OmniRoute API key",
         useSurfaceContainerColors = true,
     )
 
