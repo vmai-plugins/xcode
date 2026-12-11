@@ -7,6 +7,7 @@ import digital.vmstudio.code.core.database.entity.SshAuthMethod
 import digital.vmstudio.code.core.database.entity.ServerEnvironment
 import digital.vmstudio.code.core.ssh.connection.SshConnectionManager
 import digital.vmstudio.code.core.ssh.model.Server
+import digital.vmstudio.code.core.ssh.model.ServerDraft
 import digital.vmstudio.code.core.ssh.model.ServerField
 import digital.vmstudio.code.core.ssh.repository.ServerRepository
 import io.mockk.coEvery
@@ -38,6 +39,7 @@ class ServerEditViewModelTest {
     fun setUp() {
         Dispatchers.setMain(dispatcher)
         serverRepository = mockk(relaxed = true)
+        coEvery { serverRepository.draftFor(any()) } coAnswers { VmResult.Success(ServerDraft(id = firstArg())) }
         connectionManager = mockk(relaxed = true)
         viewModel = ServerEditViewModel(
             serverRepository = serverRepository,
@@ -143,7 +145,7 @@ class ServerEditViewModelTest {
     }
 
     @Test
-    fun `applyPreset mac linux pc sets mac/linux defaults`() {
+    fun `applyPreset mac linux pc sets Mac and Linux defaults`() {
         viewModel.applyPreset(ServerPreset.MAC_LINUX_PC)
         val d = viewModel.uiState.value.draft
         assertEquals("/bin/zsh", d.preferredShell)
@@ -164,6 +166,12 @@ class ServerEditViewModelTest {
         viewModel.setName("My Special Server")
         viewModel.applyPreset(ServerPreset.CLOUD_VPS)
         assertEquals("My Special Server", viewModel.uiState.value.draft.name)
+    }
+
+    private fun fillValidDraft() {
+        viewModel.updateDraft {
+            it.copy(name = "Test Server", host = "192.0.2.1", username = "test-user", password = "test-password")
+        }
     }
 
     // --- validation ---
@@ -196,6 +204,7 @@ class ServerEditViewModelTest {
             VmError.Unexpected(summary = "stub", reason = "unit test"),
         )
 
+        fillValidDraft()
         viewModel.testConnection()
 
         coVerify(exactly = 1) { serverRepository.save(any()) }
@@ -224,6 +233,7 @@ class ServerEditViewModelTest {
             VmError.Unexpected(summary = "refused", reason = "port 22"),
         )
 
+        fillValidDraft()
         viewModel.testConnection()
 
         coVerify(exactly = 0) { serverRepository.delete(any()) }
@@ -236,6 +246,7 @@ class ServerEditViewModelTest {
             VmError.Unexpected(summary = "db down", reason = "locked"),
         )
 
+        fillValidDraft()
         viewModel.testConnection()
 
         coVerify(exactly = 1) { serverRepository.save(any()) }
@@ -266,6 +277,7 @@ class ServerEditViewModelTest {
             ),
         )
 
+        fillValidDraft()
         viewModel.testConnection()
 
         coVerify(exactly = 1) { serverRepository.delete("srv-new") }
@@ -301,6 +313,7 @@ class ServerEditViewModelTest {
         )
         coEvery { serverRepository.save(any()) } returns VmResult.Success(server)
 
+        fillValidDraft()
         viewModel.save()
 
         coVerify(exactly = 1) { serverRepository.save(any()) }
@@ -317,6 +330,7 @@ class ServerEditViewModelTest {
             VmError.Unexpected(summary = "save failed", reason = "constraint"),
         )
 
+        fillValidDraft()
         viewModel.save()
 
         coVerify(exactly = 1) { serverRepository.save(any()) }
@@ -330,6 +344,7 @@ class ServerEditViewModelTest {
         coEvery { serverRepository.save(any()) } returns VmResult.Failure(
             VmError.Unexpected(summary = "e", reason = "r"),
         )
+        fillValidDraft()
         viewModel.save()
         assertNotNull(viewModel.uiState.value.saveError)
         viewModel.dismissError()
