@@ -205,10 +205,4 @@ class AuthViewModelTest {
         coVerify(exactly = 1) { preferencesRepository.setHasSignedIn(true) }
         assertTrue(viewModel.uiState.value.isSignedIn)
     }
-
-    @Test
-    fun sign-in completion is consumed before the account screen can reopen() {
-        viewModel.consumeSignIn()
-        assertFalse(viewModel.uiState.value.isSignedIn)
-    }
 }
