@@ -24,6 +24,7 @@ import digital.vmstudio.code.core.ai.omniroute.agent.ToolApprovalGate
 import digital.vmstudio.code.core.ai.provider.AiProviderRegistry
 import digital.vmstudio.code.core.ai.repository.AgentConversationRepository
 import digital.vmstudio.code.core.ai.repository.StoredEntry
+import digital.vmstudio.code.core.common.dispatcher.ApplicationScope
 import digital.vmstudio.code.core.common.error.VmError
 import digital.vmstudio.code.core.common.log.LogCategory
 import digital.vmstudio.code.core.common.log.VmLog
@@ -46,6 +47,7 @@ import digital.vmstudio.code.core.ssh.repository.ServerRepository
 import digital.vmstudio.code.core.ssh.selection.ServerSelectionResolver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -142,13 +144,6 @@ data class AgentChatUiState(
     /** Detached runs for this project, as the server reports them. */
     val backgroundRuns: List<BackgroundRun> = emptyList(),
     val isStartingBackgroundRun: Boolean = false,
-    /**
-     * Set when a detached run has just started and the watcher should begin.
-     *
-     * Carried in state rather than started here directly: the service lives in the
-     * app module, and a feature module must not depend on it.
-     */
-    val watchServerId: String? = null,
     val initialPrompt: String? = null,
     val error: VmError? = null,
     val availableProjects: List<Project> = emptyList(),
@@ -222,6 +217,7 @@ class AgentChatViewModel @Inject constructor(
     private val remoteFileSystem: RemoteFileSystem,
     private val backgroundRunner: BackgroundAgentRunner,
     private val serverSideRunner: OmniRouteBackgroundRunner,
+    @ApplicationScope private val applicationScope: CoroutineScope,
     private val preferences: UserPreferencesSource,
     private val projectRepository: ProjectRepository,
     private val gitService: GitService,
@@ -260,6 +256,9 @@ class AgentChatViewModel @Inject constructor(
 
     private var runJob: Job? = null
     private var collectingRunId: String? = null
+    private var isCleared = false
+    private var backgroundListJob: Job? = null
+    private var backgroundListTarget: Pair<String, String>? = null
     private var healthJob: Job? = null
     private var gitDiscoveryJob: Job? = null
     private val queuedAttachmentsById = java.util.concurrent.ConcurrentHashMap<String, List<Uri>>()
@@ -269,6 +268,7 @@ class AgentChatViewModel @Inject constructor(
     }
 
     override fun onCleared() {
+        isCleared = true
         // Do not let a delayed coroutine publish into a ViewModel which is leaving
         // the composition. Flushing retains text already received; clear cancels
         // the scheduled publication without leaking a delayed job.
@@ -716,6 +716,7 @@ class AgentChatViewModel @Inject constructor(
     fun sendInBackground(
         rawPrompt: String,
         attachments: List<Uri> = emptyList(),
+        onRemoteStarted: (String) -> Unit = {},
         onStarted: () -> Unit = {},
     ) {
         val state = _uiState.value
@@ -735,7 +736,8 @@ class AgentChatViewModel @Inject constructor(
         }
 
         _uiState.update { it.copy(isStartingBackgroundRun = true, error = null) }
-        viewModelScope.launch {
+        // Starting the remote job can outlive this navigation entry.
+        applicationScope.launch(Dispatchers.Main.immediate) {
             var prompt = promptText
             if (attachments.isNotEmpty()) {
                 when (val staged = attachmentStager.stage(server, directory, attachments)) {
@@ -768,6 +770,8 @@ class AgentChatViewModel @Inject constructor(
             )
             when (result) {
                 is VmResult.Success -> {
+                    onRemoteStarted(server)
+                    if (isCleared) return@launch
                     onStarted()
                     append(
                         TranscriptItem.Diagnostic(
@@ -777,7 +781,6 @@ class AgentChatViewModel @Inject constructor(
                             isStderr = false,
                         ),
                     )
-                    _uiState.update { it.copy(watchServerId = server) }
                     // A run registers on the server a moment after it starts, so the
                     // first read can miss it; keep reading for a minute.
                     listRunsUntil.set(System.currentTimeMillis() + PENDING_START_MILLIS)
@@ -795,12 +798,20 @@ class AgentChatViewModel @Inject constructor(
         val server = state.serverId ?: return
         val directory = state.workingDirectory.trim().takeIf { it.isNotBlank() } ?: return
 
-        viewModelScope.launch {
+        val target = server to directory
+        if (backgroundListTarget == target && backgroundListJob?.isActive == true) return
+        backgroundListJob?.cancel()
+        backgroundListTarget = target
+        backgroundListJob = viewModelScope.launch {
             when (val result = backgroundRunner.list(server, directory)) {
                 is VmResult.Success -> _uiState.update { current ->
                     // Only detached runs are actionable; the user's own interactive
                     // sessions on the same box are none of this screen's business.
-                    current.copy(backgroundRuns = result.value.filter { it.isBackground })
+                    if (current.serverId == server && current.workingDirectory.trim() == directory) {
+                        current.copy(backgroundRuns = result.value.filter { it.isBackground })
+                    } else {
+                        current
+                    }
                 }
                 // A polling failure is not worth a banner over a working transcript.
                 is VmResult.Failure -> Unit
@@ -1779,11 +1790,6 @@ class AgentChatViewModel @Inject constructor(
                 error = null,
             )
         }
-    }
-
-    /** Clears the watch signal once the app layer has acted on it. */
-    fun onWatchStarted() {
-        _uiState.update { it.copy(watchServerId = null) }
     }
 
     fun dismissError() {

@@ -215,12 +215,6 @@ fun AgentChatScreen(
 
     val groupedTranscript = remember(state.transcript) { groupTranscript(state.transcript) }
 
-    state.watchServerId?.let { server ->
-        LaunchedEffect(server) {
-            onWatchBackgroundRuns(server)
-            viewModel.onWatchStarted()
-        }
-    }
 
     FollowTail(listState, state.transcript)
 
@@ -977,7 +971,7 @@ fun AgentChatScreen(
                     attachments = emptyList()
                 },
                 onSendInBackground = { text, cleared ->
-                    viewModel.sendInBackground(text, attachments) {
+                    viewModel.sendInBackground(text, attachments, onRemoteStarted = onWatchBackgroundRuns) {
                         attachments = emptyList()
                         cleared()
                     }
