@@ -34,8 +34,8 @@ class OmniRouteProviderTest {
     @Test
     fun `free routes only fall back to another free-marked route`() {
         val catalog = listOf("auto/best-coding", "opus", "auto/best-free", "auto/coding:free")
-        assertEquals("auto/coding:free", OmniRouteProvider.selectFallbackModel("auto/best-free", catalog, requiresTools = true))
-        assertNull(OmniRouteProvider.selectFallbackModel("auto/coding:free", catalog, requiresTools = true))
+        assertEquals("auto/coding:free", selectFallbackModel("auto/best-free", catalog, requiresTools = true))
+        assertNull(selectFallbackModel("auto/coding:free", catalog, requiresTools = true))
         assertEquals("auto/best-free", resolveToolCapableModel("auto/best-free", listOf("auto/best-coding")))
     }
 
