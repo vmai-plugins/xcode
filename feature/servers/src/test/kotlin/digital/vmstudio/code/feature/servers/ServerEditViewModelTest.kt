@@ -85,8 +85,9 @@ class ServerEditViewModelTest {
 
     @Test
     fun `setPrivateKey updates draft`() {
-        viewModel.setPrivateKey("-----BEGIN OPENSSH PRIVATE KEY-----")
-        assertTrue(viewModel.uiState.value.draft.privateKeyPem.startsWith("-----BEGIN"))
+        val privateKey = "test-only SSH key input"
+        viewModel.setPrivateKey(privateKey)
+        assertEquals(privateKey, viewModel.uiState.value.draft.privateKeyPem)
         assertFalse(viewModel.uiState.value.draft.retainExistingSecret)
     }
 

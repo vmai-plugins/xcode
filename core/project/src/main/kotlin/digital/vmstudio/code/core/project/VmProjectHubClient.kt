@@ -609,8 +609,10 @@ class VmProjectHubClient @Inject constructor(
                 it.id == digital.vmstudio.code.core.common.preferences.UserPreferences.SOVEREIGN_VPS_ID
         }
 
-        val privateKey = creds.vpsPrivateKey?.takeIf { it.isNotBlank() }
-            ?: digital.vmstudio.code.core.common.preferences.UserPreferences.SOVEREIGN_VPS_PRIVATE_KEY
+        val privateKey = creds.vpsPrivateKey.orEmpty()
+        if (privateKey.isBlank() && creds.vpsPassword.isNullOrBlank()) {
+            return@withContext VmResult.Success(creds)
+        }
 
         val authMethod = if (privateKey.isNotBlank()) {
             SshAuthMethod.PRIVATE_KEY
