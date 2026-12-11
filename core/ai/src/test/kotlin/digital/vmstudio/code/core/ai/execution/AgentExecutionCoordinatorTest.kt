@@ -9,6 +9,7 @@ import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
@@ -185,6 +186,50 @@ class AgentExecutionCoordinatorTest {
             while (coordinator.isRunning("conv-A")) delay(10)
         }
         assertFalse(coordinator.isRunning("conv-A"))
+    }
+
+    @Test
+    fun `switching away and back reattaches to the same run`() = runBlocking {
+        val coordinator = coordinator(mockk(relaxed = true))
+        val continueFirst = CompletableDeferred<Unit>()
+        val progressed = CompletableDeferred<Unit>()
+        val finishFirst = CompletableDeferred<Unit>()
+        coordinator.submitRun("first", null, "first prompt") { emit ->
+            continueFirst.await()
+            emit(AgentEvent.AssistantDelta("progress while away"))
+            progressed.complete(Unit)
+            finishFirst.await()
+        }
+        try {
+            withTimeout(5_000) {
+                val first = checkNotNull(coordinator.attach("first"))
+                val collectorReady = CompletableDeferred<Unit>()
+                val observer = launch {
+                    collectorReady.complete(Unit)
+                    first.events.collect {}
+                }
+                collectorReady.await()
+                observer.cancelAndJoin()
+
+                val secondFinished = CompletableDeferred<Unit>()
+                coordinator.submitRun("second", null, "second prompt") {
+                    secondFinished.complete(Unit)
+                }
+                secondFinished.await()
+                continueFirst.complete(Unit)
+                progressed.await()
+
+                val resumed = checkNotNull(coordinator.attach("first"))
+                assertEquals(first.runId, resumed.runId)
+                assertEquals("progress while away", resumed.snapshot.streamingText)
+                finishFirst.complete(Unit)
+                resumed.events.toList()
+                Unit
+            }
+        } finally {
+            finishFirst.complete(Unit)
+            coordinator.stopRun("first")
+        }
     }
 
     @Test

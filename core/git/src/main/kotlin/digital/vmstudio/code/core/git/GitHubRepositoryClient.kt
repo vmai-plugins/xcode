@@ -322,7 +322,7 @@ class GitHubRepositoryClient @Inject constructor(
                 GitHubRepository(
                     id = repo.getLong("id"),
                     fullName = repo.getString("full_name"),
-                    description = repo.optString("description").takeIf(String::isNotBlank),
+                    description = repo.optString("description").takeUnless { repo.isNull("description") || it.isBlank() },
                     cloneUrl = repo.getString("clone_url"),
                     defaultBranch = repo.optString("default_branch").ifBlank { "main" },
                     isPrivate = repo.optBoolean("private"),
@@ -584,6 +584,7 @@ class GitHubRepositoryClient @Inject constructor(
         workflowFileName: String = "build.yml",
         ref: String = "main",
         inputs: Map<String, String> = emptyMap(),
+        exactTarget: Boolean = false,
     ): VmResult<Unit> {
         val secret = when (val result = readToken()) {
             is VmResult.Success -> result.value
@@ -601,13 +602,13 @@ class GitHubRepositoryClient @Inject constructor(
             }
             // Candidate targets: Android repositories commonly name their workflow android.yml, build.yml, or release.yml
             val baseName = workflowFileName.substringAfterLast('/')
-            val workflowCandidates = listOf(baseName, "android.yml", "build.yml", "ci.yml", "release.yml", "nightly.yml", "main.yml").distinct()
-            val refCandidates = listOf(ref, "main", "master").distinct()
+            val workflowCandidates = if (exactTarget) listOf(baseName) else listOf(baseName, "android.yml", "build.yml", "ci.yml", "release.yml", "nightly.yml", "main.yml").distinct()
+            val refCandidates = if (exactTarget) listOf(ref) else listOf(ref, "main", "master").distinct()
 
             var lastFailure: VmResult.Failure? = null
             for (targetRef in refCandidates) {
                 for (target in workflowCandidates) {
-                    val url = "https://api.github.com/repos/$repoFullName/actions/workflows/$target/dispatches"
+                    val url = "https://api.github.com/repos/$repoFullName/actions/workflows/${encodeParam(target)}/dispatches"
                     val bodyJson = org.json.JSONObject().apply {
                         put("ref", targetRef)
                         if (inputs.isNotEmpty()) {
@@ -628,6 +629,7 @@ class GitHubRepositoryClient @Inject constructor(
                     when (val response = httpClient.execute(request, RetryPolicy.NONE)) {
                         is VmResult.Success -> return VmResult.Success(Unit)
                         is VmResult.Failure -> {
+                            if (exactTarget) return response
                             lastFailure = response
                             if (response.error is VmError.Authentication) {
                                 return response
@@ -659,15 +661,74 @@ class GitHubRepositoryClient @Inject constructor(
         }
     }
 
+    suspend fun listBranches(repoFullName: String): VmResult<List<String>> {
+        val requestPath = "branches?per_page=100"
+        return readRepositoryJson(repoFullName, requestPath).mapGitHubJson { payload ->
+            val branches = JSONArray(payload)
+            List(branches.length()) { branches.getJSONObject(it).getString("name") }
+        }
+    }
+
+    private suspend fun readRepositoryJson(repoFullName: String, path: String): VmResult<String> {
+        invalidRepoSlugError(repoFullName)?.let { return VmResult.Failure(it) }
+        val credential = readToken()
+        val secret = when (credential) {
+            is VmResult.Success -> credential.value
+            is VmResult.Failure -> return credential
+        }
+        return try {
+            val request = Request.Builder().url("https://api.github.com/repos/$repoFullName/$path")
+                .header("Authorization", "Bearer ${secret.useAsString { it.trim() }}")
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .build()
+            httpClient.execute(request, RetryPolicy.NONE)
+        } finally {
+            secret.wipe()
+        }
+    }
+
+    private inline fun <T> VmResult<String>.mapGitHubJson(parse: (String) -> T): VmResult<T> = when (this) {
+        is VmResult.Failure -> this
+        is VmResult.Success -> try {
+            VmResult.Success(parse(value))
+        } catch (_: org.json.JSONException) {
+            VmResult.Failure(VmError.Network(summary = "GitHub returned invalid data"))
+        }
+    }
+
+    suspend fun downloadWorkflowArtifact(repoFullName: String, artifactId: Long, destination: File): VmResult<File> {
+        invalidRepoSlugError(repoFullName)?.let { return VmResult.Failure(it) }
+        require(artifactId > 0)
+        val credential = readToken()
+        val secret = when (credential) {
+            is VmResult.Success -> credential.value
+            is VmResult.Failure -> return credential
+        }
+        return try {
+            // Build the authenticated URL locally. OkHttp drops Authorization on cross-host redirects.
+            val request = Request.Builder()
+                .url("https://api.github.com/repos/$repoFullName/actions/artifacts/$artifactId/zip")
+                .header("Authorization", "Bearer ${secret.useAsString { it.trim() }}")
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .build()
+            httpClient.download(request, destination, maxBytes = 256L * 1024 * 1024)
+        } finally {
+            secret.wipe()
+        }
+    }
+
     /** Lists published workflow build artifacts for a repository from GitHub Actions. */
-    suspend fun listWorkflowArtifacts(repoFullName: String): VmResult<List<GitHubArtifact>> {
+    suspend fun listWorkflowArtifacts(repoFullName: String, runId: Long? = null): VmResult<List<GitHubArtifact>> {
         val secret = when (val result = readToken()) {
             is VmResult.Success -> result.value
             is VmResult.Failure -> return result
         }
         return try {
             val token = secret.useAsString { it.trim() }
-            val url = "https://api.github.com/repos/$repoFullName/actions/artifacts?per_page=30"
+            val scope = runId?.let { "/runs/$it" }.orEmpty()
+            val url = "https://api.github.com/repos/$repoFullName/actions$scope/artifacts?per_page=100"
             val request = Request.Builder()
                 .url(url)
                 .header("Authorization", "Bearer $token")
@@ -988,13 +1049,13 @@ class GitHubRepositoryClient @Inject constructor(
                       java-version: '17'
 
                   - name: Setup Gradle
-                    uses: gradle/actions/setup-gradle@v3
+                    uses: gradle/actions/setup-gradle@v4
 
                   - name: Make gradlew executable
                     run: chmod +x ./gradlew
 
                   - name: Build Debug APK
-                    run: ./gradlew assembleDebug --no-daemon --stacktrace
+                    run: ./gradlew testDebugUnitTest assembleDebug --no-daemon --stacktrace
 
                   - name: Upload Build Artifacts
                     uses: actions/upload-artifact@v4

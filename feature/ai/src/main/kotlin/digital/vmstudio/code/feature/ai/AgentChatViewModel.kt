@@ -24,6 +24,8 @@ import digital.vmstudio.code.core.ai.omniroute.agent.ToolApprovalGate
 import digital.vmstudio.code.core.ai.provider.AiProviderRegistry
 import digital.vmstudio.code.core.ai.repository.AgentConversationRepository
 import digital.vmstudio.code.core.ai.repository.StoredEntry
+import digital.vmstudio.code.core.ai.mcp.isAvailableIn
+import digital.vmstudio.code.core.common.dispatcher.ApplicationScope
 import digital.vmstudio.code.core.common.error.VmError
 import digital.vmstudio.code.core.common.log.LogCategory
 import digital.vmstudio.code.core.common.log.VmLog
@@ -46,12 +48,15 @@ import digital.vmstudio.code.core.ssh.repository.ServerRepository
 import digital.vmstudio.code.core.ssh.selection.ServerSelectionResolver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -142,14 +147,8 @@ data class AgentChatUiState(
     /** Detached runs for this project, as the server reports them. */
     val backgroundRuns: List<BackgroundRun> = emptyList(),
     val isStartingBackgroundRun: Boolean = false,
-    /**
-     * Set when a detached run has just started and the watcher should begin.
-     *
-     * Carried in state rather than started here directly: the service lives in the
-     * app module, and a feature module must not depend on it.
-     */
-    val watchServerId: String? = null,
     val initialPrompt: String? = null,
+    val connectorMentions: List<ComposerConnectorMention> = emptyList(),
     val error: VmError? = null,
     val availableProjects: List<Project> = emptyList(),
     val selectedModel: String = "",
@@ -185,11 +184,11 @@ data class AgentChatUiState(
      * no project it is a general chat, like the Claude app's.
      */
     val canRun: Boolean
-        get() = selectedModel.isNotBlank() && (!isRunning || queuedMessages.isNotEmpty()) && (health == null || health?.isAvailable == true)
+        get() = selectedModel.isNotBlank() && (!isRunning || queuedMessages.isNotEmpty())
 
     /** Whether the user can send/queue a message right now. */
     val canAcceptInput: Boolean
-        get() = selectedModel.isNotBlank() && (health == null || health?.isAvailable == true)
+        get() = selectedModel.isNotBlank()
 
     /** A server and folder are chosen; tools and Claude Code have somewhere to work. */
     val hasProject: Boolean
@@ -222,6 +221,8 @@ class AgentChatViewModel @Inject constructor(
     private val remoteFileSystem: RemoteFileSystem,
     private val backgroundRunner: BackgroundAgentRunner,
     private val serverSideRunner: OmniRouteBackgroundRunner,
+    private val mcpManager: digital.vmstudio.code.core.ai.mcp.McpManager,
+    @ApplicationScope private val applicationScope: CoroutineScope,
     private val preferences: UserPreferencesSource,
     private val projectRepository: ProjectRepository,
     private val gitService: GitService,
@@ -260,6 +261,9 @@ class AgentChatViewModel @Inject constructor(
 
     private var runJob: Job? = null
     private var collectingRunId: String? = null
+    private var isCleared = false
+    private var backgroundListJob: Job? = null
+    private var backgroundListTarget: Pair<String, String>? = null
     private var healthJob: Job? = null
     private var gitDiscoveryJob: Job? = null
     private val queuedAttachmentsById = java.util.concurrent.ConcurrentHashMap<String, List<Uri>>()
@@ -269,6 +273,7 @@ class AgentChatViewModel @Inject constructor(
     }
 
     override fun onCleared() {
+        isCleared = true
         // Do not let a delayed coroutine publish into a ViewModel which is leaving
         // the composition. Flushing retains text already received; clear cancels
         // the scheduled publication without leaking a delayed job.
@@ -304,6 +309,12 @@ class AgentChatViewModel @Inject constructor(
 
     init {
         applyStoredDefaults()
+        viewModelScope.launch {
+            preferences.preferences.map { it.aiBaseUrl to it.aiApiKeyCredentialId }.distinctUntilChanged().collect {
+                checkHealth()
+            }
+        }
+        observeComposerConnectors()
         // Restore pending tool approvals survived from a prior process run so the UI
         // can show them again immediately instead of losing them on restart.
         viewModelScope.launch {
@@ -597,6 +608,21 @@ class AgentChatViewModel @Inject constructor(
         }
     }
 
+    private fun observeComposerConnectors() {
+        viewModelScope.launch {
+            kotlinx.coroutines.flow.combine(
+                mcpManager.servers,
+                _uiState.map { it.workingDirectory }.distinctUntilChanged(),
+            ) { servers, directory ->
+                servers.filter { it.isAvailableIn(directory) }
+                    .map { ComposerConnectorMention(it.id, it.name) }
+                    .sortedBy { it.name.lowercase() }
+            }.collect { connectors ->
+                _uiState.update { it.copy(connectorMentions = connectors) }
+            }
+        }
+    }
+
     /**
      * Rebuilds a stored transcript so a conversation survives leaving the screen.
      *
@@ -618,8 +644,8 @@ class AgentChatViewModel @Inject constructor(
 
             val workingDir = stored.workingDirectory ?: _uiState.value.workingDirectory
             val activeServers = serverRepository.servers.first()
-            val candidateServerId = _uiState.value.serverId ?: stored.serverId
-            val effectiveServerId = serverSelectionResolver
+            val candidateServerId = stored.serverId ?: _uiState.value.serverId
+            val effectiveServerId = stored.serverId ?: serverSelectionResolver
                 .select(
                     servers = activeServers,
                     requestedServerId = candidateServerId,
@@ -716,6 +742,7 @@ class AgentChatViewModel @Inject constructor(
     fun sendInBackground(
         rawPrompt: String,
         attachments: List<Uri> = emptyList(),
+        onRemoteStarted: (String) -> Unit = {},
         onStarted: () -> Unit = {},
     ) {
         val state = _uiState.value
@@ -735,7 +762,8 @@ class AgentChatViewModel @Inject constructor(
         }
 
         _uiState.update { it.copy(isStartingBackgroundRun = true, error = null) }
-        viewModelScope.launch {
+        // Starting the remote job can outlive this navigation entry.
+        applicationScope.launch(Dispatchers.Main.immediate) {
             var prompt = promptText
             if (attachments.isNotEmpty()) {
                 when (val staged = attachmentStager.stage(server, directory, attachments)) {
@@ -768,6 +796,8 @@ class AgentChatViewModel @Inject constructor(
             )
             when (result) {
                 is VmResult.Success -> {
+                    onRemoteStarted(server)
+                    if (isCleared) return@launch
                     onStarted()
                     append(
                         TranscriptItem.Diagnostic(
@@ -777,7 +807,6 @@ class AgentChatViewModel @Inject constructor(
                             isStderr = false,
                         ),
                     )
-                    _uiState.update { it.copy(watchServerId = server) }
                     // A run registers on the server a moment after it starts, so the
                     // first read can miss it; keep reading for a minute.
                     listRunsUntil.set(System.currentTimeMillis() + PENDING_START_MILLIS)
@@ -795,12 +824,20 @@ class AgentChatViewModel @Inject constructor(
         val server = state.serverId ?: return
         val directory = state.workingDirectory.trim().takeIf { it.isNotBlank() } ?: return
 
-        viewModelScope.launch {
+        val target = server to directory
+        if (backgroundListTarget == target && backgroundListJob?.isActive == true) return
+        backgroundListJob?.cancel()
+        backgroundListTarget = target
+        backgroundListJob = viewModelScope.launch {
             when (val result = backgroundRunner.list(server, directory)) {
                 is VmResult.Success -> _uiState.update { current ->
                     // Only detached runs are actionable; the user's own interactive
                     // sessions on the same box are none of this screen's business.
-                    current.copy(backgroundRuns = result.value.filter { it.isBackground })
+                    if (current.serverId == server && current.workingDirectory.trim() == directory) {
+                        current.copy(backgroundRuns = result.value.filter { it.isBackground })
+                    } else {
+                        current
+                    }
                 }
                 // A polling failure is not worth a banner over a working transcript.
                 is VmResult.Failure -> Unit
@@ -1142,7 +1179,11 @@ class AgentChatViewModel @Inject constructor(
         checkHealth()
     }
 
-    fun checkHealth() {
+    fun retryGatewayConnection() = checkHealth(forceRefresh = true)
+
+    fun checkHealth() = checkHealth(forceRefresh = false)
+
+    private fun checkHealth(forceRefresh: Boolean) {
         _uiState.update { it.copy(isCheckingHealth = true) }
         // Only the newest check may report: a slow Claude Code probe over SSH that
         // lands after a quick gateway check showed the wrong backend's health and
@@ -1150,18 +1191,22 @@ class AgentChatViewModel @Inject constructor(
         healthJob?.cancel()
         healthJob = viewModelScope.launch {
             val provider = providers.active()
-            when (val result = providers.checkHealth(provider, _uiState.value.serverId)) {
+            when (val result = providers.checkHealth(provider, _uiState.value.serverId, forceRefresh)) {
                 is VmResult.Success -> {
                     val healthValue = result.value
                     if (healthValue.availableModels.isNotEmpty()) {
                         preferenceStore.setAiModels(healthValue.availableModels, healthValue.freeModels)
                     }
                     _uiState.update {
-                        it.copy(health = healthValue, isCheckingHealth = false)
+                        it.copy(
+                            health = healthValue,
+                            isCheckingHealth = false,
+                            selectedModel = it.selectedModel.ifBlank { healthValue.availableModels.firstOrNull().orEmpty() },
+                        )
                     }
                 }
                 is VmResult.Failure -> _uiState.update {
-                    it.copy(isCheckingHealth = false, error = result.error)
+                    it.copy(isCheckingHealth = false, health = AiProviderHealth(kind = provider.kind, isAvailable = false, diagnosis = result.error.summary))
                 }
             }
         }
@@ -1566,7 +1611,8 @@ class AgentChatViewModel @Inject constructor(
         val effectivePrompt = prompt.ifBlank {
             if (attachments.isNotEmpty()) "Please inspect the attached file(s)." else return
         }
-        if (!state.canAcceptInput) return
+        val workspaceCheck = attachments.isEmpty() && isWorkspaceAccessQuestion(effectivePrompt)
+        if (!state.canAcceptInput && !workspaceCheck) return
 
         val trimmed = effectivePrompt.trim()
         if (trimmed.equals("/clear", ignoreCase = true) || trimmed.equals("/reset", ignoreCase = true)) {
@@ -1779,11 +1825,6 @@ class AgentChatViewModel @Inject constructor(
                 error = null,
             )
         }
-    }
-
-    /** Clears the watch signal once the app layer has acted on it. */
-    fun onWatchStarted() {
-        _uiState.update { it.copy(watchServerId = null) }
     }
 
     fun dismissError() {

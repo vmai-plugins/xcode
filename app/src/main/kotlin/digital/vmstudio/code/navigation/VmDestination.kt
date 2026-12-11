@@ -122,7 +122,7 @@ sealed class VmDestination(val route: String) {
         }
     }
 
-    data class ServerAgent(val serverId: String) : VmDestination(routeFor(serverId)) {
+    data class ServerAgent(val serverId: String, val path: String? = null) : VmDestination(routeFor(serverId, path)) {
         companion object {
             const val ARG_SERVER_ID = "serverId"
             const val ARG_PATH = "path"

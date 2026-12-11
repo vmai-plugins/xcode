@@ -27,6 +27,7 @@ import digital.vmstudio.code.core.project.Project
 import digital.vmstudio.code.core.project.VmProjectHubClient
 import digital.vmstudio.code.core.security.store.SecureCredentialStore
 import digital.vmstudio.code.core.sftp.fs.RemoteFileSystem
+import digital.vmstudio.code.core.ssh.repository.ServerRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
@@ -69,12 +70,14 @@ class AgentTurnExecutor @Inject constructor(
     private val attachmentStager: AttachmentStager,
     private val gitService: GitService,
     private val remoteFileSystem: RemoteFileSystem,
+    private val serverRepository: ServerRepository,
     private val githubRepositoryClient: GitHubRepositoryClient,
     private val preferences: UserPreferencesSource,
     private val preferenceStore: UserPreferencesRepository,
     private val credentialStore: SecureCredentialStore,
     private val antigravityRemoteBridge: AntigravityRemoteBridge,
     private val projectHubClient: VmProjectHubClient,
+    private val mcpManager: digital.vmstudio.code.core.ai.mcp.McpManager,
 ) {
     fun enqueueOrStart(
         queueItemId: String,
@@ -126,6 +129,29 @@ class AgentTurnExecutor @Inject constructor(
                 }
             }
 
+            if (request.attachmentUriStrings.isEmpty() && isWorkspaceAccessQuestion(request.displayPrompt)) {
+                val saved = conversations.appendUserPrompt(conversationId, request.displayPrompt)
+                if (saved is VmResult.Failure) {
+                    handle.emitEvent(AgentEvent.Failed(saved.error))
+                    return
+                }
+                val startedAt = android.os.SystemClock.elapsedRealtime()
+                val target = serverRepository.servers.first().firstOrNull { it.id == server }?.name ?: server
+                val (verified, message) = verifySftpWorkspace(remoteFileSystem, server, workDir, target)
+                val safeResult = digital.vmstudio.code.core.common.log.SecretRedactor.redact(message)
+                handle.emitEvent(AgentEvent.AssistantMessage(safeResult))
+                handle.emitEvent(AgentEvent.Completed(
+                    sessionId = null,
+                    resultText = safeResult,
+                    durationMillis = android.os.SystemClock.elapsedRealtime() - startedAt,
+                    costUsd = 0.0,
+                    inputTokens = 0,
+                    outputTokens = 0,
+                    isError = !verified,
+                ))
+                return
+            }
+
             if (!request.activeAntigravitySessionId.isNullOrBlank() && server.isNotBlank()) {
                 executeAntigravityTurn(handle, request, conversationId, server, request.activeAntigravitySessionId)
                 return
@@ -169,11 +195,7 @@ class AgentTurnExecutor @Inject constructor(
                 }
             }
 
-            val fileMentions = Regex("""@file:\s*([^\s]+)""")
-                .findAll(resolvedPrompt)
-                .map { it.groupValues[1] }
-                .distinct()
-                .toList()
+            val fileMentions = composerFileMentions(request.resolvedPrompt)
             if (fileMentions.isNotEmpty() && workDir.isNotBlank()) {
                 val fileSnippets = mutableListOf<String>()
                 val githubInfo = GitHubPaths.parseWorkspacePath(workDir)
@@ -202,12 +224,12 @@ class AgentTurnExecutor @Inject constructor(
                 }
             }
 
-            val mentionMatches = Regex("""@"([^"]+)"|@([a-zA-Z0-9_\-\./]+)""").findAll(resolvedPrompt)
+            val mentionMatches = Regex("""(?<![\w@])@"([^"]+)"|(?<![\w@])@([a-zA-Z0-9_\-\./]+)""").findAll(request.resolvedPrompt)
             val candidateTokens = mentionMatches
                 .map { it.groupValues[1].ifEmpty { it.groupValues[2] } }
                 .distinct()
                 .filterNot { token ->
-                    token.startsWith("file:") ||
+                    token.equals("file", ignoreCase = true) || token.equals("connector", ignoreCase = true) ||
                         token.equals("git-diff", ignoreCase = true) ||
                         token.equals("terminal", ignoreCase = true)
                 }
@@ -237,17 +259,17 @@ class AgentTurnExecutor @Inject constructor(
                 } else null
             }.distinctBy { it.fullName.lowercase() }
 
-            val isSwarmRequested = resolvedPrompt.contains("@swarm", ignoreCase = true)
-            val isWebSearchRequested = resolvedPrompt.contains("@web", ignoreCase = true)
+            val isSwarmRequested = candidateTokens.any { it.equals("swarm", ignoreCase = true) }
+            val isWebSearchRequested = candidateTokens.any { it.equals("web", ignoreCase = true) }
             val requestedRoles = buildList {
-                if (resolvedPrompt.contains("@architect", ignoreCase = true)) add("Architect (System Design)")
-                if (resolvedPrompt.contains("@research", ignoreCase = true) || resolvedPrompt.contains("@explorer", ignoreCase = true)) add("Researcher (Codebase & Symbols)")
-                if (resolvedPrompt.contains("@coder", ignoreCase = true) || resolvedPrompt.contains("@developer", ignoreCase = true)) add("Developer (Implementation)")
-                if (resolvedPrompt.contains("@security", ignoreCase = true) || resolvedPrompt.contains("@auditor", ignoreCase = true)) add("Auditor (Security & Vulnerabilities)")
-                if (resolvedPrompt.contains("@tester", ignoreCase = true) || resolvedPrompt.contains("@qa", ignoreCase = true)) add("Tester (QA & Edge Cases)")
-                if (resolvedPrompt.contains("@frontend", ignoreCase = true)) add("Frontend (UI/Web/Compose)")
-                if (resolvedPrompt.contains("@backend", ignoreCase = true)) add("Backend (APIs/Databases)")
-                if (resolvedPrompt.contains("@reviewer", ignoreCase = true)) add("Reviewer (Diff Audit/QA)")
+                if (candidateTokens.any { it.equals("architect", ignoreCase = true) }) add("Architect (System Design)")
+                if (candidateTokens.any { it.equals("research", ignoreCase = true) } || candidateTokens.any { it.equals("explorer", ignoreCase = true) }) add("Researcher (Codebase & Symbols)")
+                if (candidateTokens.any { it.equals("coder", ignoreCase = true) } || candidateTokens.any { it.equals("developer", ignoreCase = true) }) add("Developer (Implementation)")
+                if (candidateTokens.any { it.equals("security", ignoreCase = true) } || candidateTokens.any { it.equals("auditor", ignoreCase = true) }) add("Auditor (Security & Vulnerabilities)")
+                if (candidateTokens.any { it.equals("tester", ignoreCase = true) } || candidateTokens.any { it.equals("qa", ignoreCase = true) }) add("Tester (QA & Edge Cases)")
+                if (candidateTokens.any { it.equals("frontend", ignoreCase = true) }) add("Frontend (UI/Web/Compose)")
+                if (candidateTokens.any { it.equals("backend", ignoreCase = true) }) add("Backend (APIs/Databases)")
+                if (candidateTokens.any { it.equals("reviewer", ignoreCase = true) }) add("Reviewer (Diff Audit/QA)")
             }
 
             if (matchedProjects.isNotEmpty() || matchedRepos.isNotEmpty() || isSwarmRequested || isWebSearchRequested || requestedRoles.isNotEmpty()) {
@@ -260,8 +282,20 @@ class AgentTurnExecutor @Inject constructor(
                 handle.emitEvent(AgentEvent.Diagnostic("Mentioned Context: $elements", isStderr = false))
             }
 
+            val requestedConnectorIds = composerConnectorMentions(request.resolvedPrompt)
+            val availableConnectors = if (requestedConnectorIds.isEmpty()) emptySet() else
+                mcpManager.getEnabledServers(workDir).mapTo(mutableSetOf()) { it.id }
+
             val fullPrompt = buildString {
                 append(resolvedPrompt)
+                for (id in requestedConnectorIds) {
+                    if (id in availableConnectors) {
+                        append("\n\nThe user selected the configured MCP connector with ID $id.")
+                        append(" Use this exact server_name with mcp_list_tools to discover its actions before using it.")
+                    } else {
+                        append("\n\nConnector reference $id is unavailable in this workspace. Report that limitation; do not substitute another connector.")
+                    }
+                }
                 if (isWebSearchRequested) {
                     append("\n\n[Web Search & Grounding Directive]\n")
                     append("The user requested live web research for this query. Perform real-time web searches and use web_fetch to consult authoritative online documentation, official references, and up-to-date resources before answering.\n")

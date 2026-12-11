@@ -44,15 +44,8 @@ class McpManager @Inject constructor(
         return parseServers(prefs.mcpServersJson)
     }
 
-    suspend fun getEnabledServers(projectPath: String? = null): List<McpServerConfig> {
-        return getServers().filter { server ->
-            server.isEnabled && (
-                server.projectPath.isNullOrBlank() ||
-                    projectPath.isNullOrBlank() ||
-                    server.projectPath.trim() == projectPath.trim()
-            )
-        }
-    }
+    suspend fun getEnabledServers(projectPath: String? = null): List<McpServerConfig> =
+        getServers().filter { it.isAvailableIn(projectPath) }
 
     suspend fun addOrUpdateServer(config: McpServerConfig): VmResult<Unit> = vmCatching {
         val current = getServers().toMutableList()
@@ -187,13 +180,7 @@ class McpManager @Inject constructor(
 
         val targetServer = if (!serverNameOrId.isNullOrBlank()) {
             val query = serverNameOrId.trim()
-            enabled.firstOrNull {
-                it.id == query ||
-                    it.name.equals(query, ignoreCase = true) ||
-                    it.name.contains(query, ignoreCase = true) ||
-                    query.contains(it.name, ignoreCase = true) ||
-                    it.endpointUrl.contains(query, ignoreCase = true)
-            } ?: return VmResult.Failure(
+            (enabled.firstOrNull { it.id == query } ?: enabled.singleOrNull { it.name.equals(query, ignoreCase = true) }) ?: return VmResult.Failure(
                 VmError.NotFound(
                     summary = "MCP server not found",
                     reason = "Could not find an active MCP server matching \"$serverNameOrId\". Available servers: ${enabled.joinToString { it.name }}",
@@ -234,7 +221,9 @@ class McpManager @Inject constructor(
 
         val targetServer = if (!serverNameOrId.isNullOrBlank()) {
             enabled.firstOrNull { it.id == serverNameOrId || it.name.equals(serverNameOrId, ignoreCase = true) }
-                ?: enabled.first()
+                ?: return VmResult.Failure(
+                    VmError.NotFound(summary = "Requested MCP server is unavailable in this workspace"),
+                )
         } else {
             enabled.first()
         }

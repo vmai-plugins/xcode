@@ -7,6 +7,9 @@ import digital.vmstudio.code.core.ai.execution.AgentExecutionCoordinator
 import digital.vmstudio.code.core.ai.repository.AgentConversationRepository
 import digital.vmstudio.code.core.common.error.VmError
 import digital.vmstudio.code.core.common.result.VmResult
+import digital.vmstudio.code.core.project.Project
+import digital.vmstudio.code.core.project.ProjectRepository
+import digital.vmstudio.code.core.sftp.fs.RemoteFileSystem
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -27,6 +30,20 @@ data class ConversationSummary(
     /** Present when the backend can continue this conversation rather than restart. */
     val isResumable: Boolean,
     val isRunning: Boolean = false,
+    val queuedCount: Int = 0,
+    val workspace: ConversationWorkspace? = null,
+) {
+    val isActive: Boolean get() = isRunning || queuedCount > 0
+    val isRemoteWorkspace: Boolean
+        get() = !RemoteFileSystem.isLocalServer(serverId) ||
+            (serverId == "github" || serverId == "vmhub" || serverId == "drive") ||
+            workingDirectory?.let { it.startsWith("/github/") || it.startsWith("/vmhub/") } == true
+}
+
+data class ConversationWorkspace(
+    val name: String,
+    val serverId: String,
+    val path: String,
 )
 
 data class AgentConversationsUiState(
@@ -49,6 +66,7 @@ class AgentConversationsViewModel @Inject constructor(
     private val projectHubClient: digital.vmstudio.code.core.project.VmProjectHubClient,
     private val userPreferences: digital.vmstudio.code.core.common.preferences.UserPreferencesRepository,
     private val executionCoordinator: AgentExecutionCoordinator,
+    projectRepository: ProjectRepository,
 ) : ViewModel() {
 
     private val error = MutableStateFlow<VmError?>(null)
@@ -59,10 +77,11 @@ class AgentConversationsViewModel @Inject constructor(
 
     val uiState: StateFlow<AgentConversationsUiState> = combine(
         conversations.observeConversations(),
-        executionCoordinator.runningConversations,
+        combine(executionCoordinator.runningConversations, executionCoordinator.queuedRuns, ::Pair),
+        projectRepository.observeAll(),
         userPreferences.preferences.map { it.chatColors },
         error,
-    ) { list, runningSet, colors, currentError ->
+    ) { list, (runningSet, queues), projects, colors, currentError ->
         val summaries = list.map { conversation ->
             ConversationSummary(
                 id = conversation.id,
@@ -73,6 +92,8 @@ class AgentConversationsViewModel @Inject constructor(
                 totalTokens = conversation.promptTokens + conversation.completionTokens,
                 isResumable = conversation.isResumable,
                 isRunning = conversation.id in runningSet,
+                queuedCount = queues[conversation.id]?.size ?: 0,
+                workspace = findConversationWorkspace(conversation.serverId, conversation.workingDirectory, projects),
             )
         }
         AgentConversationsUiState(
@@ -139,4 +160,21 @@ class AgentConversationsViewModel @Inject constructor(
     fun dismissError() {
         error.value = null
     }
+}
+
+internal fun findConversationWorkspace(serverId: String?, workingDirectory: String?, projects: List<Project>): ConversationWorkspace? {
+    val directory = workingDirectory?.trim()?.replace('\\', '/')?.trimEnd('/').orEmpty()
+    if (directory.isBlank() || directory == "/workspace") return null
+    val target = serverId?.takeIf { it.isNotBlank() } ?: RemoteFileSystem.LOCAL_SERVER_ID
+    val project = projects.asSequence()
+        .filter { (it.serverId ?: RemoteFileSystem.LOCAL_SERVER_ID) == target }
+        .map { it to it.remotePath.replace('\\', '/').trimEnd('/') }
+        .filter { (_, root) -> root.isNotBlank() && (directory == root || directory.startsWith("$root/")) }
+        .maxByOrNull { (_, root) -> root.length }
+        ?.first
+    return ConversationWorkspace(
+        name = project?.name?.takeIf { it.isNotBlank() } ?: directory.substringAfterLast('/'),
+        serverId = target,
+        path = project?.remotePath ?: directory,
+    )
 }
