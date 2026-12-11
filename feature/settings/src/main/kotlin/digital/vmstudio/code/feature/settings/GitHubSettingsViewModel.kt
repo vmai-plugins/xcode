@@ -18,6 +18,8 @@ import digital.vmstudio.code.core.ui.component.openOAuthBrowser
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -46,6 +48,10 @@ data class GitHubSettingsUiState(
     val isPollingDeviceAuth: Boolean = false,
     val selectedRepo: GitHubRepo? = null,
     val workflows: List<GitHubWorkflow> = emptyList(),
+    internal val repositoryBuildKind: RepositoryBuildKind? = null,
+    val apkWorkflow: GitHubWorkflow? = null,
+    val canCreateAndroidWorkflow: Boolean = false,
+    val isDispatchingBuild: Boolean = false,
     val workflowRuns: List<GitHubWorkflowRun> = emptyList(),
     val selectedRunJobs: List<GitHubWorkflowJob> = emptyList(),
     val selectedRunId: Long? = null,
@@ -71,6 +77,9 @@ class GitHubSettingsViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(GitHubSettingsUiState())
     val uiState: StateFlow<GitHubSettingsUiState> = _uiState.asStateFlow()
 
+    private var actionsJob: Job? = null
+    private var runDetailsJob: Job? = null
+
     init {
         viewModelScope.launch {
             authCoordinator.state.collect { auth ->
@@ -91,15 +100,33 @@ class GitHubSettingsViewModel @Inject constructor(
     }
 
     fun selectRepository(repo: GitHubRepo) {
-        _uiState.update { it.copy(selectedRepo = repo, selectedRunJobs = emptyList(), selectedRunId = null) }
+        runDetailsJob?.cancel()
+        _uiState.update {
+            it.copy(
+                selectedRepo = repo,
+                selectedRunJobs = emptyList(),
+                selectedRunId = null,
+                workflows = emptyList(),
+                workflowRuns = emptyList(),
+                repositoryBuildKind = null,
+                apkWorkflow = null,
+                canCreateAndroidWorkflow = false,
+            )
+        }
         loadActionsForRepo(repo.fullName)
     }
 
     fun loadActionsForRepo(repoFullName: String) {
-        viewModelScope.launch {
+        val repo = _uiState.value.selectedRepo?.takeIf { it.fullName == repoFullName } ?: return
+        actionsJob?.cancel()
+        actionsJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoadingActions = true, actionsMessage = null) }
-            val workflowsResult = github.listWorkflows(repoFullName)
-            val runsResult = github.listWorkflowRuns(repoFullName)
+            val branch = repo.defaultBranch
+            val workflowsRequest = async { github.listWorkflows(repoFullName) }
+            val runsRequest = async { github.listWorkflowRuns(repoFullName) }
+            val treeRequest = async { github.getRepositoryTree(repoFullName, branch) }
+            val workflowsResult = workflowsRequest.await()
+            val runsResult = runsRequest.await()
 
             val failures = mutableListOf<String>()
             val workflows = when (workflowsResult) {
@@ -117,10 +144,41 @@ class GitHubSettingsViewModel @Inject constructor(
                 }
             }
 
+            val tree = treeRequest.await()
+            val paths = (tree as? VmResult.Success)?.value.orEmpty()
+                .filter { it.type == "blob" }.map { it.path }.toSet()
+            if (tree is VmResult.Failure) failures += tree.error.summary
+            suspend fun readFile(path: String) =
+                (github.getFileContent(repoFullName, path, branch) as? VmResult.Success)?.value
+            val gradleScripts = paths.filter { it.substringAfterLast('/') in setOf("build.gradle", "build.gradle.kts") }
+                .sortedWith(compareBy<String> { path -> if (path.startsWith("app/")) 0 else 1 }.thenBy { it.length })
+                .take(12).mapNotNull { readFile(it) }
+            val phpHeaders = if (gradleScripts.isEmpty()) {
+                paths.filter { '/' !in it && it.endsWith(".php", ignoreCase = true) }.sorted().take(8)
+                    .mapNotNull { readFile(it)?.take(8_192) }
+            } else {
+                emptyList()
+            }
+            val kind = if (tree is VmResult.Failure) RepositoryBuildKind.UNKNOWN
+                else repositoryBuildKind(paths, gradleScripts, phpHeaders)
+            var apkWorkflow: GitHubWorkflow? = null
+            if (kind == RepositoryBuildKind.ANDROID_APP) {
+                for (workflow in workflows.filter { it.state == "active" }.take(12)) {
+                    if (readFile(workflow.path)?.let(::supportsManualApkBuild) == true) {
+                        apkWorkflow = workflow
+                        break
+                    }
+                }
+            }
+            if (_uiState.value.selectedRepo?.fullName != repoFullName) return@launch
+
             _uiState.update {
                 it.copy(
                     isLoadingActions = false,
                     workflows = workflows,
+                    repositoryBuildKind = kind,
+                    apkWorkflow = apkWorkflow,
+                    canCreateAndroidWorkflow = kind == RepositoryBuildKind.ANDROID_APP && "gradlew" in paths && ".github/workflows/android.yml" !in paths,
                     workflowRuns = runs,
                     actionsMessage = failures.distinct().joinToString(" • ").takeIf { msg -> msg.isNotBlank() },
                 )
@@ -128,55 +186,33 @@ class GitHubSettingsViewModel @Inject constructor(
         }
     }
 
-    fun triggerBuild(
-        workflowFileName: String? = null,
-        repo: String? = null,
-        branch: String = "main",
-        onTriggered: (Boolean, String) -> Unit = { _, _ -> },
-    ) {
-        val targetRepo = repo ?: _uiState.value.selectedRepo?.fullName ?: _uiState.value.repositories.firstOrNull()?.fullName
-        if (targetRepo.isNullOrBlank()) {
-            onTriggered(false, "No repository selected. Please choose a repository first.")
-            return
-        }
-        val effectiveWorkflow = workflowFileName?.takeIf { it.isNotBlank() } ?: run {
-            val activePaths = _uiState.value.workflows
-                .filter { it.state.equals("active", ignoreCase = true) }
-                .map { it.path.substringAfterLast('/') }
-            activePaths.firstOrNull { it.equals("build.yml", ignoreCase = true) }
-                ?: activePaths.firstOrNull { it.equals("android.yml", ignoreCase = true) }
-                ?: activePaths.firstOrNull { !it.contains("maintenance", ignoreCase = true) }
-                ?: "build.yml"
-        }
+    fun triggerBuild(onTriggered: (Boolean, String) -> Unit) {
+        val state = _uiState.value
+        val repo = state.selectedRepo ?: return
+        val workflow = state.apkWorkflow ?: return
+        if (state.isDispatchingBuild || state.isLoadingActions || !state.hasToken) return
 
+        _uiState.update { it.copy(isDispatchingBuild = true) }
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, error = null) }
             try {
-                when (val result = github.dispatchWorkflow(targetRepo, effectiveWorkflow, branch)) {
+                when (val result = github.dispatchWorkflow(repo.fullName, workflow.path.substringAfterLast('/'), repo.defaultBranch)) {
                     is VmResult.Success -> {
-                        _uiState.update { it.copy(isLoading = false) }
-                        onTriggered(true, "Cloud build '$effectiveWorkflow' dispatched to $targetRepo! Checking runs...")
-                        delay(2500)
-                        loadActionsForRepo(targetRepo)
+                        onTriggered(true, "Build requested on ${repo.defaultBranch}.")
+                        delay(2_500)
+                        loadActionsForRepo(repo.fullName)
                     }
-                    is VmResult.Failure -> {
-                        val message = result.error.summary
-                        _uiState.update { it.copy(isLoading = false, error = message) }
-                        onTriggered(false, message)
-                    }
+                    is VmResult.Failure -> onTriggered(false, result.error.reason ?: result.error.summary)
                 }
-            } catch (cancellation: CancellationException) {
-                throw cancellation
-            } catch (exception: Exception) {
-                val message = exception.message ?: "Failed to trigger GitHub workflow"
-                _uiState.update { it.copy(isLoading = false, error = message) }
-                onTriggered(false, message)
+            } finally {
+                _uiState.update { it.copy(isDispatchingBuild = false) }
             }
         }
     }
 
     fun inspectRun(repoFullName: String, runId: Long) {
-        viewModelScope.launch {
+        if (_uiState.value.selectedRepo?.fullName != repoFullName) return
+        runDetailsJob?.cancel()
+        runDetailsJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoadingActions = true, selectedRunId = runId) }
             when (val result = github.getWorkflowRunJobs(repoFullName, runId)) {
                 is VmResult.Success -> {
@@ -190,9 +226,11 @@ class GitHubSettingsViewModel @Inject constructor(
     }
 
     fun createDefaultAndroidWorkflow(repoFullName: String, onResult: (Boolean, String) -> Unit = { _, _ -> }) {
+        val state = _uiState.value
+        if (state.selectedRepo?.fullName != repoFullName || !state.canCreateAndroidWorkflow || state.isLoadingActions) return
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingActions = true) }
-            when (val result = github.createDefaultAndroidWorkflow(repoFullName)) {
+            when (val result = github.createDefaultAndroidWorkflow(repoFullName, state.selectedRepo.defaultBranch)) {
                 is VmResult.Success -> {
                     _uiState.update { it.copy(isLoadingActions = false) }
                     onResult(true, "Added .github/workflows/android.yml pipeline to $repoFullName!")
@@ -317,8 +355,8 @@ class GitHubSettingsViewModel @Inject constructor(
                                 isLoading = false,
                             )
                         }
-                        if (initialSelected != null && _uiState.value.workflows.isEmpty()) {
-                            loadActionsForRepo(initialSelected.fullName)
+                        if (_uiState.value.workflows.isEmpty()) {
+                            _uiState.value.selectedRepo?.fullName?.let(::loadActionsForRepo)
                         }
                     }
                     is VmResult.Failure -> _uiState.update {

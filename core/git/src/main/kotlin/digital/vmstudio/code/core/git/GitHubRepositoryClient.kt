@@ -322,7 +322,7 @@ class GitHubRepositoryClient @Inject constructor(
                 GitHubRepository(
                     id = repo.getLong("id"),
                     fullName = repo.getString("full_name"),
-                    description = repo.optString("description").takeIf(String::isNotBlank),
+                    description = repo.optString("description").takeUnless { repo.isNull("description") || it.isBlank() },
                     cloneUrl = repo.getString("clone_url"),
                     defaultBranch = repo.optString("default_branch").ifBlank { "main" },
                     isPrivate = repo.optBoolean("private"),
@@ -988,13 +988,13 @@ class GitHubRepositoryClient @Inject constructor(
                       java-version: '17'
 
                   - name: Setup Gradle
-                    uses: gradle/actions/setup-gradle@v3
+                    uses: gradle/actions/setup-gradle@v4
 
                   - name: Make gradlew executable
                     run: chmod +x ./gradlew
 
                   - name: Build Debug APK
-                    run: ./gradlew assembleDebug --no-daemon --stacktrace
+                    run: ./gradlew testDebugUnitTest assembleDebug --no-daemon --stacktrace
 
                   - name: Upload Build Artifacts
                     uses: actions/upload-artifact@v4
