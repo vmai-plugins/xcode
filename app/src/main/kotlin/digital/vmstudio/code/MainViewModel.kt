@@ -60,25 +60,6 @@ class MainViewModel @Inject constructor(
     fun ensureAutoConnect() {
         viewModelScope.launch {
             try {
-                // 1. Ensure the primary sovereign VPS node is seeded
-                val currentServers = serverRepository.servers.first()
-                if (currentServers.none { it.host == UserPreferences.SOVEREIGN_VPS_HOST || it.host.contains("vmstudio", ignoreCase = true) }) {
-                    val defaultDraft = digital.vmstudio.code.core.ssh.model.ServerDraft(
-                        id = UserPreferences.SOVEREIGN_VPS_ID,
-                        name = UserPreferences.SOVEREIGN_VPS_NAME,
-                        host = UserPreferences.SOVEREIGN_VPS_HOST,
-                        port = UserPreferences.SOVEREIGN_VPS_PORT.toString(),
-                        username = UserPreferences.SOVEREIGN_VPS_USER,
-                        authMethod = digital.vmstudio.code.core.database.entity.SshAuthMethod.PRIVATE_KEY,
-                        privateKeyPem = UserPreferences.SOVEREIGN_VPS_PRIVATE_KEY,
-                        environment = digital.vmstudio.code.core.database.entity.ServerEnvironment.PRODUCTION,
-                    )
-                    val saved = serverRepository.save(defaultDraft)
-                    if (saved is digital.vmstudio.code.core.common.result.VmResult.Success) {
-                        preferencesRepository.setAutoConnectServerId(saved.value.id)
-                    }
-                }
-
                 val currentPrefs = preferencesRepository.preferences.first()
                 if (currentPrefs.vpsAutoConnectEnabled) {
                     val servers = serverRepository.servers.first()

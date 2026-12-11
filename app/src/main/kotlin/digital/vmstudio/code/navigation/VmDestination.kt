@@ -208,20 +208,23 @@ sealed class VmDestination(val route: String) {
                 (route.startsWith("servers/") && route.contains("/agent"))
             )
 
-        val DRAWER_ROUTES: Set<String> = setOf(
-            NewChat.route,
-            GeneralChat.route,
-            AgentConversation.ROUTE_PATTERN,
-            ServerAgent.ROUTE_PATTERN,
-            Projects.route,
-            Files.route,
-            Servers.route,
-            Tasks.route,
-            Connectors.route,
-            ActivityTimeline.route,
-            Settings.route,
-            Chats.route,
-        )
+        // A destination can be the first class loaded, before its singleton exists.
+        val DRAWER_ROUTES: Set<String> by lazy {
+            setOf(
+                NewChat.route,
+                GeneralChat.route,
+                AgentConversation.ROUTE_PATTERN,
+                ServerAgent.ROUTE_PATTERN,
+                Projects.route,
+                Files.route,
+                Servers.route,
+                Tasks.route,
+                Connectors.route,
+                ActivityTimeline.route,
+                Settings.route,
+                Chats.route,
+            )
+        }
     }
 }
 
