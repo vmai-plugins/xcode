@@ -100,6 +100,9 @@ data class UserPreferences(
     val lastChatModel: String? = null,
     /** Models remembered per project directory/identifier. */
     val projectModels: Map<String, String> = emptyMap(),
+    val pinnedWorkspaceRoutes: Set<String> = emptySet(),
+    val lastChatServerId: String? = null,
+    val projectVerificationCommands: Map<String, List<String>> = emptyMap(),
     /** The last chat was a general one (no project), so new chats open that way. */
     val lastChatGeneral: Boolean = false,
     /** The folder last used in a chat, per server id; a new chat on that server opens there. */
@@ -126,6 +129,9 @@ data class UserPreferences(
     val defaultProjectColorHex: String? = null,
     val chatColors: Map<String, String> = emptyMap(),
     val mcpServersJson: String = "[]",
+    /** Credential reference for the X-Server pairing token. */
+    val xServerHost: String = "",
+    val xServerPairingCredentialId: String? = null,
 ) {
     companion object {
         const val DEFAULT_HUB_BASE_URL = "https://vmstudio.digital/wp-json/xcodes/v1"
@@ -135,11 +141,10 @@ data class UserPreferences(
         const val SOVEREIGN_VPS_NAME = "VM Studio Cloud VPS (Primary)"
         const val SOVEREIGN_VPS_USER = "root"
         const val SOVEREIGN_VPS_PORT = 22
-        const val SOVEREIGN_VPS_PRIVATE_KEY = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW\nQyNTUxOQAAACDeN4N8yIdlArxo8CJY3bsNGYpd1rIpXG1032wxcLWk1AAAAJjW0GXI1tBl\nyAAAAAtzc2gtZWQyNTUxOQAAACDeN4N8yIdlArxo8CJY3bsNGYpd1rIpXG1032wxcLWk1A\nAAAEDHc5LNUK60ksOuMcsmELyFaRrA/Z6rGC9oQO4tl6MLN943g3zIh2UCvGjwIljduw0Z\nil3WsilcbXTfbDFwtaTUAAAADngtY29kZXMtbW9iaWxlAQIDBAUGBw==\n-----END OPENSSH PRIVATE KEY-----\n"
         const val DEFAULT_EVOLUTION_API_BASE_URL = "https://wa.vmstudio.digital"
-        /** Default OmniRoute AI gateway endpoint (synced/overrideable via X-Brain plugin or Settings). */
-        const val DEFAULT_AI_BASE_URL = "https://ai.vmstudio.digital"
-        const val DEFAULT_AI_MODEL_ID = "auto/pro-coding"
+        /** No gateway is contacted until the user configures one. */
+        const val DEFAULT_AI_BASE_URL = ""
+        const val DEFAULT_AI_MODEL_ID = ""
         val DEFAULT_FREE_AI_MODELS = setOf(
             "auto/coding:free",
             "auto/best-free",

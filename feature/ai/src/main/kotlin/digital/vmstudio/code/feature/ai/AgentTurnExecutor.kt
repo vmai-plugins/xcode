@@ -1,5 +1,7 @@
 package digital.vmstudio.code.feature.ai
 
+import digital.vmstudio.code.core.common.error.summaryWithReason
+
 import android.net.Uri
 import digital.vmstudio.code.core.ai.antigravity.AntigravityRemoteBridge
 import digital.vmstudio.code.core.ai.execution.AgentExecutionCoordinator
@@ -18,6 +20,7 @@ import digital.vmstudio.code.core.common.preferences.UserPreferences
 import digital.vmstudio.code.core.common.preferences.UserPreferencesRepository
 import digital.vmstudio.code.core.common.preferences.UserPreferencesSource
 import digital.vmstudio.code.core.common.result.VmResult
+import digital.vmstudio.code.core.connectors.google.GoogleWorkspaceTokenProvider
 import digital.vmstudio.code.core.git.GitHubPaths
 import digital.vmstudio.code.core.git.GitHubRepository
 import digital.vmstudio.code.core.git.GitHubRepositoryClient
@@ -27,6 +30,7 @@ import digital.vmstudio.code.core.project.Project
 import digital.vmstudio.code.core.project.VmProjectHubClient
 import digital.vmstudio.code.core.security.store.SecureCredentialStore
 import digital.vmstudio.code.core.sftp.fs.RemoteFileSystem
+import digital.vmstudio.code.core.ssh.repository.ServerRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
@@ -75,6 +79,8 @@ class AgentTurnExecutor @Inject constructor(
     private val credentialStore: SecureCredentialStore,
     private val antigravityRemoteBridge: AntigravityRemoteBridge,
     private val projectHubClient: VmProjectHubClient,
+    private val googleWorkspaceTokenProvider: GoogleWorkspaceTokenProvider,
+    private val serverRepository: ServerRepository,
 ) {
     fun enqueueOrStart(
         queueItemId: String,
@@ -126,8 +132,50 @@ class AgentTurnExecutor @Inject constructor(
                 }
             }
 
+            if (request.attachmentUriStrings.isEmpty() && isWorkspaceAccessQuestion(request.displayPrompt)) {
+                val saved = conversations.appendUserPrompt(conversationId, request.displayPrompt)
+                if (saved is VmResult.Failure) {
+                    handle.emitEvent(AgentEvent.Failed(saved.error))
+                    return
+                }
+                val startedAt = android.os.SystemClock.elapsedRealtime()
+                val target = serverRepository.servers.first().firstOrNull { it.id == server }?.name ?: server
+                val (verified, result) = if (RemoteFileSystem.isLocalServer(server) || workDir.isBlank() ||
+                    workDir.startsWith("/github/") || workDir.startsWith("/vmhub/") || workDir.startsWith("content://")
+                ) {
+                    false to "Select a remote server and its folder in this chat, then use Verify access."
+                } else {
+                    when (val check = kotlinx.coroutines.withTimeoutOrNull(15_000L) {
+                        remoteFileSystem.list(server, workDir)
+                    }) {
+                        is VmResult.Success -> true to "Verified SFTP access to $workDir on $target. The folder contains ${check.value.size} visible entries."
+                        is VmResult.Failure -> false to "Could not list $workDir on $target. ${check.error.summaryWithReason()}"
+                        null -> false to "The SFTP check for $workDir on $target timed out."
+                    }
+                }
+                val safeResult = digital.vmstudio.code.core.common.log.SecretRedactor.redact(result)
+                handle.emitEvent(AgentEvent.AssistantMessage(safeResult))
+                handle.emitEvent(AgentEvent.Completed(
+                    sessionId = null,
+                    resultText = safeResult,
+                    durationMillis = android.os.SystemClock.elapsedRealtime() - startedAt,
+                    costUsd = 0.0,
+                    inputTokens = 0,
+                    outputTokens = 0,
+                    isError = !verified,
+                ))
+                return
+            }
+
             if (!request.activeAntigravitySessionId.isNullOrBlank() && server.isNotBlank()) {
-                executeAntigravityTurn(handle, request, conversationId, server, request.activeAntigravitySessionId)
+                val runtimeContext = buildRuntimeContextPrompt(server, workDir, agentToolsEnabled = true)
+                executeAntigravityTurn(
+                    handle,
+                    request.copy(resolvedPrompt = "$runtimeContext\n\n${request.resolvedPrompt}"),
+                    conversationId,
+                    server,
+                    request.activeAntigravitySessionId,
+                )
                 return
             }
 
@@ -358,9 +406,17 @@ class AgentTurnExecutor @Inject constructor(
             handle.bindTaskId(taskId)
 
             val currentPrefs = preferenceStore.preferences.first()
-            val gdriveToken = readCredentialSecret(currentPrefs.googleDriveTokenCredentialId)
+            val gdriveToken = when (val token = googleWorkspaceTokenProvider.accessToken()) {
+                is VmResult.Success -> token.value
+                is VmResult.Failure -> null
+            }
             val gsheetsToken = readCredentialSecret(currentPrefs.googleSheetsTokenCredentialId) ?: gdriveToken
             val allPrefs = preferences.preferences.first()
+            val runtimePrompt = buildRuntimeContextPrompt(
+                serverId = server,
+                workingDirectory = workDir,
+                agentToolsEnabled = allPrefs.aiToolsEnabled,
+            )
 
             val config = AgentRunConfig(
                 serverId = server,
@@ -374,11 +430,14 @@ class AgentTurnExecutor @Inject constructor(
                 autoCompactTokens = allPrefs.agentMaxContextTokens,
                 contextChars = UserPreferences.contextChars(allPrefs.aiContextSize),
                 squadPreset = request.squadPreset,
+                systemPrompt = runtimePrompt,
                 webAccessEnabled = isWebSearchRequested || allPrefs.aiWebAccessEnabled,
                 maxIterations = allPrefs.agentMaxIterations,
                 maxCommandsPerRun = allPrefs.agentMaxCommandsPerRun,
                 googleDriveToken = gdriveToken,
                 googleSheetsToken = gsheetsToken,
+                sharedDriveAvailable = currentPrefs.hubUserTokenCredentialId != null ||
+                    currentPrefs.hubApiKeyCredentialId != null,
             )
 
             providers.active().run(config).collect { event ->
@@ -446,6 +505,42 @@ class AgentTurnExecutor @Inject constructor(
         }
     }
 
+    private suspend fun buildRuntimeContextPrompt(
+        serverId: String,
+        workingDirectory: String,
+        agentToolsEnabled: Boolean,
+    ): String {
+        val target = runCatching { serverRepository.servers.first().firstOrNull { it.id == serverId } }.getOrNull()
+        val githubConnected = runCatching { githubRepositoryClient.hasToken() }.getOrDefault(false)
+        return buildString {
+            append("Runtime context: You are X-Codes running inside the user's development app. ")
+            append("The selected workspace path is '").append(workingDirectory.ifBlank { "(none selected)" }).append("'. ")
+            if (workingDirectory.startsWith("/github/", ignoreCase = true) || serverId == "github") {
+                append("This is a GitHub virtual workspace, not a shell on a VPS. Inspect the repository using GitHub-aware file tools. ")
+            } else if (serverId.isNotBlank() && RemoteFileSystem.isLocalServer(serverId)) {
+                append("The selected execution target is this phone's local workspace, not a remote VPS. ")
+            } else if (serverId.isNotBlank()) {
+                append("Selected execution target: ")
+                if (target != null) append("'").append(target.name).append("' (configured server). ")
+                else append("'").append(serverId).append("'. ")
+                append("A saved target is not proof it is currently reachable; verify with an available tool before claiming live connectivity. ")
+            } else if (workingDirectory.isBlank()) {
+                append("No remote execution target is selected for this chat. ")
+            }
+            append("GitHub authentication is ").append(if (githubConnected) "configured" else "not configured").append(" in X-Codes. ")
+            append("Do not claim that you cannot see a repository, VPS, phone, or external connection merely because you are a language model. ")
+            if (agentToolsEnabled) {
+                append("Agent tools are enabled. When asked to inspect the current repository, connection, or environment, use the available tools first and report what they actually confirm. ")
+                append("For coding tasks, inspect the relevant files and existing changes before editing. Keep edits scoped to the request. ")
+                append("After edits, use the available tools to run the repository's relevant checks. Use check output to fix regressions introduced by the change and verify again. ")
+                append("In the handoff, name the changed files and distinguish checks that passed, failed, or could not be run. Only report results backed by tool output. ")
+            } else {
+                append("Agent tools are currently disabled. Do not pretend to have inspected live files or servers; tell the user the 'Agent tools off' control in the chat composer enables direct inspection. ")
+            }
+            append("Never claim a configured GitHub token or saved server is online until a real request succeeds.")
+        }
+    }
+
     private companion object {
         const val TAG = "AgentTurnExecutor"
         const val GATEWAY_SESSION_PREFIX = "omniroute-"
@@ -454,7 +549,8 @@ class AgentTurnExecutor @Inject constructor(
 
 private fun List<StoredEntry>.toConversationTurns(): List<ConversationTurn> = mapNotNull { entry ->
     when (entry) {
-        is StoredEntry.User -> ConversationTurn(fromUser = true, text = entry.text)
+        is StoredEntry.User -> entry.text.takeUnless { it == LEGACY_COMPACTION_NOTICE }
+            ?.let { ConversationTurn(fromUser = true, text = it) }
         is StoredEntry.Assistant -> ConversationTurn(fromUser = false, text = entry.text)
         is StoredEntry.Tool -> {
             val outputText = entry.output

@@ -5,14 +5,14 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
 import digital.vmstudio.code.core.connectors.Connector
-import digital.vmstudio.code.core.connectors.ConnectorRegistry
 import digital.vmstudio.code.core.connectors.DefaultConnectorRegistry
+import digital.vmstudio.code.core.connectors.ConnectorRegistry
 import digital.vmstudio.code.core.connectors.EvolutionApiConnector
 import digital.vmstudio.code.core.connectors.GitHubConnector
 import digital.vmstudio.code.core.connectors.GoogleDriveConnector
 import digital.vmstudio.code.core.connectors.HubConnector
 import digital.vmstudio.code.core.connectors.McpConnector
-import digital.vmstudio.code.core.connectors.OmniRouteConnector
+import digital.vmstudio.code.core.connectors.XServerConnector
 import javax.inject.Singleton
 
 @Module
@@ -21,25 +21,41 @@ object ConnectorsModule {
 
     @Provides
     @Singleton
-    fun provideConnectors(
-        omniRoute: OmniRouteConnector,
-        github: GitHubConnector,
+    fun provideConnectorRegistry(
         googleDrive: GoogleDriveConnector,
+        evolution: EvolutionApiConnector,
+        github: GitHubConnector,
         hub: HubConnector,
         mcp: McpConnector,
-        evolution: EvolutionApiConnector,
-    ): List<@JvmSuppressWildcards Connector> = listOf(
-        omniRoute,
-        github,
-        googleDrive,
-        hub,
-        mcp,
-        evolution,
-    )
+        xServer: XServerConnector,
+    ): ConnectorRegistry =
+        DefaultConnectorRegistry(
+            listOf(
+                googleDrive,
+                evolution,
+                github,
+                hub,
+                mcp,
+                xServer,
+            ),
+        )
 
     @Provides
     @Singleton
-    fun provideConnectorRegistry(
-        connectors: List<@JvmSuppressWildcards Connector>,
-    ): ConnectorRegistry = DefaultConnectorRegistry(connectors)
+    fun provideConnectors(
+        googleDrive: GoogleDriveConnector,
+        evolution: EvolutionApiConnector,
+        github: GitHubConnector,
+        hub: HubConnector,
+        mcp: McpConnector,
+        xServer: XServerConnector,
+    ): List<Connector> =
+        listOf(
+            googleDrive,
+            evolution,
+            github,
+            hub,
+            mcp,
+            xServer,
+        )
 }

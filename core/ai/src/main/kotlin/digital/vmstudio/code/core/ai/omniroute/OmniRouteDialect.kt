@@ -145,23 +145,26 @@ object ChatStreamDecoder {
      * The cursor for the next page of a paged model list (Anthropic style:
      * `has_more` with `last_id`), or null when this page is the last.
      */
-    fun nextModelsCursor(body: String): String? {
-        val root = runCatching { json.parseToJsonElement(body) }.getOrNull() as? JsonObject ?: return null
-        val hasMore = (root["has_more"] as? JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: false
-        return if (hasMore) root.jsonString("last_id") else null
-    }
+    /** Chat model ids from a `GET /v1/models` body. */
+    fun parseModels(body: String): List<String> = parseModelPage(body)?.chatIds.orEmpty()
 
-    /** Model ids from a `GET /v1/models` body. Both dialects use `data[].id`. */
-    fun parseModels(body: String): List<String> {
-        val root = runCatching { json.parseToJsonElement(body) }.getOrNull() ?: return emptyList()
+    internal data class ModelPage(
+        val chatIds: List<String>,
+        val freeIds: Set<String>,
+        val nextCursor: String?,
+        val specialtyModels: Map<String, Set<String>>,
+    )
+
+    internal fun parseModelPage(body: String): ModelPage? {
+        val root = runCatching { json.parseToJsonElement(body) }.getOrNull() ?: return null
 
         val array = when (root) {
             is JsonObject -> root["data"] as? JsonArray ?: root["models"] as? JsonArray
             is JsonArray -> root
             else -> null
-        } ?: return emptyList()
+        } ?: return null
 
-        return array.mapNotNull { element ->
+        val ids = array.mapNotNull { element ->
             when (element) {
                 is JsonObject -> (element.jsonString("id") ?: element.jsonString("name"))
                     ?.takeUnless { isNonChatModel(it, element) }
@@ -169,7 +172,48 @@ object ChatStreamDecoder {
                     ?.takeUnless { isNonChatModel(it, null) }
                 else -> null
             }
+        }.filter(String::isNotBlank)
+        val cursor = (root as? JsonObject)?.takeIf {
+            (it["has_more"] as? JsonPrimitive)?.content == "true"
+        }?.let { it.jsonString("last_id")?.takeIf(String::isNotBlank) ?: return null }
+        val specialtyModels = mutableMapOf<String, MutableSet<String>>()
+        array.filterIsInstance<JsonObject>().forEach { entry ->
+            val id = (entry.jsonString("id") ?: entry.jsonString("name"))?.takeIf(String::isNotBlank)
+                ?: return@forEach
+            val type = modelType(entry)
+            val subtype = entry.jsonString("subtype")
+            val specificType = if (type == "audio") when (subtype) {
+                "speech" -> "audio-speech"
+                "transcription" -> "audio-transcriptions"
+                else -> type
+            } else type
+            val categories = (modelEndpoints(entry) + listOfNotNull(specificType)).mapNotNull(::specialtyCategory)
+            if (categories.isNotEmpty()) specialtyModels.getOrPut(id) { mutableSetOf() }.addAll(categories)
         }
+        return ModelPage(ids, GatewayModelPricing.parseFreeModels(body), cursor, specialtyModels)
+    }
+
+    private fun modelEndpoints(entry: JsonObject?): List<String> =
+        (entry?.get("supported_endpoints") as? JsonArray).orEmpty()
+            .mapNotNull { (it as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content?.trim()?.lowercase() }
+
+    private fun modelType(entry: JsonObject?): String? =
+        (entry?.jsonString("type") ?: entry?.jsonString("object_type") ?: entry?.jsonString("mode"))?.trim()?.lowercase()
+
+    private fun specialtyCategory(value: String): String? = when (value) {
+        "image", "images", "image_generation", "images-generations" -> "Image generation"
+        "video", "videos", "video_generation" -> "Video generation"
+        "tts", "audio-speech" -> "Speech generation"
+        "transcription", "audio-transcriptions" -> "Transcription"
+        "audio" -> "Audio"
+        "music" -> "Music generation"
+        "embeddings", "embedding" -> "Embeddings"
+        "responses" -> "Responses API"
+        "ocr" -> "OCR"
+        "rerank" -> "Reranking"
+        "moderation", "moderations" -> "Moderation"
+        "decisions" -> "Structured decisions"
+        else -> null
     }
 
     /**
@@ -177,15 +221,25 @@ object ChatStreamDecoder {
      * listed alongside chat models they filled the picker and could become the
      * default. Uses the entry's own type when the gateway gives one.
      */
-    internal fun isNonChatModel(id: String, entry: JsonObject?): Boolean {
-        val type = entry?.jsonString("type") ?: entry?.jsonString("object_type") ?: entry?.jsonString("mode")
-        if (type != null && type.lowercase() in NON_CHAT_TYPES) return true
+    private fun isNonChatModel(id: String, entry: JsonObject?): Boolean {
+        val endpoints = modelEndpoints(entry)
+        if (endpoints.any { it in CHAT_ENDPOINTS }) return false
+        if (endpoints.any { it in NON_CHAT_ENDPOINTS }) return true
+        when (modelType(entry)) {
+            "chat" -> return false
+            in NON_CHAT_TYPES -> return true
+        }
         return NON_CHAT_ID.containsMatchIn(id.lowercase())
     }
 
+    private val CHAT_ENDPOINTS = setOf("chat", "chat/completions", "messages")
+    private val NON_CHAT_ENDPOINTS = setOf(
+        "responses", "embeddings", "rerank", "images", "images-generations", "videos", "video",
+        "audio", "audio-speech", "audio-transcriptions", "music", "ocr", "decisions", "moderations",
+    )
     private val NON_CHAT_TYPES = setOf(
         "embedding", "embeddings", "image", "image_generation", "audio", "tts", "transcription",
-        "rerank", "moderation",
+        "rerank", "moderation", "video", "video_generation", "music", "ocr", "decisions", "responses",
     )
     private val NON_CHAT_ID = Regex(
         listOf(
@@ -233,13 +287,10 @@ object ChatStreamDecoder {
  */
 internal fun resolveToolCapableModel(
     model: String,
-    fallbackModel: String? = null,
-    availableModelIds: Collection<String> = emptyList(),
+    availableModelIds: Collection<String>,
 ): String = when {
-    model == "auto/best-free" || model == "best-free" ->
-        fallbackModel ?: if ("auto/coding:free" in availableModelIds) "auto/coding:free" else "auto/best-coding"
-    model == "auto/best-reasoning" || model == "best-reasoning" || model.endsWith("reasoning") ->
-        "auto/best-coding"
+    model in setOf("auto/best-free", "best-free") && "auto/coding:free" in availableModelIds -> "auto/coding:free"
+    model in setOf("auto/best-reasoning", "best-reasoning") && "auto/best-coding" in availableModelIds -> "auto/best-coding"
     else -> model
 }
 

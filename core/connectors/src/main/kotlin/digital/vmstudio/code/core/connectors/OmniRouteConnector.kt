@@ -1,8 +1,7 @@
 package digital.vmstudio.code.core.connectors
 
-import digital.vmstudio.code.core.ai.omniroute.OmniRouteProvider
-import digital.vmstudio.code.core.ai.omniroute.normalizeBaseUrl
 import digital.vmstudio.code.core.common.error.displayText
+import digital.vmstudio.code.core.ai.provider.AiProviderRegistry
 import digital.vmstudio.code.core.common.preferences.UserPreferences
 import digital.vmstudio.code.core.common.preferences.UserPreferencesRepository
 import digital.vmstudio.code.core.common.result.VmResult
@@ -11,19 +10,19 @@ import digital.vmstudio.code.core.security.model.Secret
 import digital.vmstudio.code.core.security.model.SecretType
 import digital.vmstudio.code.core.security.store.SecureCredentialStore
 import kotlinx.coroutines.flow.first
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
  * Connector adapter for the OmniRoute AI Gateway (`https://ai.vmstudio.digital`).
  *
- * Supports 1-click credential & model sync directly from the paired VM Project Hub (X-Brain)
- * plugin as well as manual gateway URL, API key, and model overrides.
+ * Supports credential/model sync from the paired VM Project Hub and manual gateway settings.
  */
 @Singleton
 class OmniRouteConnector @Inject constructor(
-    private val omniRouteProvider: OmniRouteProvider,
     private val hubClient: VmProjectHubClient,
+    private val aiProviderRegistry: AiProviderRegistry,
     private val preferencesRepository: UserPreferencesRepository,
     private val credentialStore: SecureCredentialStore,
 ) : Connector {
@@ -35,7 +34,7 @@ class OmniRouteConnector @Inject constructor(
         id = "omniroute",
         name = "OmniRoute AI Gateway",
         category = ConnectorCategory.AI,
-        description = "100% compatible OpenAI & Anthropic gateway (default ai.vmstudio.digital) synced with X-Brain.",
+        description = "Configure and test the OmniRoute AI gateway, or sync its credentials from VM Project Hub.",
         capabilities = setOf(ConnectorCapability.TEST_CONNECTION, ConnectorCapability.SYNC),
         requiresConfiguration = true,
         configFields = listOf(
@@ -70,16 +69,15 @@ class OmniRouteConnector @Inject constructor(
         get() = cachedStatus
 
     override suspend fun status(): ConnectorStatus {
-        val prefs = preferencesRepository.preferences.first()
-        val credId = prefs.aiApiKeyCredentialId
-        val hasValidKey = credId != null && credentialStore.reference(credId) is VmResult.Success
-        val next = if (hasValidKey && prefs.aiBaseUrl.isNotBlank()) {
-            ConnectorStatus.CONNECTED
-        } else {
+        val credentialId = preferencesRepository.preferences.first().aiApiKeyCredentialId
+        cachedStatus = if (credentialId.isNullOrBlank() || credentialStore.reference(credentialId) !is VmResult.Success) {
             ConnectorStatus.NOT_CONFIGURED
+        } else if (cachedStatus != ConnectorStatus.CONNECTED && cachedStatus != ConnectorStatus.ERROR) {
+            ConnectorStatus.CONFIGURED
+        } else {
+            cachedStatus
         }
-        cachedStatus = next
-        return next
+        return cachedStatus
     }
 
     override suspend fun currentFieldValues(): Map<String, String> {
@@ -92,113 +90,61 @@ class OmniRouteConnector @Inject constructor(
 
     override suspend fun startOneClickOAuth(openUrl: (String) -> Unit): ConnectorResult {
         cachedStatus = ConnectorStatus.CONNECTING
-        return when (val syncRes = hubClient.syncHubCredentialsAndVps()) {
+        return when (val sync = hubClient.syncHubCredentialsAndVps()) {
             is VmResult.Failure -> {
-                cachedStatus = status()
-                ConnectorResult(
-                    success = false,
-                    error = "X-Brain credential sync failed: ${syncRes.error.displayText()}",
-                )
+                cachedStatus = ConnectorStatus.ERROR
+                ConnectorResult(false, null, "Could not sync from VM Project Hub: ${sync.error.summary}")
             }
             is VmResult.Success -> testConnection()
         }
     }
 
     override suspend fun testConnection(): ConnectorResult {
-        var prefs = preferencesRepository.preferences.first()
-        if (prefs.aiBaseUrl.isBlank()) {
-            preferencesRepository.setAiBaseUrl(UserPreferences.DEFAULT_AI_BASE_URL)
-        }
-        val aiKeyId = prefs.aiApiKeyCredentialId
-        val credMissing = aiKeyId == null ||
-            credentialStore.reference(aiKeyId) is VmResult.Failure
-        if (credMissing && !hubClient.getEffectiveHubKey().isNullOrBlank()) {
-            // Auto-pull OmniRoute key & URL from paired X-Brain Hub plugin
-            hubClient.syncHubCredentialsAndVps()
-            prefs = preferencesRepository.preferences.first()
-        }
-        if (prefs.aiApiKeyCredentialId == null) {
-            cachedStatus = ConnectorStatus.NOT_CONFIGURED
-            return ConnectorResult(
-                success = false,
-                error = "No OmniRoute API key configured. Tap 'Sync Key & Model from X-Brain Plugin' or enter one below.",
-            )
-        }
-        return when (val res = omniRouteProvider.checkHealth(null)) {
+        val provider = aiProviderRegistry.active()
+        return when (val result = aiProviderRegistry.checkHealth(provider, serverId = null, forceRefresh = true)) {
             is VmResult.Failure -> {
                 cachedStatus = ConnectorStatus.ERROR
-                ConnectorResult(false, null, res.error.displayText())
+                ConnectorResult(false, null, result.error.displayText())
             }
             is VmResult.Success -> {
-                val health = res.value
-                if (health.isAvailable) {
-                    if (health.availableModels.isNotEmpty()) {
-                        val effectiveFree = health.freeModels.ifEmpty { prefs.aiFreeModelIds }
-                        preferencesRepository.setAiModels(health.availableModels, effectiveFree)
-                    }
-                    cachedStatus = ConnectorStatus.CONNECTED
-                    val count = health.availableModels.size
-                    val dialect = health.version ?: "OpenAI Chat"
-                    ConnectorResult(
-                        success = true,
-                        message = "Connected to ${health.endpoint} ($dialect · $count models · ${health.latencyMillis}ms)",
-                    )
+                val health = result.value
+                cachedStatus = if (health.isAvailable && health.isAuthenticated) ConnectorStatus.CONNECTED else ConnectorStatus.ERROR
+                if (cachedStatus == ConnectorStatus.CONNECTED) {
+                    ConnectorResult(true, "Gateway reachable · ${health.availableModels.size} model(s) available")
                 } else {
-                    cachedStatus = ConnectorStatus.ERROR
-                    ConnectorResult(
-                        success = false,
-                        error = health.diagnosis ?: "OmniRoute gateway ${health.endpoint} is unreachable",
-                    )
+                    ConnectorResult(false, null, health.diagnosis ?: "Gateway did not pass its health check")
                 }
             }
         }
     }
 
     override suspend fun configure(settings: Map<String, String>): ConnectorResult {
-        val rawUrl = settings["baseUrl"]?.trim()?.takeIf { it.isNotBlank() }
-            ?: UserPreferences.DEFAULT_AI_BASE_URL
-        val normalizedUrl = normalizeBaseUrl(rawUrl)
-        if (normalizedUrl.isBlank()) {
-            return ConnectorResult(false, null, "Enter a valid HTTP/HTTPS gateway URL (e.g. ${UserPreferences.DEFAULT_AI_BASE_URL}).")
+        val baseUrl = (settings["baseUrl"] ?: preferencesRepository.preferences.first().aiBaseUrl)
+            .trim().removeSuffix("/")
+        if (baseUrl.toHttpUrlOrNull()?.scheme != "https") {
+            return ConnectorResult(false, null, "Enter a valid HTTPS gateway URL")
         }
-        val currentPrefs = preferencesRepository.preferences.first()
-        if (normalizedUrl != normalizeBaseUrl(currentPrefs.aiBaseUrl)) {
-            preferencesRepository.clearAiModels()
-        }
-        preferencesRepository.setAiBaseUrl(normalizedUrl)
-
-        val model = settings["model"]?.trim()?.takeIf { it.isNotBlank() }
-        if (model != null) {
-            preferencesRepository.setAiModel(model, currentPrefs.aiModelPreset)
-        }
-
         val apiKey = settings["apiKey"]?.trim()?.takeIf { it.isNotBlank() }
         if (apiKey != null) {
-            val previousId = currentPrefs.aiApiKeyCredentialId
+            val previousId = preferencesRepository.preferences.first().aiApiKeyCredentialId
             val secret = Secret.of(apiKey)
             val stored = try {
-                credentialStore.put(
-                    type = SecretType.AI_API_KEY,
-                    label = "AI gateway key",
-                    secret = secret,
-                )
+                credentialStore.put(SecretType.AI_API_KEY, "OmniRoute API Key", secret)
             } finally {
                 secret.wipe()
             }
             when (stored) {
-                is VmResult.Failure -> {
-                    cachedStatus = ConnectorStatus.ERROR
-                    return ConnectorResult(false, null, stored.error.displayText())
-                }
+                is VmResult.Failure -> return ConnectorResult(false, null, stored.error.displayText())
                 is VmResult.Success -> {
                     preferencesRepository.setAiApiKeyCredentialId(stored.value.id)
-                    previousId?.takeIf { it != stored.value.id }?.let { oldId ->
-                        runCatching { credentialStore.delete(oldId) }
-                    }
+                    previousId?.takeIf { it != stored.value.id }?.let { runCatching { credentialStore.delete(it) } }
                 }
             }
         }
-        return testConnection()
+        preferencesRepository.setAiBaseUrl(baseUrl)
+        settings["model"]?.trim()?.takeIf { it.isNotBlank() }?.let { preferencesRepository.setAiModel(it, "custom") }
+        val result = testConnection()
+        return if (result.success) result else result.copy(error = result.error ?: "Settings were saved, but the gateway check failed")
     }
 
     override suspend fun disconnect(): ConnectorResult {
@@ -206,6 +152,6 @@ class OmniRouteConnector @Inject constructor(
         prefs.aiApiKeyCredentialId?.let { runCatching { credentialStore.delete(it) } }
         preferencesRepository.setAiApiKeyCredentialId(null)
         cachedStatus = ConnectorStatus.NOT_CONFIGURED
-        return ConnectorResult(true, "OmniRoute API key cleared (base URL kept at ${prefs.aiBaseUrl})")
+        return ConnectorResult(true, "OmniRoute API key removed")
     }
 }

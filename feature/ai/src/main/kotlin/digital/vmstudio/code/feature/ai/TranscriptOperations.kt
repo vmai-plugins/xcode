@@ -93,7 +93,9 @@ internal fun List<TranscriptItem>.finishToolCall(
     return toMutableList().also { updated ->
         updated[index] = target.copy(
             isRunning = false,
+            isPendingApproval = false,
             isError = isError,
+            completed = true,
             output = output?.takeIf { it.isNotBlank() },
         )
     }

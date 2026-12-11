@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
@@ -24,6 +25,9 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -35,6 +39,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
@@ -47,6 +52,7 @@ import digital.vmstudio.code.core.ui.component.VmChip
 import digital.vmstudio.code.core.ui.component.VmEmptyState
 import digital.vmstudio.code.core.ui.component.VmErrorPanel
 import digital.vmstudio.code.core.ui.theme.VmTheme
+import digital.vmstudio.code.core.sftp.fs.RemoteFileSystem
 
 /**
  * Past agent conversations.
@@ -63,11 +69,28 @@ fun AgentConversationsScreen(
     modifier: Modifier = Modifier,
     onOpenTasks: () -> Unit = {},
     onOpenMenu: (() -> Unit)? = null,
+    onNewProjectChat: (String, String) -> Unit,
+    onOpenProjects: () -> Unit,
+    onOpenServers: () -> Unit,
+    onOpenConnectors: () -> Unit,
+    onOpenSettings: () -> Unit,
     viewModel: AgentConversationsViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val spacing = VmTheme.spacing
     var pending by remember { mutableStateOf<Pair<ConversationSummary, ConversationAction>?>(null) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var targetFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    var activeOnly by rememberSaveable { mutableStateOf(false) }
+    var collapsed by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    val runningCount = state.conversations.count { it.isRunning }
+    val targets = state.conversations.map(ConversationSummary::workspaceTarget).distinct()
+    val groups = state.conversations.filter { chat ->
+        (targetFilter == null || chat.workspaceTarget() == targetFilter) &&
+            (!activeOnly || chat.isRunning) &&
+            listOfNotNull(chat.title, chat.projectName, chat.workingDirectory, chat.serverId?.let(state.serverNames::get))
+                .any { it.contains(query.trim(), ignoreCase = true) }
+    }.groupBy { Triple(it.workspaceTarget(), it.serverId.orEmpty(), it.workingDirectory.orEmpty()) }
 
     ConversationActionDialogs(
         pending = pending,
@@ -82,7 +105,7 @@ fun AgentConversationsScreen(
         modifier = modifier.fillMaxSize(),
         topBar = {
             TopAppBar(
-                title = { Text("Chats") },
+                title = { Text("Agent workspace") },
                 navigationIcon = {
                     if (onOpenMenu != null) {
                         IconButton(onClick = onOpenMenu) {
@@ -113,6 +136,40 @@ fun AgentConversationsScreen(
         },
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                label = { Text("Find chats or projects") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = spacing.screenHorizontal),
+            )
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = spacing.screenHorizontal),
+                horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+            ) {
+                item { FilterChip(selected = targetFilter == null, onClick = { targetFilter = null }, label = { Text("All targets") }) }
+                items(targets) { target ->
+                    FilterChip(
+                        selected = targetFilter == target,
+                        onClick = { targetFilter = if (targetFilter == target) null else target },
+                        label = { Text(state.serverNames[target] ?: target) },
+                    )
+                }
+            }
+            LazyRow(contentPadding = PaddingValues(horizontal = spacing.screenHorizontal)) {
+                item { TextButton(onClick = onOpenProjects) { Text("Projects") } }
+                item { TextButton(onClick = onOpenServers) { Text("Targets") } }
+                item { TextButton(onClick = onOpenConnectors) { Text("Connectors") } }
+                item { TextButton(onClick = onOpenSettings) { Text("Settings") } }
+            }
+            if (runningCount > 0 || activeOnly) {
+                FilterChip(
+                    selected = activeOnly,
+                    onClick = { activeOnly = !activeOnly },
+                    label = { Text("Running ($runningCount)") },
+                    modifier = Modifier.padding(horizontal = spacing.screenHorizontal),
+                )
+            }
             state.error?.let { error ->
                 VmErrorPanel(
                     error = error,
@@ -121,36 +178,78 @@ fun AgentConversationsScreen(
             }
 
             when {
-                state.isLoading -> Unit
+                state.isLoading -> CircularProgressIndicator(Modifier.padding(spacing.md))
 
                 state.conversations.isEmpty() -> VmEmptyState(
                     icon = Icons.Default.AutoAwesome,
                     title = "No conversations yet",
-                    description = "Pick a project and give the agent a task. It runs " +
-                        "Claude Code on that server, where the code is.",
+                    description = "Start a chat or choose a project to give the agent a workspace.",
                     actionLabel = "Start one",
                     onAction = onNewConversation,
                 )
 
+                groups.isEmpty() -> Text("No matching chats", modifier = Modifier.padding(spacing.md))
+
                 else -> LazyColumn(
                     contentPadding = PaddingValues(
-                        horizontal = spacing.screenHorizontal,
-                        vertical = spacing.md,
+                        start = spacing.screenHorizontal,
+                        top = spacing.md,
+                        end = spacing.screenHorizontal,
+                        bottom = 88.dp,
                     ),
                     verticalArrangement = Arrangement.spacedBy(spacing.sm),
                 ) {
-                    items(state.conversations, key = { it.id }) { conversation ->
-                        ConversationRow(
-                            conversation = conversation,
-                            colorHex = state.chatColors[conversation.id],
-                            onOpen = { onOpenConversation(conversation.id) },
-                            onAction = { action -> pending = conversation to action },
-                        )
+                    groups.forEach { (group, chats) ->
+                        val (target, hostId, path) = group
+                        val groupId = "${target.length}:$target${hostId.length}:$hostId$path"
+                        val title = chats.first().projectName ?: path.trimEnd('/').substringAfterLast('/').ifBlank { "General chat" }
+                        val targetName = state.serverNames[hostId] ?: target
+                        item {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(
+                                    onClick = {
+                                        collapsed = ArrayList(if (groupId in collapsed) collapsed - groupId else collapsed + groupId)
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Column {
+                                        Text("${if (groupId in collapsed) "+" else "−"} $title · ${chats.size}")
+                                        if (targetName != "General") {
+                                            Text(targetName, style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                }
+                                val serverId = chats.first().serverId
+                                if (path.isNotBlank() && serverId != null) {
+                                    IconButton(onClick = { onNewProjectChat(serverId, path) }) {
+                                        Icon(Icons.Default.Add, contentDescription = "New chat in $title")
+                                    }
+                                }
+                            }
+                        }
+                        if (groupId !in collapsed) {
+                            items(chats, key = { it.id }) { conversation ->
+                                ConversationRow(
+                                    conversation = conversation,
+                                    colorHex = state.chatColors[conversation.id],
+                                    onOpen = { onOpenConversation(conversation.id) },
+                                    onAction = { action -> pending = conversation to action },
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
     }
+}
+
+private fun ConversationSummary.workspaceTarget(): String = when {
+    workingDirectory.orEmpty().startsWith("/github/") -> "GitHub"
+    workingDirectory.orEmpty().startsWith("/vmhub/") -> "Project Hub"
+    serverId.isNullOrBlank() -> "General"
+    RemoteFileSystem.isLocalServer(serverId) -> "On-device"
+    else -> serverId
 }
 
 @Composable

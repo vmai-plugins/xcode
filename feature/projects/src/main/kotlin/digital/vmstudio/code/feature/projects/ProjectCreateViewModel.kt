@@ -30,7 +30,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.UUID
-import digital.vmstudio.code.core.voice.VoiceManager
 import javax.inject.Inject
 
 enum class ProjectSource {
@@ -82,7 +81,6 @@ class ProjectCreateViewModel @Inject constructor(
     private val gitRepositoryDao: GitRepositoryDao,
     private val githubClient: digital.vmstudio.code.core.git.GitHubRepositoryClient,
     private val gitHubAuthCoordinator: GitHubAuthCoordinator,
-    private val voice: VoiceManager,
     @ApplicationContext private val context: Context,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
@@ -353,11 +351,9 @@ class ProjectCreateViewModel @Inject constructor(
         val isLocal = RemoteFileSystem.isLocalServer(serverId)
 
         _uiState.update {
-            val status = creationStatusMessage(state.source, isLocal)
-            voice.speakNaturally(status)
             it.copy(
                 isSaving = true,
-                statusMessage = status,
+                statusMessage = creationStatusMessage(state.source, isLocal),
                 nameError = null,
                 pathError = null,
                 githubUrlError = null,
@@ -391,9 +387,7 @@ class ProjectCreateViewModel @Inject constructor(
             }
 
             if (state.runSetup && state.setupCommand.isNotBlank() && !isLocal) {
-                val setupStatus = "Running ${state.setupCommand}..."
-                _uiState.update { it.copy(statusMessage = setupStatus) }
-                voice.speakNaturally("Running setup command")
+                _uiState.update { it.copy(statusMessage = "Running ${state.setupCommand}...") }
                 commandGuard.run(
                     serverId = serverId,
                     command = "cd ${escapePath(state.remotePath)} && ${state.setupCommand}",
@@ -401,9 +395,7 @@ class ProjectCreateViewModel @Inject constructor(
                 )
             }
 
-            val finalStatus = "Saving workspace configuration..."
-            _uiState.update { it.copy(statusMessage = finalStatus) }
-            voice.speakNaturally("Saving workspace configuration")
+            _uiState.update { it.copy(statusMessage = "Saving workspace configuration...") }
             when (val result = projects.create(
                 name = state.name.trim(),
                 serverId = serverId,
@@ -415,9 +407,6 @@ class ProjectCreateViewModel @Inject constructor(
             )) {
                 is VmResult.Success -> {
                     val createdId = result.value
-                    if (createdId.isNotBlank()) {
-                        voice.speakNaturally("Project ${state.name} created successfully")
-                    }
                     if (state.colorHex.isNotBlank()) {
                         projects.updateColor(createdId, state.colorHex)
                     }
@@ -437,7 +426,6 @@ class ProjectCreateViewModel @Inject constructor(
                     _uiState.update { it.copy(statusMessage = null, createdProjectId = createdId) }
                 }
                 is VmResult.Failure -> {
-                    voice.speakNaturally("Failed to create project")
                     _uiState.update { it.copy(statusMessage = null, error = result.error) }
                 }
             }

@@ -229,8 +229,7 @@ class AiSettingsViewModel @Inject constructor(
     private suspend fun persistSyncedModels(models: List<String>, freeModels: Set<String>) {
         if (models.isNotEmpty()) {
             val prefs = uiState.value.preferences
-            val effectiveFree = freeModels.ifEmpty { prefs.aiFreeModelIds }
-            preferencesRepository.setAiModels(models, effectiveFree)
+            preferencesRepository.setAiModels(models, freeModels)
             if (prefs.aiSelectedModelId.isNullOrBlank() || prefs.aiSelectedModelId !in models) {
                 val preferred = if (UserPreferences.DEFAULT_AI_MODEL_ID in models) {
                     UserPreferences.DEFAULT_AI_MODEL_ID

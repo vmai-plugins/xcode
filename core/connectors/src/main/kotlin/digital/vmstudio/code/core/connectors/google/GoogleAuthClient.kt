@@ -80,7 +80,6 @@ class GoogleAuthClient @Inject constructor(
         private const val PROFILE_SCOPE = "openid email profile"
         private const val DRIVE_SCOPE = "https://www.googleapis.com/auth/drive"
         private const val SHEETS_SCOPE = "https://www.googleapis.com/auth/spreadsheets"
-        private const val GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.modify"
     }
 
     private val prefs by lazy {
@@ -99,12 +98,12 @@ class GoogleAuthClient @Inject constructor(
     fun buildDriveAuthorizationUri(clientId: String = DEFAULT_CLIENT_ID): Uri =
         buildAuthorizationUri(
             clientId = clientId,
-            scope = "$PROFILE_SCOPE $DRIVE_SCOPE $SHEETS_SCOPE $GMAIL_SCOPE",
+            scope = "$PROFILE_SCOPE $DRIVE_SCOPE $SHEETS_SCOPE",
             flow = DRIVE_FLOW,
             requestRefreshToken = true,
         )
 
-    /** Unified 1-click OAuth URI granting Profile + Google Drive + Sheets + Gmail in a single consent. */
+    /** OAuth URI for the Google Drive and Sheets features currently implemented in the app. */
     fun buildWorkspaceAuthorizationUri(clientId: String = DEFAULT_CLIENT_ID): Uri =
         buildDriveAuthorizationUri(clientId)
 

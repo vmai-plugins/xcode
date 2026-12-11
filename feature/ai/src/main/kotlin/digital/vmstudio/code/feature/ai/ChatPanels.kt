@@ -334,16 +334,21 @@ internal fun EmptyChatHero(
 
         Spacer(modifier = Modifier.size(18.dp))
 
-        // --- Teamily & Antigravity Agent Squad Actions ---
-        val actions = listOf(
-            "Full-Stack Pod" to "Act as a Full-Stack Engineering squad: audit project structure, inspect entry points, implement robust features, and verify complete builds.",
-            "Security Auditor" to "Run a strict security and vulnerability audit on this codebase. Check credentials, permissions, input sanitization, and data leaks.",
-            "Test Suite" to "Write comprehensive unit, integration, and edge-case tests for the critical business logic in this repo.",
-            "DevOps / Release" to "Audit deployment configs, Gradle build tasks, Dockerfiles, and verify release APK / binary artifact readiness.",
-            "Data & Sheets" to "Inspect tabular data, CSVs, or Google Sheets connectors, and generate automated processing scripts.",
-            "Git Status" to "Check git status, show uncommitted diffs, and review modified files in detail.",
-            "Fix Errors" to "Review recent runtime errors or test failures, trace root causes, and apply complete fixes.",
-        )
+        val actions = when {
+            workingDirectory.startsWith("/github/") -> listOf(
+                "Map repository" to "Inspect the selected repository. Summarize its entry points and build instructions, with file references.",
+                "Plan a change" to "Inspect the selected repository and help me plan a focused change. Include likely files and verification steps. Leave files unchanged.",
+            )
+            workingDirectory.isNotBlank() && workingDirectory != "/" && workingDirectory != "/workspace" -> listOf(
+                "Review changes" to "Inspect Git status and the current diff. Report actionable findings with file references and leave files unchanged.",
+                "Run checks" to "Find the repository's documented checks and run the relevant ones. Report the commands, their outcomes, and anything you could not verify.",
+                "Plan a fix" to "Inspect the workspace and help me identify the smallest fix. State which files are involved and how to verify it. Leave files unchanged.",
+            )
+            else -> listOf(
+                "Plan a task" to "Help me turn a coding request into a plan with a clear success condition. Ask for the workspace or task details you need.",
+                "Explain an error" to "Help me diagnose an error. Ask me to paste its output and tell me which surrounding details will help.",
+            )
+        }
 
         Row(
             modifier = Modifier

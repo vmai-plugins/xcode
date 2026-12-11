@@ -58,7 +58,7 @@ class HubConnector @Inject constructor(
 
     override suspend fun status(): ConnectorStatus {
         val next = if (!hubClient.getEffectiveHubKey().isNullOrBlank()) {
-            ConnectorStatus.CONNECTED
+            ConnectorStatus.CONFIGURED
         } else {
             ConnectorStatus.NOT_CONFIGURED
         }

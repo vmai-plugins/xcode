@@ -39,12 +39,10 @@ object GatewayModelPricing {
         }.toSet()
     }
 
-    /** Free by an explicit free marker in the model id or known free provider prefix. */
+    /** Free by an explicit free marker in the model id. */
     fun isFreeModelId(id: String): Boolean {
         val lower = id.lowercase().trim()
-        val owner = lower.substringBefore('/', "")
-        return owner in FREE_PROVIDER_OWNERS ||
-            lower.endsWith(":free") ||
+        return lower.endsWith(":free") ||
             lower.endsWith("-free") ||
             lower.startsWith("free/") ||
             lower.contains("/free/")

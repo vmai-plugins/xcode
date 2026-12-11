@@ -82,6 +82,7 @@ import androidx.compose.material3.TextButton
 import dagger.hilt.android.EntryPointAccessors
 import digital.vmstudio.code.core.voice.VoiceManagerEntryPoint
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -208,10 +209,15 @@ fun AgentChatScreen(
         onSetColor = conversationsViewModel::updateColor,
     )
 
-    val currentProjectName = remember(state.workingDirectory, state.availableProjects) {
-        state.availableProjects.firstOrNull { it.remotePath == state.workingDirectory }?.name
-            ?: state.workingDirectory.trimEnd('/').substringAfterLast('/').ifBlank { "General chat" }
+    val currentProject = remember(state.serverId, state.workingDirectory, state.availableProjects) {
+        state.availableProjects.firstOrNull {
+            it.remotePath == state.workingDirectory &&
+                (it.serverId == state.serverId ||
+                    (it.serverId == null && state.serverId == RemoteFileSystem.LOCAL_SERVER_ID))
+        }
     }
+    val currentProjectName = currentProject?.name
+        ?: state.workingDirectory.trimEnd('/').substringAfterLast('/').ifBlank { "General chat" }
 
     val groupedTranscript = remember(state.transcript) { groupTranscript(state.transcript) }
 
@@ -266,7 +272,7 @@ fun AgentChatScreen(
     }
 
     // Always offered: the menu also holds "General chat".
-    val canSwitchProject = !state.isRunning
+    val canSwitchProject = !state.isRunning && !state.isRunningVerification
     val previewTarget = rememberHtmlPreview(state.serverId, onOpenBrowser)
     // A reopened chat learns its server only once restored, so it is read at tap time.
     val openDiff: (String) -> Unit = remember(state.serverId) {
@@ -282,6 +288,7 @@ fun AgentChatScreen(
 
     val artifacts = remember(state.transcript) {
         state.transcript.filterIsInstance<TranscriptItem.ToolCall>()
+            .filter { it.completed && !it.isError }
             .mapNotNull { item ->
                 item.affectedPath?.let { path ->
                     SessionArtifact(filePath = path, isReverted = item.isReverted)
@@ -292,14 +299,63 @@ fun AgentChatScreen(
             .toList()
     }
     var showArtifactsSheet by remember { mutableStateOf(false) }
+    val reviewCommands = remember(state.transcript) {
+        state.transcript.drop(state.transcript.indexOfLast { it is TranscriptItem.UserPrompt } + 1)
+            .filterIsInstance<TranscriptItem.ToolCall>()
+            .filter { it.command != null }
+    }
+    val latestRunResult = remember(state.transcript) {
+        state.transcript.asReversed()
+            .takeWhile { it !is TranscriptItem.UserPrompt }
+            .firstOrNull { it is TranscriptItem.RunSummary || it is TranscriptItem.Failure }
+    }
+    val taskStatus = when {
+        state.isRunning && state.pendingToolCalls.isNotEmpty() -> "Waiting for approval"
+        state.isRunning -> "Running"
+        latestRunResult is TranscriptItem.Failure ||
+            (latestRunResult as? TranscriptItem.RunSummary)?.isError == true -> "Run failed"
+        latestRunResult is TranscriptItem.RunSummary -> "Completed"
+        else -> null
+    }
 
     if (showArtifactsSheet) {
         ArtifactsSheet(
             artifacts = artifacts,
+            task = lastUserPrompt,
+            commands = reviewCommands,
+            isRunning = state.isRunning || state.isRunningVerification,
+            projectName = currentProject?.name,
+            checklist = currentProject?.let { state.projectVerificationCommands[it.id] }.orEmpty(),
+            onSaveChecklist = currentProject?.let { project ->
+                { commands -> viewModel.saveVerificationChecklist(project.id, commands) }
+            },
+            onRerunCheck = currentProject?.takeIf { project ->
+                state.conversationId != null && project.serverId == state.serverId &&
+                    project.remotePath.trimEnd('/') == state.workingDirectory.trim().trimEnd('/') &&
+                    !RemoteFileSystem.isLocalServer(project.serverId) &&
+                    project.location == digital.vmstudio.code.core.database.entity.ProjectLocation.REMOTE_SSH
+            }?.let { project -> { command -> viewModel.rerunVerification(project.id, command) } },
+            onDraftFix = { command ->
+                val request = "Investigate this failed command, fix the underlying issue, and verify the fix:\n$command"
+                composerTextState.text = listOf(composerTextState.text, request)
+                    .filter { it.isNotBlank() }.joinToString("\n\n")
+                showArtifactsSheet = false
+            },
             onOpenDiff = openDiff,
             onOpenFile = { path ->
                 if (githubRepoFullName != null) {
-                    showGithubTreeSheet = true
+                    val relativePath = path.removePrefix("/github/$githubRepoFullName/").trim('/')
+                    val url = android.net.Uri.parse("https://github.com").buildUpon()
+                    githubRepoFullName.split('/').forEach { url.appendPath(it) }
+                    url.appendPath("blob").appendPath("HEAD")
+                    relativePath.split('/').forEach { url.appendPath(it) }
+                    val target = url.build()
+                    if (onOpenBrowser != null) onOpenBrowser(target.toString())
+                    else try {
+                        context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, target))
+                    } catch (_: android.content.ActivityNotFoundException) {
+                        Toast.makeText(context, "No browser can open this file.", Toast.LENGTH_SHORT).show()
+                    }
                 } else {
                     state.serverId?.let { onOpenFiles(it, path) }
                 }
@@ -549,6 +605,54 @@ fun AgentChatScreen(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
+                        }
+                    }
+                }
+            }
+
+            if (!isFullScreen && (state.serverId != null || currentProject != null || taskStatus != null || currentChat != null || lastUserPrompt != null)) {
+                val executionTarget = when {
+                    state.workingDirectory.startsWith("/github/") -> "GitHub"
+                    state.workingDirectory.startsWith("/vmhub/") -> "VM Project Hub"
+                    else -> state.availableServers.firstOrNull { it.id == state.serverId }?.name
+                }
+                val workspace = listOfNotNull(currentProjectName, executionTarget).joinToString(" · ")
+                Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
+                            Text(
+                                text = workspace,
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val detail = listOfNotNull(
+                                state.workingDirectory.takeIf { it.isNotBlank() && executionTarget != null },
+                                taskStatus,
+                                currentProject?.branch?.takeIf { it.isNotBlank() }?.let { "Configured branch: $it" },
+                            ).joinToString(" · ")
+                            if (detail.isNotEmpty()) {
+                                Text(
+                                    text = detail,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        if (!RemoteFileSystem.isLocalServer(state.serverId) && githubRepoFullName == null) {
+                            TextButton(
+                                enabled = !state.isRunning && !state.isRunningVerification,
+                                onClick = { viewModel.send("/verify workspace") },
+                            ) { Text("Verify access") }
+                        }
+                        if (currentProject != null || lastUserPrompt != null || artifacts.isNotEmpty()) {
+                            TextButton(onClick = { showArtifactsSheet = true }) {
+                                Text("Task Review")
+                            }
                         }
                     }
                 }
@@ -993,6 +1097,8 @@ fun AgentChatScreen(
                 },
                 onTriggerCloudBuild = { showCloudBuildDialog = true },
                 onOpenConnectors = onOpenConnectors,
+                agentToolsEnabled = state.agentToolsEnabled,
+                onAgentToolsEnabledChange = viewModel::setAgentToolsEnabled,
                 onOpenAntigravity = {
                     viewModel.loadAntigravitySessions()
                     showAntigravitySheet = true

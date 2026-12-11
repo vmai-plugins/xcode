@@ -265,3 +265,9 @@ fun VmError.displayText(): String = buildString {
     reason?.let { append(" - ").append(it) }
 }
 
+/** Summary + reason combined for logging. */
+fun VmError.summaryWithReason(): String = buildString {
+    append(summary)
+    reason?.let { append(": ").append(it) }
+}
+

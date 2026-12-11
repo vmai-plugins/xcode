@@ -5,6 +5,7 @@ import digital.vmstudio.code.core.ai.model.AgentEvent
 import digital.vmstudio.code.core.ai.model.AgentRunConfig
 import digital.vmstudio.code.core.ai.omniroute.agent.OmniRouteAgentLoop
 import digital.vmstudio.code.core.common.preferences.UserPreferences
+import digital.vmstudio.code.core.common.error.VmError
 import digital.vmstudio.code.core.common.preferences.UserPreferencesSource
 import digital.vmstudio.code.core.common.result.VmResult
 import digital.vmstudio.code.core.network.http.RetryPolicy
@@ -22,11 +23,42 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
 
 class OmniRouteProviderTest {
+
+    @Test
+    fun `free routes only fall back to another free-marked route`() {
+        val catalog = listOf("auto/best-coding", "opus", "auto/best-free", "auto/coding:free")
+        assertEquals("auto/coding:free", OmniRouteProvider.selectFallbackModel("auto/best-free", catalog, requiresTools = true))
+        assertNull(OmniRouteProvider.selectFallbackModel("auto/coding:free", catalog, requiresTools = true))
+        assertEquals("auto/best-free", resolveToolCapableModel("auto/best-free", listOf("auto/best-coding")))
+    }
+
+    @Test
+    fun `failure on a later page does not return a partial catalog`() = runBlocking {
+        val httpClient = mockk<VmHttpClient>()
+        val credentialStore = mockk<SecureCredentialStore>()
+        val preferences = object : UserPreferencesSource {
+            override val preferences: Flow<UserPreferences> = flowOf(
+                UserPreferences(aiBaseUrl = "https://example.com", aiApiKeyCredentialId = "gateway-key"),
+            )
+        }
+        val pageError = VmResult.Failure(VmError.Network(summary = "Catalog page unavailable"))
+        coEvery { credentialStore.read("gateway-key") } answers { VmResult.Success(Secret.of("test-key")) }
+        coEvery { httpClient.execute(any(), any<RetryPolicy>()) } returnsMany listOf(
+            VmResult.Success("""{"data":[{"id":"first"}],"has_more":true,"last_id":"first"}"""),
+            pageError,
+        )
+        val provider = OmniRouteProvider(httpClient, credentialStore, preferences, mockk(), mockk())
+
+        assertEquals(pageError, provider.listModels())
+        coVerify(exactly = 2) { httpClient.execute(any(), any<RetryPolicy>()) }
+    }
 
     @Test
     fun `partial response followed by a stream failure is reported as failed`() = runBlocking {

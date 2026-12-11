@@ -27,4 +27,10 @@ class VmAppViewModel @Inject constructor(
             preferencesRepository.setCompletedOnboarding(true)
         }
     }
+
+    fun toggleWorkspacePin(route: String) {
+        viewModelScope.launch {
+            preferencesRepository.togglePinnedWorkspaceRoute(route)
+        }
+    }
 }

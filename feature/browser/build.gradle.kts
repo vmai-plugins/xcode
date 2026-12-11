@@ -10,6 +10,6 @@ android {
 dependencies {
     implementation(projects.core.common)
     implementation(projects.core.ui)
-    implementation(projects.core.ai)
+    // implementation(projects.core.ai) // Disabled - AI module temporarily disabled
     implementation(libs.androidx.activity.compose)
 }

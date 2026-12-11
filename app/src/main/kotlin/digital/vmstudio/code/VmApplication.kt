@@ -52,12 +52,10 @@ class VmApplication : Application() {
         startBackgroundModelSync()
     }
 
-    /** Wires two-way companion chat synchronization off the main startup path. */
+    /** Wires two-way companion chat synchronization without cyclic module coupling. */
     private fun wireCloudChatSync() {
-        applicationScope.launch {
-            (conversations.get() as? digital.vmstudio.code.core.ai.repository.DefaultAgentConversationRepository)?.cloudSyncHook = { id ->
-                projectHubClient.get().syncChatToServer(id)
-            }
+        (conversations.get() as? digital.vmstudio.code.core.ai.repository.DefaultAgentConversationRepository)?.cloudSyncHook = { id ->
+            projectHubClient.get().syncChatToServer(id)
         }
     }
 

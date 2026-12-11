@@ -18,14 +18,13 @@ import digital.vmstudio.code.core.ai.model.toPermissionMode
 import digital.vmstudio.code.core.ai.omniroute.OmniRouteModelCatalog
 import digital.vmstudio.code.core.ai.omniroute.OmniRouteModels
 import digital.vmstudio.code.core.ai.provider.AiProviderHealth
-import digital.vmstudio.code.core.ai.policy.PolicyManager
-import digital.vmstudio.code.core.ai.omniroute.agent.ToolApprovalGate
-
 import digital.vmstudio.code.core.ai.provider.AiProviderRegistry
 import digital.vmstudio.code.core.ai.repository.AgentConversationRepository
 import digital.vmstudio.code.core.ai.repository.StoredEntry
 import digital.vmstudio.code.core.common.error.VmError
+import digital.vmstudio.code.core.common.error.summaryWithReason
 import digital.vmstudio.code.core.common.log.LogCategory
+import digital.vmstudio.code.core.common.log.SecretRedactor
 import digital.vmstudio.code.core.common.log.VmLog
 import digital.vmstudio.code.core.common.preferences.UserPreferences
 import digital.vmstudio.code.core.common.preferences.UserPreferencesRepository
@@ -41,9 +40,15 @@ import digital.vmstudio.code.core.git.GitResult
 import digital.vmstudio.code.core.git.GitService
 import digital.vmstudio.code.core.project.Project
 import digital.vmstudio.code.core.project.ProjectRepository
+import digital.vmstudio.code.core.project.XServerClusterClient
 import digital.vmstudio.code.core.sftp.fs.RemoteFileSystem
+import digital.vmstudio.code.core.ssh.command.CommandGuard
+import digital.vmstudio.code.core.ssh.command.CommandLimits
+import digital.vmstudio.code.core.ssh.command.shellQuotePath
+import digital.vmstudio.code.core.ai.omniroute.agent.ToolApprovalGate
 import digital.vmstudio.code.core.ssh.repository.ServerRepository
 import digital.vmstudio.code.core.ssh.selection.ServerSelectionResolver
+import digital.vmstudio.code.core.security.store.SecureCredentialStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -68,6 +73,7 @@ const val ARG_INITIAL_PROMPT = "initialPrompt"
 
 /** Streaming/background constants */
 private const val STREAMING_ID = "__streaming__"
+internal const val LEGACY_COMPACTION_NOTICE = "[Context window compacted: older turns archived.]"
 
 /** One rendered entry in the transcript. */
 sealed interface TranscriptItem {
@@ -88,10 +94,12 @@ sealed interface TranscriptItem {
         val summary: String,
         val affectedPath: String?,
         val isRunning: Boolean,
-        val isPendingApproval: Boolean = false,
         val isError: Boolean = false,
         val output: String? = null,
         val isReverted: Boolean = false,
+        val isPendingApproval: Boolean = false,
+        val command: String? = null,
+        val completed: Boolean = false,
     ) : TranscriptItem
 
     data class Diagnostic(
@@ -152,6 +160,10 @@ data class AgentChatUiState(
     val initialPrompt: String? = null,
     val error: VmError? = null,
     val availableProjects: List<Project> = emptyList(),
+    val agentToolsEnabled: Boolean = false,
+    val projectVerificationCommands: Map<String, List<String>> = emptyMap(),
+    val isRunningVerification: Boolean = false,
+    val pendingToolCalls: Map<String, TranscriptItem.ToolCall> = emptyMap(),
     val selectedModel: String = "",
     /** The OmniRoute gateway's available models. */
     val omniModels: OmniRouteModels = OmniRouteModels(),
@@ -176,9 +188,6 @@ data class AgentChatUiState(
     val antigravitySessions: List<digital.vmstudio.code.core.ai.antigravity.AntigravitySessionSummary> = emptyList(),
     val isLoadingAntigravitySessions: Boolean = false,
     val activeAntigravitySessionId: String? = null,
-    /** New: Track tools awaiting user approval for HITL policy enforcement. */
-    val pendingToolCalls: Map<String, TranscriptItem.ToolCall> = emptyMap(),
-
 ) {
     /**
      * Claude Code runs on a server, in a folder. A gateway model needs neither: with
@@ -189,7 +198,7 @@ data class AgentChatUiState(
 
     /** Whether the user can send/queue a message right now. */
     val canAcceptInput: Boolean
-        get() = selectedModel.isNotBlank() && (health == null || health?.isAvailable == true)
+        get() = !isRunningVerification && selectedModel.isNotBlank() && (health == null || health?.isAvailable == true)
 
     /** A server and folder are chosen; tools and Claude Code have somewhere to work. */
     val hasProject: Boolean
@@ -220,6 +229,8 @@ class AgentChatViewModel @Inject constructor(
     private val providers: AiProviderRegistry,
     private val conversations: AgentConversationRepository,
     private val remoteFileSystem: RemoteFileSystem,
+    private val commandGuard: CommandGuard,
+    private val toolApprovalGate: ToolApprovalGate,
     private val backgroundRunner: BackgroundAgentRunner,
     private val serverSideRunner: OmniRouteBackgroundRunner,
     private val preferences: UserPreferencesSource,
@@ -232,10 +243,10 @@ class AgentChatViewModel @Inject constructor(
     private val serverSelectionResolver: ServerSelectionResolver,
     private val githubRepositoryClient: GitHubRepositoryClient,
     private val gitHubAuthCoordinator: GitHubAuthCoordinator,
-    private val policyManager: PolicyManager,
-    private val toolApprovalGate: ToolApprovalGate,
     @ApplicationContext private val context: Context,
     private val projectHubClient: digital.vmstudio.code.core.project.VmProjectHubClient,
+    private val secureCredentialStore: SecureCredentialStore,
+    private val xServerClusterClient: XServerClusterClient,
     private val executionCoordinator: AgentExecutionCoordinator,
     private val turnExecutor: AgentTurnExecutor,
     private val apkInstaller: digital.vmstudio.code.core.update.ApkInstaller,
@@ -262,6 +273,7 @@ class AgentChatViewModel @Inject constructor(
     private var collectingRunId: String? = null
     private var healthJob: Job? = null
     private var gitDiscoveryJob: Job? = null
+    private var targetSelectionJob: Job? = null
     private val queuedAttachmentsById = java.util.concurrent.ConcurrentHashMap<String, List<Uri>>()
 
     private val deltas = DeltaBatcher(viewModelScope) { text ->
@@ -299,35 +311,8 @@ class AgentChatViewModel @Inject constructor(
         }
     }
 
-    @Volatile
-    private var cachedServers: List<digital.vmstudio.code.core.ssh.model.Server> = emptyList()
-
     init {
         applyStoredDefaults()
-        // Restore pending tool approvals survived from a prior process run so the UI
-        // can show them again immediately instead of losing them on restart.
-        viewModelScope.launch {
-            val persisted = toolApprovalGate.loadPersisted()
-            if (persisted.isNotEmpty()) {
-                _uiState.update { state ->
-                    val toolCalls = persisted.values.map { req ->
-                        TranscriptItem.ToolCall(
-                            id = req.id,
-                            name = req.toolName,
-                            summary = req.summary,
-                            affectedPath = req.affectedPath,
-                            isRunning = false,
-                            isPendingApproval = true,
-                        )
-                    }
-                    val pendingMap = toolCalls.associateBy { it.id }
-                    state.copy(
-                        transcript = state.transcript + toolCalls,
-                        pendingToolCalls = pendingMap,
-                    )
-                }
-            }
-        }
         viewModelScope.launch {
             projectRepository.observeAll().collect { projects ->
                 _uiState.update { it.copy(availableProjects = projects) }
@@ -335,7 +320,6 @@ class AgentChatViewModel @Inject constructor(
         }
         viewModelScope.launch {
             serverRepository.servers.collect { servers ->
-                cachedServers = servers
                 _uiState.update {
                     it.copy(
                         availableServers = listOf(
@@ -356,7 +340,30 @@ class AgentChatViewModel @Inject constructor(
         }
         viewModelScope.launch {
             preferences.preferences.collect { prefs ->
-                _uiState.update { it.copy(chatBubbleColorHex = prefs.chatBubbleColorHex) }
+                _uiState.update {
+                    it.copy(
+                        chatBubbleColorHex = prefs.chatBubbleColorHex,
+                        agentToolsEnabled = prefs.aiToolsEnabled,
+                        projectVerificationCommands = prefs.projectVerificationCommands,
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            toolApprovalGate.pending.collect { pending ->
+                _uiState.update { state ->
+                    val rows = state.transcript.map { item ->
+                        if (item is TranscriptItem.ToolCall && !item.completed) {
+                            val awaiting = pending.containsKey(item.id) || pending.containsKey(item.id.removePrefix("tool-"))
+                            item.copy(isPendingApproval = awaiting)
+                        } else item
+                    }
+                    state.copy(
+                        transcript = rows,
+                        pendingToolCalls = rows.filterIsInstance<TranscriptItem.ToolCall>()
+                            .filter { it.isPendingApproval }.associateBy { it.id },
+                    )
+                }
             }
         }
         viewModelScope.launch {
@@ -422,24 +429,11 @@ class AgentChatViewModel @Inject constructor(
             // fallback for an agent opened straight from a server.
             !projectPath.isNullOrBlank() -> {
                 _uiState.update { it.copy(workingDirectory = projectPath) }
-                val isLinux = projectPath.startsWith("/home/") || projectPath.startsWith("/var/") || projectPath.startsWith("/opt/") || projectPath.startsWith("/etc/") || projectPath.startsWith("/vmhub/")
-                viewModelScope.launch {
-                    val activeServers = serverRepository.servers.first()
-                    val selectedServerId = serverSelectionResolver
-                        .select(
-                            servers = activeServers,
-                            requestedServerId = serverId,
-                            path = projectPath,
-                        )
-                        .server
-                        ?.id
-                    if (selectedServerId != null && selectedServerId != serverId) {
-                        _uiState.update { it.copy(serverId = selectedServerId) }
-                        scanServerGitRepos()
-                    }
+                if (serverId != null) {
+                    viewModelScope.launch { preferenceStore.rememberChatWorkspace(serverId, projectPath) }
+                    scanServerGitRepos()
                 }
-            }
-            // Defaults the agent's scope to the login home directory rather than `/`.
+            }            // Defaults the agent's scope to the login home directory rather than `/`.
             else -> serverId?.let { server ->
                 viewModelScope.launch {
                     // The folder last used on this server, else the login home. A
@@ -449,7 +443,9 @@ class AgentChatViewModel @Inject constructor(
                         ?: withTimeoutOrNull(4_000L) { (remoteFileSystem.homeDirectory(server) as? VmResult.Success)?.value }
                     if (folder != null) {
                         _uiState.update {
-                            if (it.workingDirectory.isBlank()) it.copy(workingDirectory = folder) else it
+                            if (it.serverId == server && it.workingDirectory.isBlank()) {
+                                it.copy(workingDirectory = folder)
+                            } else it
                         }
                     }
                 }
@@ -616,22 +612,8 @@ class AgentChatViewModel @Inject constructor(
             }
             val modelToRestore = stored.modelId.takeIf { it.isNotBlank() }
 
-            val workingDir = stored.workingDirectory ?: _uiState.value.workingDirectory
-            val activeServers = serverRepository.servers.first()
-            val candidateServerId = _uiState.value.serverId ?: stored.serverId
-            val effectiveServerId = serverSelectionResolver
-                .select(
-                    servers = activeServers,
-                    requestedServerId = candidateServerId,
-                    path = workingDir,
-                )
-                .server
-                ?.id
-
-            if (effectiveServerId != null && effectiveServerId != stored.serverId) {
-                conversations.updateEnvironment(conversationId, effectiveServerId, workingDir)
-            }
-
+            val workingDir = stored.workingDirectory.orEmpty()
+            val effectiveServerId = stored.serverId
             val initialTranscript = if (attached != null) {
                 val snapshot = attached.snapshot
                 var updated = restored
@@ -663,6 +645,7 @@ class AgentChatViewModel @Inject constructor(
                             summary = tool.summary,
                             affectedPath = tool.affectedPath,
                             isRunning = true,
+                            command = toolCommand(tool.name, tool.argumentsJson),
                         )
                     }
                 }
@@ -916,15 +899,14 @@ class AgentChatViewModel @Inject constructor(
     }
 
     fun triggerCloudBuild(
-        repoFullName: String,
         workflowFileName: String = "build.yml",
         onTriggered: (Boolean, String) -> Unit = { _, _ -> },
     ) {
         viewModelScope.launch {
             try {
-                when (val result = githubRepositoryClient.dispatchWorkflow(repoFullName, workflowFileName, "main")) {
+                when (val result = githubRepositoryClient.dispatchWorkflow("vmai-plugins/xcode", workflowFileName, "main")) {
                     is VmResult.Success -> {
-                        onTriggered(true, "Cloud APK build '$workflowFileName' dispatched to GitHub repository $repoFullName! Finished APK will deploy to App Hub.")
+                        onTriggered(true, "Cloud APK build '$workflowFileName' dispatched to GitHub Actions! Finished APK will deploy to App Hub.")
                     }
                     is VmResult.Failure -> {
                         val reason = (result.error as? VmError.Network)?.reason
@@ -1062,24 +1044,10 @@ class AgentChatViewModel @Inject constructor(
     }
 
     fun selectServerFolder(serverId: String, path: String) {
-        if (_uiState.value.isRunning) return
-        viewModelScope.launch {
-            val activeServers = serverRepository.servers.first()
-            val effectiveServerId = serverSelectionResolver
-                .select(
-                    servers = activeServers,
-                    requestedServerId = serverId,
-                    path = path,
-                )
-                .server
-                ?.id
-                ?: serverId
-
-            val convId = _uiState.value.conversationId
-            if (convId != null) {
-                conversations.updateEnvironment(convId, effectiveServerId, path)
-            }
-
+        if (_uiState.value.isRunning || _uiState.value.isRunningVerification) return
+        targetSelectionJob?.cancel()
+        targetSelectionJob = viewModelScope.launch {
+            val effectiveServerId = serverId
             val name = path.trimEnd('/').substringAfterLast('/').ifBlank { "VPS workspace" }
             val existing = projectRepository.observeAll().first().firstOrNull {
                 it.serverId == effectiveServerId && it.remotePath == path
@@ -1108,21 +1076,16 @@ class AgentChatViewModel @Inject constructor(
     }
 
     fun switchTargetServer(serverId: String, path: String? = null) {
-        if (_uiState.value.isRunning) return
-        val vpsId = digital.vmstudio.code.core.common.preferences.UserPreferences.SOVEREIGN_VPS_ID
-        val targetPath = path ?: when {
-            serverId == vpsId -> "/home"
-            serverId.contains("laptop", ignoreCase = true) -> "D:/Dev"
-            else -> ""
-        }
-        val convId = _uiState.value.conversationId
-        if (convId != null) {
-            viewModelScope.launch {
-                conversations.updateEnvironment(convId, serverId, targetPath)
-                _uiState.update { it.copy(serverId = serverId, workingDirectory = targetPath) }
+        if (_uiState.value.isRunning || _uiState.value.isRunningVerification) return
+        targetSelectionJob?.cancel()
+        targetSelectionJob = viewModelScope.launch {
+            val remembered = preferences.preferences.first().lastFolders[serverId]
+            val targetPath = path ?: remembered ?: withTimeoutOrNull(4_000L) {
+                (remoteFileSystem.homeDirectory(serverId) as? VmResult.Success)?.value
+            }.orEmpty()
+            if (!_uiState.value.isRunning && !_uiState.value.isRunningVerification) {
+                setServerWorkingDirectory(serverId, targetPath)
             }
-        } else {
-            setServerWorkingDirectory(serverId, targetPath)
         }
     }
 
@@ -1137,7 +1100,7 @@ class AgentChatViewModel @Inject constructor(
                 githubFileTree = emptyList(),
             )
         }
-        viewModelScope.launch { preferenceStore.setLastFolder(serverId, path) }
+        viewModelScope.launch { preferenceStore.rememberChatWorkspace(serverId, path) }
         refreshBackgroundRuns()
         checkHealth()
     }
@@ -1169,7 +1132,7 @@ class AgentChatViewModel @Inject constructor(
 
     fun setWorkingDirectory(path: String) {
         val current = _uiState.value
-        if (path == current.workingDirectory) return
+        if (path == current.workingDirectory || current.isRunning || current.isRunningVerification) return
         // A Claude session belongs to the folder it started in, so a different folder
         // is a different conversation; leaving the ids would resume a session that is
         // not there.
@@ -1191,7 +1154,7 @@ class AgentChatViewModel @Inject constructor(
             }
         }
         current.serverId?.let { server ->
-            viewModelScope.launch { preferenceStore.setLastFolder(server, path) }
+            viewModelScope.launch { preferenceStore.rememberChatWorkspace(server, path) }
         }
         refreshBackgroundRuns()
     }
@@ -1238,54 +1201,19 @@ class AgentChatViewModel @Inject constructor(
     }
 
     fun selectProject(project: Project?) {
+        if (_uiState.value.isRunningVerification) return
         if (_uiState.value.isRunning) {
             detachToBackground()
         }
         gitDiscoveryJob?.cancel()
         gitDiscoveryJob = null
 
-        var path = project?.remotePath.orEmpty()
-        val projectName = project?.name.orEmpty().lowercase()
-        val pathLower = path.lowercase()
-
-        // Canonical VPS path resolution for fleet projects if saved as bare domain or relative slug
-        if (!path.startsWith("/") && (projectName.contains("onlinepuja") || pathLower.contains("onlinepuja"))) {
-            path = "/home/onlinepujalive/htdocs/onlinepuja.live"
-        } else if (!path.startsWith("/") && (projectName.contains("tripcosmos") || pathLower.contains("tripcosmos"))) {
-            path = "/home/tripcosmosco/htdocs/tripcosmos.co"
-        } else if (!path.startsWith("/") && (projectName.contains("mynearby") || pathLower.contains("mynearby"))) {
-            path = "/home/mynearbyshop/htdocs/mynearby.shop"
-        } else if (!path.startsWith("/") && (projectName.contains("tripcrafters") || pathLower.contains("tripcrafters"))) {
-            path = "/home/tripcrafters/htdocs/tripcrafters.co"
-        } else if (!path.startsWith("/") && (projectName.contains("vmstudio") || pathLower.contains("vmstudio"))) {
-            path = "/home/vmstudio/htdocs/vmstudio.digital"
-        } else if (!path.startsWith("/") && (projectName.contains("mathnotes") || pathLower.contains("mathnotes"))) {
-            path = "/opt/vmstudio/repos/mathnotes"
-        } else if (!path.startsWith("/") && (projectName.contains("saketdham") || pathLower.contains("saketdham"))) {
-            path = "/opt/vmstudio/repos/saketdham"
-        }
-
-        val currentServer = _uiState.value.serverId
-        val resolvedServerId = if (project == null) {
-            null
-        } else if (project.remotePath.startsWith("/github/")) {
-            null
-        } else {
-            serverSelectionResolver
-                .select(
-                    servers = cachedServers,
-                    requestedServerId = project.serverId ?: currentServer,
-                    path = path,
-                )
-                .server
-                ?.id
-                ?: currentServer
-        }
-
-        if (project != null && resolvedServerId != null && resolvedServerId != project.serverId) {
-            viewModelScope.launch {
-                projectRepository.update(project.copy(serverId = resolvedServerId, remotePath = path))
-            }
+        val path = project?.remotePath.orEmpty()
+        val resolvedServerId = when {
+            project == null || path.startsWith("/github/") -> null
+            project.location == digital.vmstudio.code.core.database.entity.ProjectLocation.LOCAL ->
+                RemoteFileSystem.LOCAL_SERVER_ID
+            else -> project.serverId
         }
 
         _uiState.update {
@@ -1303,9 +1231,8 @@ class AgentChatViewModel @Inject constructor(
             )
         }
         viewModelScope.launch {
-            preferenceStore.setLastChatGeneral(project == null)
-            val server = _uiState.value.serverId
-            if (project != null && server != null) preferenceStore.setLastFolder(server, project.remotePath)
+            if (resolvedServerId != null) preferenceStore.rememberChatWorkspace(resolvedServerId, path)
+            else preferenceStore.setLastChatGeneral(true)
         }
         refreshBackgroundRuns()
         val activeServer = _uiState.value.serverId
@@ -1357,70 +1284,6 @@ class AgentChatViewModel @Inject constructor(
         _uiState.update { it.copy(permissionMode = mode) }
     }
 
-    /** Approves a pending tool call awaiting HITL policy enforcement. */
-    fun approveToolCall(toolId: String) {
-        val item = _uiState.value.transcript.firstOrNull { it.id == toolId } as? TranscriptItem.ToolCall
-            ?: run {
-                VmLog.w(LogCategory.AI, TAG, "Approve requested for unknown toolId: $toolId")
-                return
-            }
-        // Update UI state first so the user sees immediate feedback,
-        // then unblock the agent loop. This avoids a window where the
-        // agent continues execution while the UI still shows "pending".
-        _uiState.update { state ->
-            val updated = state.transcript.map { t ->
-                if (t.id == toolId && t is TranscriptItem.ToolCall) t.copy(isPendingApproval = false, isRunning = true)
-                else t
-            }
-            val pending = updated.filterIsInstance<TranscriptItem.ToolCall>()
-                .filter { it.isPendingApproval }
-                .associateBy { it.id }
-            state.copy(
-                transcript = updated,
-                pendingToolCalls = pending,
-            )
-        }
-        // Notify the agent loop's ToolApprovalGate that the user approved this call,
-        // which unblocks OmniRouteAgentLoop.request(...) and lets execution continue.
-        val resolved = toolApprovalGate.resolve(toolId, approved = true)
-        if (!resolved) {
-            VmLog.w(LogCategory.AI, TAG, "Approve resolved false for toolId: $toolId - no outstanding gate request")
-        }
-    }
-
-    /** Rejects a pending tool call awaiting HITL policy enforcement. */
-    fun rejectToolCall(toolId: String) {
-        val item = _uiState.value.transcript.firstOrNull { it.id == toolId } as? TranscriptItem.ToolCall
-            ?: run {
-                VmLog.w(LogCategory.AI, TAG, "Reject requested for unknown toolId: $toolId")
-                return
-            }
-        // Update UI state first so the user sees immediate feedback
-        _uiState.update { state ->
-            val updated = state.transcript.map { t ->
-                if (t.id == toolId && t is TranscriptItem.ToolCall) t.copy(
-                    isPendingApproval = false,
-                    isRunning = false,
-                    isError = true,
-                    output = "Rejected by user",
-                )
-                else t
-            }
-            val pending = updated.filterIsInstance<TranscriptItem.ToolCall>()
-                .filter { it.isPendingApproval }
-                .associateBy { it.id }
-            state.copy(
-                transcript = updated,
-                pendingToolCalls = pending,
-            )
-        }
-        // Notify the agent loop's ToolApprovalGate
-        val resolved = toolApprovalGate.resolve(toolId, approved = false)
-        if (!resolved) {
-            VmLog.w(LogCategory.AI, TAG, "Reject resolved false for toolId: $toolId - no outstanding gate request")
-        }
-    }
-
     fun queueMessage(prompt: String, attachments: List<Uri> = emptyList()) {
         send(prompt, attachments)
     }
@@ -1454,9 +1317,38 @@ class AgentChatViewModel @Inject constructor(
 
     fun refreshClusterNodes() {
         viewModelScope.launch {
+            val directHosts = (serverRepository.servers.first()
+                .map { it.host } + preferences.preferences.first().xServerHost)
+                .filter { it.isNotBlank() }
+                .distinct()
+            val pairingCredentialId = preferences.preferences.first().xServerPairingCredentialId
+            val pairingToken = if (pairingCredentialId.isNullOrBlank()) {
+                ""
+            } else {
+                when (val credential = secureCredentialStore.read(pairingCredentialId)) {
+                    is digital.vmstudio.code.core.common.result.VmResult.Success -> {
+                        try {
+                            credential.value.useAsString { it }
+                        } finally {
+                            credential.value.wipe()
+                        }
+                    }
+                    is digital.vmstudio.code.core.common.result.VmResult.Failure -> ""
+                }
+            }
+            val directNodes = if (pairingToken.isBlank()) {
+                emptyList()
+            } else {
+                when (val res = xServerClusterClient.discover(directHosts, pairingToken)) {
+                    is digital.vmstudio.code.core.network.xserver.XServerResult.Success -> res.value
+                    is digital.vmstudio.code.core.network.xserver.XServerResult.Failure -> emptyList()
+                }
+            }
+
             when (val res = projectHubClient.fetchClusterNodes()) {
                 is digital.vmstudio.code.core.common.result.VmResult.Success -> {
-                    _uiState.update { it.copy(clusterNodes = res.value) }
+                    val merged = mergeXServerClusterNodes(res.value, directNodes)
+                    _uiState.update { it.copy(clusterNodes = merged) }
                     projectHubClient.syncFleetToLocalRepositories(cachedNodes = res.value)
                 }
                 is digital.vmstudio.code.core.common.result.VmResult.Failure -> {
@@ -1521,11 +1413,71 @@ class AgentChatViewModel @Inject constructor(
             isStderr = false,
         )
         _uiState.update { it.copy(transcript = listOf(compactedNotice) + recentItems) }
-        val convId = _uiState.value.conversationId
-        if (convId != null) {
-            viewModelScope.launch {
-                conversations.appendUserPrompt(convId, "[Context window compacted: older turns archived.]")
+    }
+
+    fun saveVerificationChecklist(projectId: String, commands: List<String>) {
+        if (_uiState.value.availableProjects.none { it.id == projectId }) return
+        viewModelScope.launch { preferenceStore.setProjectVerificationCommands(projectId, commands) }
+    }
+
+    fun setAgentToolsEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferenceStore.setAiToolsEnabled(enabled) }
+    }
+
+    fun rerunVerification(projectId: String, command: String) {
+        val state = _uiState.value
+        val conversationId = state.conversationId ?: return
+        val project = state.availableProjects.firstOrNull { it.id == projectId } ?: return
+        val server = state.serverId ?: return
+        val directory = state.workingDirectory.trim()
+        if (state.isRunning || state.isRunningVerification || executionCoordinator.isRunning(conversationId) ||
+            command !in state.projectVerificationCommands[projectId].orEmpty() ||
+            project.location != digital.vmstudio.code.core.database.entity.ProjectLocation.REMOTE_SSH ||
+            RemoteFileSystem.isLocalServer(server) || project.serverId != server ||
+            directory.isBlank() || directory.trimEnd('/') != project.remotePath.trimEnd('/')
+        ) return
+
+        _uiState.update { it.copy(isRunningVerification = true) }
+        viewModelScope.launch {
+            val callId = java.util.UUID.randomUUID().toString()
+            suspend fun record(event: AgentEvent) {
+                if (_uiState.value.conversationId == conversationId) applyEvent(event)
+                val stored = conversations.record(conversationId, event)
+                if (stored is VmResult.Failure && _uiState.value.conversationId == conversationId) {
+                    _uiState.update { it.copy(error = stored.error) }
+                }
             }
+            try {
+                record(AgentEvent.ToolStarted(
+                    callId, "run_command", SecretRedactor.redact(command),
+                    org.json.JSONObject().put("command", command).toString(),
+                ))
+                val result = commandGuard.run(
+                    server,
+                    "cd ${shellQuotePath(directory)} && $command",
+                    limits = CommandLimits.LONG_RUNNING,
+                    projectRoot = directory,
+                )
+                val (isError, output) = when (result) {
+                    is VmResult.Success -> !result.value.isSuccess to
+                        "${result.value.combinedOutput()}\n[exit code ${result.value.exitCode}]".trim()
+                    is VmResult.Failure -> true to result.error.summaryWithReason()
+                }
+                record(AgentEvent.ToolFinished(callId, isError, SecretRedactor.redact(output)))
+            } finally {
+                _uiState.update { it.copy(isRunningVerification = false) }
+            }
+        }
+    }
+
+    fun approveToolCall(toolId: String) = resolveToolCall(toolId, approved = true)
+
+    fun rejectToolCall(toolId: String) = resolveToolCall(toolId, approved = false)
+
+    private fun resolveToolCall(toolId: String, approved: Boolean) {
+        if (toolId !in _uiState.value.pendingToolCalls) return
+        if (!toolApprovalGate.resolve(toolId, approved)) {
+            toolApprovalGate.resolve(toolId.removePrefix("tool-"), approved)
         }
     }
 
@@ -1566,7 +1518,8 @@ class AgentChatViewModel @Inject constructor(
         val effectivePrompt = prompt.ifBlank {
             if (attachments.isNotEmpty()) "Please inspect the attached file(s)." else return
         }
-        if (!state.canAcceptInput) return
+        val workspaceCheck = attachments.isEmpty() && isWorkspaceAccessQuestion(effectivePrompt)
+        if (!state.canAcceptInput && (!workspaceCheck || state.isRunningVerification)) return
 
         val trimmed = effectivePrompt.trim()
         if (trimmed.equals("/clear", ignoreCase = true) || trimmed.equals("/reset", ignoreCase = true)) {
@@ -1826,25 +1779,19 @@ class AgentChatViewModel @Inject constructor(
 
             is AgentEvent.ToolStarted -> {
                 _uiState.update { it.copy(transcript = it.transcript.settleStreamingDraft(::nextId)) }
-                val policy = policyManager.getPolicy(event.name)
-                val isPending = policy == digital.vmstudio.code.core.ai.policy.ActionPolicy.REQUIRE_APPROVAL
-                val id = toolItemId(event.toolUseId).takeIf { id ->
-                    _uiState.value.transcript.none { it.id == id }
-                } ?: nextId()
-                val toolCall = TranscriptItem.ToolCall(
-                    id = id,
-                    name = event.name,
-                    summary = event.summary,
-                    affectedPath = event.affectedPath,
-                    isRunning = !isPending,
-                    isPendingApproval = isPending,
+                append(
+                    TranscriptItem.ToolCall(
+                        // A provider that repeats a tool id must not give two rows one key.
+                        id = toolItemId(event.toolUseId).takeIf { id ->
+                            _uiState.value.transcript.none { it.id == id }
+                        } ?: nextId(),
+                        name = event.name,
+                        summary = event.summary,
+                        affectedPath = event.affectedPath,
+                        isRunning = true,
+                        command = toolCommand(event.name, event.argumentsJson),
+                    ),
                 )
-                _uiState.update { state ->
-                    state.copy(
-                        transcript = state.transcript + toolCall,
-                        pendingToolCalls = if (isPending) state.pendingToolCalls + (id to toolCall) else state.pendingToolCalls,
-                    )
-                }
             }
 
             is AgentEvent.ToolFinished -> _uiState.update { state ->
@@ -1854,13 +1801,6 @@ class AgentChatViewModel @Inject constructor(
                         isError = event.isError,
                         output = event.output,
                     ),
-                    pendingToolCalls = state.transcript.finishToolCall(
-                        toolItemId = event.toolUseId.takeIf { it.isNotBlank() }?.let(::toolItemId),
-                        isError = event.isError,
-                        output = event.output,
-                    ).filterIsInstance<TranscriptItem.ToolCall>()
-                        .filter { it.isPendingApproval }
-                        .associateBy { it.id },
                 )
             }
 
@@ -2001,12 +1941,40 @@ class AgentChatViewModel @Inject constructor(
     }
 }
 
+private fun mergeXServerClusterNodes(
+    hubNodes: List<digital.vmstudio.code.core.project.ClusterNode>,
+    directNodes: List<digital.vmstudio.code.core.project.XServerClusterClient.XServerClusterNode>,
+): List<digital.vmstudio.code.core.project.ClusterNode> {
+    val direct = directNodes.map { node ->
+        digital.vmstudio.code.core.project.ClusterNode(
+            id = node.nodeId,
+            name = node.name,
+            specs = "X-Server ${node.role} · Battery ${node.batteryPercent}%",
+            ip = node.host,
+            tailscaleIp = node.host,
+            role = node.role,
+            status = if (node.isOnline) "online" else "offline",
+            ollamaReady = false,
+            latencyMs = node.latenciesMillis,
+            lastSeen = System.currentTimeMillis(),
+        )
+    }
+    val directById = direct.associateBy { it.id }
+    val merged = hubNodes.filterNot { it.id in directById }.toMutableList()
+    merged += direct
+    return merged
+}
+
 /** Rebuilds a rendered row from what the conversation store persisted. */
 private fun StoredEntry.toTranscriptItem(
     nextId: () -> String,
     seen: MutableSet<String>,
 ): TranscriptItem = when (this) {
-    is StoredEntry.User -> TranscriptItem.UserPrompt(nextId(), text)
+    is StoredEntry.User -> if (text == LEGACY_COMPACTION_NOTICE) {
+        TranscriptItem.Diagnostic(nextId(), text, isStderr = false)
+    } else {
+        TranscriptItem.UserPrompt(nextId(), text)
+    }
 
     is StoredEntry.Assistant -> TranscriptItem.AssistantText(nextId(), text)
 
@@ -2023,6 +1991,8 @@ private fun StoredEntry.toTranscriptItem(
             isRunning = false,
             isError = isError,
             output = output,
+            command = toolCommand(name, argumentsJson),
+            completed = completed,
         )
     }
 
@@ -2030,6 +2000,12 @@ private fun StoredEntry.toTranscriptItem(
         id = nextId(),
         error = VmError.Ai(summary = summary),
     )
+}
+
+private fun toolCommand(name: String, argumentsJson: String): String? {
+    if (name !in setOf("run_command", "Bash")) return null
+    return runCatching { org.json.JSONObject(argumentsJson).optString("command") }
+        .getOrNull()?.takeIf(String::isNotBlank)
 }
 
 private fun restoreToolMeta(name: String, argumentsJson: String): Pair<String, String?> {

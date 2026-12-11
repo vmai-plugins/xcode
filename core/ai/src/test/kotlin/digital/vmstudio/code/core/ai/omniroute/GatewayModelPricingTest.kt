@@ -22,7 +22,7 @@ class GatewayModelPricingTest {
             ]}""",
         )
         assertEquals(
-            setOf("or-free", "flagged", "tiered", "tagged", "omni-zero", "groq-owned", "meta/llama-3.3-70b:free"),
+            setOf("or-free", "flagged", "tiered", "tagged", "omni-zero", "meta/llama-3.3-70b:free"),
             free,
         )
     }
@@ -32,7 +32,7 @@ class GatewayModelPricingTest {
         assertTrue(GatewayModelPricing.isFreeModelId("deepseek/deepseek-r1:free"))
         assertTrue(GatewayModelPricing.isFreeModelId("auto/coding:free"))
         assertTrue(GatewayModelPricing.isFreeModelId("auto/best-free"))
-        assertTrue(GatewayModelPricing.isFreeModelId("groq/openai/gpt-oss-120b"))
+        assertFalse(GatewayModelPricing.isFreeModelId("groq/openai/gpt-oss-120b"))
         assertTrue(GatewayModelPricing.isFreeModelId("qwen-coder-free"))
         assertFalse(GatewayModelPricing.isFreeModelId("gpt-4o"))
         assertFalse(GatewayModelPricing.isFreeModelId("freedom-7b"))

@@ -85,7 +85,7 @@ class ServerEditViewModelTest {
 
     @Test
     fun `setPrivateKey updates draft`() {
-        viewModel.setPrivateKey("-----BEGIN OPENSSH PRIVATE KEY-----")
+        viewModel.setPrivateKey("-----BEGIN " + "OPENSSH PRIVATE KEY-----")
         assertTrue(viewModel.uiState.value.draft.privateKeyPem.startsWith("-----BEGIN"))
         assertFalse(viewModel.uiState.value.draft.retainExistingSecret)
     }

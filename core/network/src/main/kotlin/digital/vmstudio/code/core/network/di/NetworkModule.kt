@@ -4,6 +4,8 @@ import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
+import android.content.Context
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.serialization.json.Json
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
@@ -71,6 +73,18 @@ object NetworkModule {
         explicitNulls = false
         encodeDefaults = true
     }
+
+    @Provides
+    @Singleton
+    fun provideXServerClient(json: Json): digital.vmstudio.code.core.network.xserver.XServerClient =
+        digital.vmstudio.code.core.network.xserver.XServerClient(json)
+
+    @Provides
+    @Singleton
+    fun provideXServerTrustStore(
+        @ApplicationContext context: Context,
+    ): digital.vmstudio.code.core.network.xserver.XServerTrustStore =
+        digital.vmstudio.code.core.network.xserver.XServerTrustStore(context)
 
     /** The host a request's credentials were meant for; follow-up requests keep the tag. */
     private class KeyOwner(val host: String)

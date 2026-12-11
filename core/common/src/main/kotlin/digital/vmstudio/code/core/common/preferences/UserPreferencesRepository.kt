@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import dagger.hilt.android.qualifiers.ApplicationContext
 import digital.vmstudio.code.core.common.log.LogCategory
@@ -53,10 +54,18 @@ class UserPreferencesRepository @Inject constructor(
         .map { it.toUserPreferences() }
         .distinctUntilChanged()
 
-    /** Migrates any empty AI gateway URLs to the default OmniRoute endpoint while preserving user choices. */
+    /** Clears values written by older builds that silently selected a private gateway or enabled tools. */
     suspend fun migrateLegacyAiDefaults() = store.edit { prefs ->
-        if (prefs[Keys.AI_BASE_URL]?.isBlank() == true) {
-            prefs[Keys.AI_BASE_URL] = UserPreferences.DEFAULT_AI_BASE_URL
+        if (prefs[Keys.AI_BASE_URL] == UserPreferences.DEFAULT_AI_BASE_URL ||
+            prefs[Keys.AI_BASE_URL] == "https://ai.vmstudio.digital"
+        ) {
+            prefs.remove(Keys.AI_BASE_URL)
+        }
+        if (prefs[Keys.AI_MODEL] == "auto/best-coding") {
+            prefs.remove(Keys.AI_MODEL)
+        }
+        if (prefs[Keys.AI_TOOLS_ENABLED] == true && prefs[Keys.AI_BASE_URL] == null) {
+            prefs[Keys.AI_TOOLS_ENABLED] = false
         }
     }
 
@@ -168,6 +177,29 @@ class UserPreferencesRepository @Inject constructor(
 
     suspend fun setLastChatGeneral(general: Boolean) = edit { it[Keys.LAST_CHAT_GENERAL] = general }
 
+    suspend fun rememberChatWorkspace(serverId: String, path: String) = edit {
+        it[Keys.LAST_CHAT_GENERAL] = false
+        it[Keys.LAST_CHAT_SERVER] = serverId
+        if (path.isNotBlank()) {
+            it[Keys.LAST_FOLDERS] = formatFolders(parseFolders(it[Keys.LAST_FOLDERS]) + (serverId to path))
+        }
+    }
+
+    suspend fun togglePinnedWorkspaceRoute(route: String) = edit {
+        val pinned = it[Keys.PINNED_WORKSPACE_ROUTES].orEmpty()
+        it[Keys.PINNED_WORKSPACE_ROUTES] = if (route in pinned) pinned - route else pinned + route
+    }
+
+    suspend fun setProjectVerificationCommands(projectId: String, commands: List<String>) = edit { prefs ->
+        val prefix = "$projectId\t"
+        val entries = prefs[Keys.PROJECT_VERIFICATION_COMMANDS].orEmpty()
+            .filterNot { it.startsWith(prefix) }.toMutableSet()
+        commands.asSequence().map(String::trim).filter(String::isNotBlank).distinct().take(50)
+            .forEach { command -> entries.add(prefix + command) }
+        if (entries.isEmpty()) prefs.remove(Keys.PROJECT_VERIFICATION_COMMANDS)
+        else prefs[Keys.PROJECT_VERIFICATION_COMMANDS] = entries
+    }
+
     suspend fun setLastFolder(serverId: String, path: String) = edit {
         val folders = parseFolders(it[Keys.LAST_FOLDERS]) + (serverId to path)
         it[Keys.LAST_FOLDERS] = formatFolders(folders)
@@ -255,9 +287,9 @@ class UserPreferencesRepository @Inject constructor(
             hasSignedIn = this[Keys.HAS_SIGNED_IN] ?: defaults.hasSignedIn,
             confirmDestructiveCommands = this[Keys.CONFIRM_DESTRUCTIVE] ?: defaults.confirmDestructiveCommands,
             aiProviderId = UserPreferences.PROVIDER_OMNIROUTE,
-            aiBaseUrl = this[Keys.AI_BASE_URL]?.takeIf { it.isNotBlank() } ?: defaults.aiBaseUrl,
+            aiBaseUrl = this[Keys.AI_BASE_URL] ?: defaults.aiBaseUrl,
             aiApiKeyCredentialId = this[Keys.AI_API_KEY_CREDENTIAL],
-            aiSelectedModelId = this[Keys.AI_MODEL]?.takeIf { it.isNotBlank() } ?: defaults.aiSelectedModelId,
+            aiSelectedModelId = this[Keys.AI_MODEL] ?: defaults.aiSelectedModelId,
             aiAvailableModelIds = parseModelIds(this[Keys.AI_MODELS]).ifEmpty { defaults.aiAvailableModelIds },
             aiFreeModelIds = parseModelIds(this[Keys.AI_FREE_MODELS]).toSet(),
             aiModelsSyncedAtMillis = this[Keys.AI_MODELS_SYNCED_AT] ?: defaults.aiModelsSyncedAtMillis,
@@ -267,6 +299,14 @@ class UserPreferencesRepository @Inject constructor(
             aiContextSize = this[Keys.AI_CONTEXT_SIZE] ?: defaults.aiContextSize,
             lastChatModel = this[Keys.LAST_CHAT_MODEL],
             projectModels = parseFolders(this[Keys.PROJECT_MODELS]),
+            pinnedWorkspaceRoutes = this[Keys.PINNED_WORKSPACE_ROUTES].orEmpty(),
+            lastChatServerId = this[Keys.LAST_CHAT_SERVER],
+            projectVerificationCommands = this[Keys.PROJECT_VERIFICATION_COMMANDS].orEmpty()
+                .mapNotNull { entry ->
+                    val separator = entry.indexOf('\t')
+                    if (separator <= 0 || separator == entry.lastIndex) null
+                    else entry.substring(0, separator) to entry.substring(separator + 1)
+                }.groupBy({ it.first }, { it.second }),
             lastChatGeneral = this[Keys.LAST_CHAT_GENERAL] ?: false,
             lastFolders = parseFolders(this[Keys.LAST_FOLDERS]),
             githubTokenCredentialId = this[Keys.GITHUB_TOKEN_CREDENTIAL],
@@ -296,6 +336,8 @@ class UserPreferencesRepository @Inject constructor(
             defaultProjectColorHex = this[Keys.DEFAULT_PROJECT_COLOR],
             chatColors = parseFolders(this[Keys.CHAT_COLORS]),
             mcpServersJson = this[Keys.MCP_SERVERS_JSON] ?: defaults.mcpServersJson,
+            xServerHost = this[Keys.XSERVER_HOST].orEmpty(),
+            xServerPairingCredentialId = this[Keys.XSERVER_PAIRING_CREDENTIAL],
         )
     }
 
@@ -331,8 +373,17 @@ class UserPreferencesRepository @Inject constructor(
         }
     }
 
+    suspend fun setGoogleSheetsSettings(credentialId: String?, spreadsheetId: String?) = edit {
+        if (credentialId != null) it[Keys.GOOGLE_SHEETS_TOKEN_CREDENTIAL] = credentialId else it.remove(Keys.GOOGLE_SHEETS_TOKEN_CREDENTIAL)
+        if (spreadsheetId != null) it[Keys.GOOGLE_SHEETS_SPREADSHEET_ID] = spreadsheetId else it.remove(Keys.GOOGLE_SHEETS_SPREADSHEET_ID)
+    }
+
     suspend fun setAutoConnectServerId(serverId: String?) = edit {
         if (serverId != null) it[Keys.AUTO_CONNECT_SERVER_ID] = serverId else it.remove(Keys.AUTO_CONNECT_SERVER_ID)
+    }
+
+    suspend fun setVpsAutoConnectEnabled(enabled: Boolean) = edit {
+        it[Keys.VPS_AUTO_CONNECT_ENABLED] = enabled
     }
 
     suspend fun setEvolutionApiSettings(
@@ -351,6 +402,17 @@ class UserPreferencesRepository @Inject constructor(
         if (id != null) it[Keys.EVOLUTION_API_KEY_CREDENTIAL] = id else it.remove(Keys.EVOLUTION_API_KEY_CREDENTIAL)
     }
 
+    suspend fun setXServerHost(host: String) = edit {
+        val trimmed = host.trim()
+        if (trimmed.isBlank()) it.remove(Keys.XSERVER_HOST)
+        else it[Keys.XSERVER_HOST] = trimmed
+    }
+
+    suspend fun setXServerPairingCredentialId(credentialId: String?) = edit {
+        if (credentialId.isNullOrBlank()) it.remove(Keys.XSERVER_PAIRING_CREDENTIAL)
+        else it[Keys.XSERVER_PAIRING_CREDENTIAL] = credentialId
+    }
+
     suspend fun setMcpServersJson(json: String) = edit {
         it[Keys.MCP_SERVERS_JSON] = json
     }
@@ -360,6 +422,9 @@ class UserPreferencesRepository @Inject constructor(
         this?.let { name -> enumValues<E>().firstOrNull { it.name == name } } ?: default
 
     private object Keys {
+        val LAST_CHAT_SERVER = stringPreferencesKey("last_chat_server")
+        val PINNED_WORKSPACE_ROUTES = stringSetPreferencesKey("pinned_workspace_routes")
+        val PROJECT_VERIFICATION_COMMANDS = stringSetPreferencesKey("project_verification_commands")
         val THEME = stringPreferencesKey("theme")
         val EDITOR_FONT_SIZE = floatPreferencesKey("editor_font_size")
         val TERMINAL_FONT_SIZE = floatPreferencesKey("terminal_font_size")
@@ -413,6 +478,8 @@ class UserPreferencesRepository @Inject constructor(
         val DEFAULT_PROJECT_COLOR = stringPreferencesKey("default_project_color")
         val CHAT_COLORS = stringPreferencesKey("chat_colors")
         val MCP_SERVERS_JSON = stringPreferencesKey("mcp_servers_json")
+        val XSERVER_HOST = stringPreferencesKey("xserver_host")
+        val XSERVER_PAIRING_CREDENTIAL = stringPreferencesKey("xserver_pairing_credential")
     }
 
     private companion object {

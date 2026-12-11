@@ -16,12 +16,14 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import digital.vmstudio.code.core.ssh.connection.SshConnectionManager
 import digital.vmstudio.code.core.ssh.host.HostKeyCandidate
 import digital.vmstudio.code.core.ssh.host.HostKeyVerdict
+import digital.vmstudio.code.core.sftp.fs.RemoteFileSystem
 import digital.vmstudio.code.core.ui.component.HostKeyFingerprintSection
 import digital.vmstudio.code.core.ui.component.VmDialog
 import digital.vmstudio.code.core.ui.theme.VmTheme
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -39,25 +41,25 @@ class HostKeyPromptViewModel @Inject constructor(
     private val connectionManager: SshConnectionManager,
 ) : ViewModel() {
 
-    private var serverId: String? = null
+    private val serverId = MutableStateFlow<String?>(null)
 
     val pending: StateFlow<HostKeyVerdict?> = connectionManager.pendingHostKeys
-        .map { keys -> serverId?.let(keys::get) }
+        .combine(serverId) { keys, selected -> selected?.let(keys::get) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), null)
 
     /** Connects once so an unknown host raises its prompt before the first tool call. */
-    fun watch(server: String) {
-        serverId = server
-        viewModelScope.launch { connectionManager.session(server) }
+    fun watch(server: String?) {
+        serverId.value = server?.takeUnless { RemoteFileSystem.isLocalServer(it) }
+        serverId.value?.let { selected -> viewModelScope.launch { connectionManager.session(selected) } }
     }
 
     fun trust() {
-        val server = serverId ?: return
+        val server = serverId.value ?: return
         viewModelScope.launch { connectionManager.trustPendingHostKey(server) }
     }
 
     fun reject() {
-        serverId?.let(connectionManager::rejectPendingHostKey)
+        serverId.value?.let(connectionManager::rejectPendingHostKey)
     }
 
     private companion object {
@@ -70,7 +72,7 @@ internal fun HostKeyPrompt(
     serverId: String?,
     viewModel: HostKeyPromptViewModel = hiltViewModel(),
 ) {
-    LaunchedEffect(serverId) { serverId?.let(viewModel::watch) }
+    LaunchedEffect(serverId) { viewModel.watch(serverId) }
     val verdict by viewModel.pending.collectAsStateWithLifecycle()
     val current = verdict ?: return
     val changed = current is HostKeyVerdict.Mismatch

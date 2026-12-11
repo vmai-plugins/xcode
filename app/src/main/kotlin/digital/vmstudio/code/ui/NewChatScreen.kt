@@ -10,6 +10,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -26,16 +28,27 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 @Composable
 fun NewChatScreen(
     /** Null opens a general chat. */
-    onOpenChat: (serverId: String?) -> Unit,
+    onOpenChat: (serverId: String?, path: String?) -> Unit,
     onOpenMenu: () -> Unit,
     modifier: Modifier = Modifier,
     viewModel: NewChatViewModel = hiltViewModel(),
 ) {
     val target by viewModel.target.collectAsStateWithLifecycle()
+    val hasNavigated = remember { mutableStateOf(false) }
 
     when (val current = target) {
-        is NewChatTarget.Server -> LaunchedEffect(current.serverId) { onOpenChat(current.serverId) }
-        NewChatTarget.General -> LaunchedEffect(Unit) { onOpenChat(null) }
+        is NewChatTarget.Server -> LaunchedEffect(current) {
+            if (!hasNavigated.value) {
+                hasNavigated.value = true
+                onOpenChat(current.serverId, current.path)
+            }
+        }
+        NewChatTarget.General -> LaunchedEffect(Unit) {
+            if (!hasNavigated.value) {
+                hasNavigated.value = true
+                onOpenChat(null, null)
+            }
+        }
         NewChatTarget.Loading -> Unit
     }
 

@@ -9,7 +9,7 @@ import java.util.UUID
 
 /**
  * Configuration for an external Model Context Protocol (MCP) server.
- * Supports Streamable HTTP (`STREAMABLE_HTTP`), HTTP JSON-RPC, WordPress REST MCP bridge, and SSE endpoints.
+ * Supports Streamable HTTP (`STREAMABLE_HTTP`), HTTP JSON-RPC, and the WordPress REST MCP bridge.
  */
 @Serializable
 data class McpServerConfig(
@@ -19,7 +19,7 @@ data class McpServerConfig(
     val apiKey: String? = null,
     val apiKeyCredentialId: String? = null,
     val isEnabled: Boolean = true,
-    val serverType: String = "HTTP", // "HTTP", "STREAMABLE_HTTP", "WORDPRESS", "SSE"
+    val serverType: String = "HTTP", // "HTTP", "STREAMABLE_HTTP", "WORDPRESS"
     val projectPath: String? = null,
     val description: String = "",
 ) {
@@ -75,22 +75,37 @@ data class McpJsonRpcError(
 object McpEndpointNormalizer {
     fun isLocalHost(endpoint: String): Boolean {
         val raw = endpoint.trim()
-        return raw.startsWith("localhost", ignoreCase = true) ||
-            raw.startsWith("127.0.0.1") ||
-            raw.startsWith("10.0.2.2") ||
-            raw.startsWith("192.168.") ||
-            raw.startsWith("10.")
+        val uri = runCatching {
+            java.net.URI(if (raw.contains("://")) raw else "https://$raw")
+        }.getOrNull() ?: return false
+        val host = uri.host?.lowercase()?.removePrefix("[")?.removeSuffix("]") ?: return false
+        if (host == "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) return true
+        val octets = host.split('.').mapNotNull(String::toIntOrNull)
+        if (octets.size != 4 || octets.any { it !in 0..255 }) return false
+        return when {
+            octets[0] == 127 -> true
+            octets[0] == 10 -> true
+            octets[0] == 192 && octets[1] == 168 -> true
+            octets[0] == 172 && octets[1] in 16..31 -> true
+            octets[0] == 169 && octets[1] == 254 -> true
+            octets[0] == 100 && octets[1] in 64..127 -> true // Tailscale / CGNAT range
+            else -> false
+        }
     }
 
     fun withScheme(rawEndpoint: String): String {
         val clean = rawEndpoint.trim().removeSuffix("/")
         return when {
-            clean.startsWith("http://", ignoreCase = true) ||
-                clean.startsWith("https://", ignoreCase = true) -> clean
+            clean.startsWith("https://", ignoreCase = true) -> clean
+            clean.startsWith("http://", ignoreCase = true) ->
+                if (isLocalHost(clean)) clean else "https://${clean.removePrefixIgnoreCase("http://") }"
             isLocalHost(clean) -> "http://$clean"
             else -> "https://$clean"
         }
     }
+
+    private fun String.removePrefixIgnoreCase(prefix: String): String =
+        if (startsWith(prefix, ignoreCase = true)) drop(prefix.length) else this
 
     fun cleanWordPressRoot(rawEndpoint: String): String =
         withScheme(rawEndpoint)

@@ -107,7 +107,7 @@ private class PrivateAddressException(host: String) :
     IOException("$host resolves to a private or local address and cannot be fetched.")
 
 /** Resolves normally, then refuses the host if any address it maps to is private. */
-private object PublicOnlyDns : Dns {
+internal object PublicOnlyDns : Dns {
     override fun lookup(hostname: String): List<InetAddress> {
         val addresses = Dns.SYSTEM.lookup(hostname)
         if (addresses.any(::isPrivateAddress)) throw PrivateAddressException(hostname)

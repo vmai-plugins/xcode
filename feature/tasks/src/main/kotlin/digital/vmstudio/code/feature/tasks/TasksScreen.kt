@@ -32,6 +32,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
@@ -44,6 +45,7 @@ import digital.vmstudio.code.core.ui.component.VmCard
 import digital.vmstudio.code.core.ui.component.VmChip
 import digital.vmstudio.code.core.ui.component.VmEmptyState
 import digital.vmstudio.code.core.ui.theme.VmTheme
+import java.time.LocalDate
 
 /**
  * The Tasks record (§28): every agent run the app has recorded, newest first.
@@ -61,10 +63,14 @@ fun TasksScreen(
     modifier: Modifier = Modifier,
     onNavigateBack: () -> Unit = {},
     onSolveWithAi: ((String, String) -> Unit)? = null,
+    reminderControl: @Composable () -> Unit = {},
     viewModel: TasksViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val spacing = VmTheme.spacing
+    var dueOnly by rememberSaveable { mutableStateOf(false) }
+    val today = LocalDate.now()
+    val dueTasks = remember(state.hubTasks, today) { state.hubTasks.filter { it.isDue(today) } }
     var activeTab by androidx.compose.runtime.remember {
         androidx.compose.runtime.mutableStateOf(TasksScreenTab.HUB_TASKS)
     }
@@ -104,6 +110,7 @@ fun TasksScreen(
         },
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+            if (activeTab == TasksScreenTab.HUB_TASKS) reminderControl()
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -124,6 +131,14 @@ fun TasksScreen(
 
             when (activeTab) {
                 TasksScreenTab.HUB_TASKS -> {
+                    if (dueTasks.isNotEmpty() || dueOnly) {
+                        androidx.compose.material3.FilterChip(
+                            selected = dueOnly,
+                            onClick = { dueOnly = !dueOnly },
+                            label = { Text("Due and overdue (${dueTasks.size})") },
+                            modifier = Modifier.padding(horizontal = spacing.md),
+                        )
+                    }
                     if (state.hubTasks.isEmpty() && !state.isSyncingHub) {
                         VmEmptyState(
                             icon = Icons.Default.AutoAwesome,
@@ -172,7 +187,10 @@ fun TasksScreen(
                                     }
                                 }
                             }
-                            items(state.hubTasks, key = { "hub-${it.id}" }) { hubTask ->
+                            if (dueOnly && dueTasks.isEmpty()) {
+                                item { Text("No due tasks") }
+                            }
+                            items(if (dueOnly) dueTasks else state.hubTasks, key = { "hub-${it.id}" }) { hubTask ->
                                 HubTaskRow(
                                     item = hubTask,
                                     onCycleStatus = { viewModel.cycleHubTaskStatus(hubTask) },

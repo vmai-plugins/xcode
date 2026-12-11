@@ -143,15 +143,9 @@ class GitHubUpdateChecker @Inject constructor(
         if (!allowPreRelease && prerelease) return null
         val remoteVersion = tagName.removePrefix("v")
 
-        // For stable channel, ensure remoteVersion is newer than current.
-        // For nightly channel, allow if tag is nightly and user is not already on that nightly build.
-        val currentVersion = appVersionProvider.versionName
-        val isNewer = if (remoteVersion.equals("nightly", ignoreCase = true)) {
-            allowPreRelease && !currentVersion.contains("nightly", ignoreCase = true)
-        } else {
-            remoteVersion.isNewerThan(currentVersion)
-        }
-        if (!isNewer) return null
+        // The moving nightly tag publishes a debug package for manual installation.
+        if (remoteVersion.equals("nightly", ignoreCase = true)) return null
+        if (!remoteVersion.isNewerThan(appVersionProvider.versionName)) return null
 
         val apkAssets = assets.filter { it.name.endsWith(".apk", ignoreCase = true) }
         if (apkAssets.isEmpty()) return null

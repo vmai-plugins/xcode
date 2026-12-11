@@ -8,6 +8,7 @@ android {
 
 dependencies {
     implementation(projects.core.ai)
+    implementation(projects.core.connectors)
     implementation(projects.core.database)
     implementation(projects.core.git)
     implementation(projects.core.network)

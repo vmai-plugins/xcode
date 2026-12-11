@@ -45,6 +45,8 @@ data class GitHubSettingsUiState(
     val deviceAuth: GitHubDeviceAuth? = null,
     val isPollingDeviceAuth: Boolean = false,
     val selectedRepo: GitHubRepo? = null,
+    /** True only when the repository root contains the Gradle wrapper/build files used by the generated APK workflow. */
+    val isAndroidProject: Boolean? = null,
     val workflows: List<GitHubWorkflow> = emptyList(),
     val workflowRuns: List<GitHubWorkflowRun> = emptyList(),
     val selectedRunJobs: List<GitHubWorkflowJob> = emptyList(),
@@ -91,7 +93,14 @@ class GitHubSettingsViewModel @Inject constructor(
     }
 
     fun selectRepository(repo: GitHubRepo) {
-        _uiState.update { it.copy(selectedRepo = repo, selectedRunJobs = emptyList(), selectedRunId = null) }
+        _uiState.update {
+            it.copy(
+                selectedRepo = repo,
+                selectedRunJobs = emptyList(),
+                selectedRunId = null,
+                isAndroidProject = null,
+            )
+        }
         loadActionsForRepo(repo.fullName)
     }
 
@@ -100,6 +109,8 @@ class GitHubSettingsViewModel @Inject constructor(
             _uiState.update { it.copy(isLoadingActions = true, actionsMessage = null) }
             val workflowsResult = github.listWorkflows(repoFullName)
             val runsResult = github.listWorkflowRuns(repoFullName)
+            val repo = _uiState.value.repositories.firstOrNull { it.fullName == repoFullName }
+            val treeResult = github.getRepositoryTree(repoFullName, repo?.defaultBranch?.ifBlank { "main" } ?: "main")
 
             val failures = mutableListOf<String>()
             val workflows = when (workflowsResult) {
@@ -116,12 +127,24 @@ class GitHubSettingsViewModel @Inject constructor(
                     emptyList()
                 }
             }
+            val isAndroidProject = when (treeResult) {
+                is VmResult.Failure -> null
+                is VmResult.Success -> treeResult.value.let { tree ->
+                    val rootFiles = tree.asSequence()
+                        .filter { it.type == "blob" && '/' !in it.path }
+                        .map { it.path }
+                    "gradlew" in rootFiles && rootFiles.any {
+                        it in setOf("settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts")
+                    }
+                }
+            }
 
             _uiState.update {
                 it.copy(
                     isLoadingActions = false,
                     workflows = workflows,
                     workflowRuns = runs,
+                    isAndroidProject = isAndroidProject,
                     actionsMessage = failures.distinct().joinToString(" • ").takeIf { msg -> msg.isNotBlank() },
                 )
             }
@@ -131,7 +154,7 @@ class GitHubSettingsViewModel @Inject constructor(
     fun triggerBuild(
         workflowFileName: String? = null,
         repo: String? = null,
-        branch: String = "main",
+        branch: String? = null,
         onTriggered: (Boolean, String) -> Unit = { _, _ -> },
     ) {
         val targetRepo = repo ?: _uiState.value.selectedRepo?.fullName ?: _uiState.value.repositories.firstOrNull()?.fullName
@@ -145,14 +168,19 @@ class GitHubSettingsViewModel @Inject constructor(
                 .map { it.path.substringAfterLast('/') }
             activePaths.firstOrNull { it.equals("build.yml", ignoreCase = true) }
                 ?: activePaths.firstOrNull { it.equals("android.yml", ignoreCase = true) }
-                ?: activePaths.firstOrNull { !it.contains("maintenance", ignoreCase = true) }
-                ?: "build.yml"
+        }
+        if (effectiveWorkflow.isNullOrBlank()) {
+            onTriggered(false, "No active Android build workflow was found. Choose a configured workflow first.")
+            return
         }
 
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, error = null) }
             try {
-                when (val result = github.dispatchWorkflow(targetRepo, effectiveWorkflow, branch)) {
+                val targetBranch = branch?.takeIf { it.isNotBlank() }
+                    ?: _uiState.value.repositories.firstOrNull { it.fullName == targetRepo }?.defaultBranch
+                    ?: "main"
+                when (val result = github.dispatchWorkflow(targetRepo, effectiveWorkflow, targetBranch)) {
                     is VmResult.Success -> {
                         _uiState.update { it.copy(isLoading = false) }
                         onTriggered(true, "Cloud build '$effectiveWorkflow' dispatched to $targetRepo! Checking runs...")
@@ -189,10 +217,30 @@ class GitHubSettingsViewModel @Inject constructor(
         }
     }
 
+    fun clearInspectedRun() {
+        _uiState.update { it.copy(selectedRunId = null, selectedRunJobs = emptyList()) }
+    }
+
     fun createDefaultAndroidWorkflow(repoFullName: String, onResult: (Boolean, String) -> Unit = { _, _ -> }) {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingActions = true) }
-            when (val result = github.createDefaultAndroidWorkflow(repoFullName)) {
+            val repo = _uiState.value.repositories.firstOrNull { it.fullName == repoFullName }
+            val branch = repo?.defaultBranch?.ifBlank { "main" } ?: "main"
+            val tree = github.getRepositoryTree(repoFullName, branch)
+            val isAndroidProject = (tree as? VmResult.Success)?.value?.let { files ->
+                val rootFiles = files.filter { it.type == "blob" && '/' !in it.path }.map { it.path }.toSet()
+                "gradlew" in rootFiles && rootFiles.any {
+                    it in setOf("settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts")
+                }
+            } == true
+            if (!isAndroidProject) {
+                val reason = (tree as? VmResult.Failure)?.error?.summary
+                    ?: "This repository has no root Gradle wrapper/build files. Android APK workflows only work in Android/Gradle repositories."
+                _uiState.update { it.copy(isLoadingActions = false, isAndroidProject = false, actionsMessage = reason) }
+                onResult(false, reason)
+                return@launch
+            }
+            when (val result = github.createDefaultAndroidWorkflow(repoFullName, branch)) {
                 is VmResult.Success -> {
                     _uiState.update { it.copy(isLoadingActions = false) }
                     onResult(true, "Added .github/workflows/android.yml pipeline to $repoFullName!")

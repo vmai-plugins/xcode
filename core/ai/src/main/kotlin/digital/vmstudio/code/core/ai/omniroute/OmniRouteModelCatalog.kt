@@ -39,14 +39,13 @@ class OmniRouteModelCatalog @Inject constructor(
     val models: Flow<OmniRouteModels> = preferences.preferences
         .map { prefs ->
             val effectiveIds = prefs.aiAvailableModelIds.ifEmpty { BUILTIN_TIER_MODELS }
-            val effectiveFreeIds = prefs.aiFreeModelIds +
-                digital.vmstudio.code.core.common.preferences.UserPreferences.DEFAULT_FREE_AI_MODELS +
+            val effectiveFreeIds = prefs.aiFreeModelIds.intersect(effectiveIds.toSet()) +
                 effectiveIds.filter(GatewayModelPricing::isFreeModelId)
             OmniRouteModels(
                 ids = prioritizeSmartModels(effectiveIds),
                 freeIds = effectiveFreeIds,
                 syncedAtMillis = prefs.aiModelsSyncedAtMillis,
-                isConfigured = prefs.aiBaseUrl.isNotBlank(),
+                isConfigured = prefs.aiBaseUrl.isNotBlank() && !prefs.aiApiKeyCredentialId.isNullOrBlank(),
             )
         }
         .distinctUntilChanged()
@@ -70,11 +69,11 @@ class OmniRouteModelCatalog @Inject constructor(
         result.map { prioritizeSmartModels(it.ids) }
     }
 
-    /** Syncs when a gateway is configured and the stored list is stale or missing free models. */
+    /** Syncs when a configured gateway's stored list is stale. */
     suspend fun syncIfStale() {
         val current = models.first()
         val age = System.currentTimeMillis() - current.syncedAtMillis
-        if (current.isConfigured && (age > STALE_AFTER_MILLIS || current.freeIds.isEmpty())) {
+        if (current.isConfigured && age > STALE_AFTER_MILLIS) {
             sync()
         }
     }

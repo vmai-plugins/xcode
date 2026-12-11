@@ -25,11 +25,11 @@ enum class ConnectorStatus {
     DISCONNECTED,
     CONNECTING,
     CONNECTED,
+    CONFIGURED,
     ERROR,
     NOT_CONFIGURED,
 }
 
-/** User-facing configuration field specification declared by a connector. */
 data class ConnectorFieldSpec(
     val key: String,
     val label: String,
@@ -68,16 +68,14 @@ interface Connector {
 
     val info: ConnectorInfo
 
-    /** Last known status snapshot; call suspend [status] to refresh from storage/network. */
+    /** Current status, refreshed by [status]. */
     val status: ConnectorStatus
 
     /** Returns the latest status without side effects where possible. */
     suspend fun status(): ConnectorStatus
 
-    /** Returns non-secret default/current field values to pre-fill the configuration form. */
     suspend fun currentFieldValues(): Map<String, String> = emptyMap()
 
-    /** Optional 1-click browser OAuth entry point; returns null if not applicable. */
     suspend fun startOneClickOAuth(openUrl: (String) -> Unit): ConnectorResult? = null
 
     /** Tests the connector's credentials and endpoint. */

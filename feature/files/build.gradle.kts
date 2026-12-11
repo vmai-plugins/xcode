@@ -7,6 +7,8 @@ android {
 }
 
 dependencies {
+    implementation(projects.core.connectors)
+    implementation(projects.core.project)
     implementation(projects.core.sftp)
     implementation(projects.core.ssh)
     implementation(libs.androidx.activity.compose)

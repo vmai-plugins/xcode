@@ -47,9 +47,6 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import digital.vmstudio.code.core.common.error.VmError
 import digital.vmstudio.code.core.common.result.VmResult
-import digital.vmstudio.code.core.ssh.repository.ServerRepository
-import digital.vmstudio.code.core.ssh.selection.ServerSelectionResolver
-import digital.vmstudio.code.core.project.VmProjectHubClient
 import digital.vmstudio.code.core.sftp.fs.RemoteFileSystem
 import digital.vmstudio.code.core.sftp.model.RemoteFileType
 import digital.vmstudio.code.core.sftp.model.RemoteListingOptions
@@ -59,7 +56,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -76,9 +72,6 @@ data class FolderPickerState(
 @HiltViewModel
 class FolderPickerViewModel @Inject constructor(
     private val remoteFileSystem: RemoteFileSystem,
-    private val projectHubClient: VmProjectHubClient,
-    private val serverRepository: ServerRepository,
-    private val serverSelectionResolver: ServerSelectionResolver,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(FolderPickerState())
@@ -95,20 +88,9 @@ class FolderPickerViewModel @Inject constructor(
         val initialTarget = path.ifBlank { "/" }
         _state.update { it.copy(path = initialTarget, isLoading = true, error = null) }
         loading = viewModelScope.launch {
-            val activeServers = serverRepository.servers.first()
-            val effectiveServerId = serverSelectionResolver
-                .select(
-                    servers = activeServers,
-                    requestedServerId = serverId,
-                    path = initialTarget,
-                )
-                .server
-                ?.id
-                ?: serverId
-
             val target = if (path.isBlank()) {
                 val home = withTimeoutOrNull(4_000L) {
-                    (remoteFileSystem.homeDirectory(effectiveServerId) as? VmResult.Success)?.value
+                    (remoteFileSystem.homeDirectory(serverId) as? VmResult.Success)?.value
                 }
                 home ?: "/"
             } else path
@@ -118,7 +100,7 @@ class FolderPickerViewModel @Inject constructor(
             // 1. Try SFTP directly with extended 8s timeout for mobile networks
             val listOutcome = withTimeoutOrNull(8_000L) {
                 remoteFileSystem.list(
-                    effectiveServerId,
+                    serverId,
                     target,
                     RemoteListingOptions(showHidden = true),
                 )
@@ -134,23 +116,6 @@ class FolderPickerViewModel @Inject constructor(
                     isLoading = false,
                 )
                 return@launch
-            }
-
-            // 2. Seamless fallback to X-Brain REST /fs/list for Linux VPS paths
-            if (target == "/" || target.startsWith("/root") || target.startsWith("/home") || target.startsWith("/var") || target.startsWith("/opt")) {
-                when (val restOutcome = projectHubClient.listWorkspace(target)) {
-                    is VmResult.Success -> {
-                        _state.value = FolderPickerState(
-                            path = target,
-                            folders = restOutcome.value,
-                            isLoading = false,
-                        )
-                        return@launch
-                    }
-                    is VmResult.Failure -> {
-                        // proceed to timeout/error state below
-                    }
-                }
             }
 
             if (listOutcome == null) {

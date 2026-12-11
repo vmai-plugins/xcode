@@ -20,6 +20,8 @@ data class AiProviderHealth(
     val freeModels: Set<String> = emptySet(),
     /** What to do about it when [isAvailable] or [isAuthenticated] is false. */
     val diagnosis: String? = null,
+    /** Distinct model IDs advertised by the catalog for each specialty. */
+    val specialtyModelCounts: Map<String, Int> = emptyMap(),
 )
 
 /**

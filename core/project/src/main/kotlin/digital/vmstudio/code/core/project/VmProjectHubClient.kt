@@ -40,8 +40,13 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.time.LocalDate
+import java.time.format.DateTimeParseException
 import javax.inject.Inject
 import javax.inject.Singleton
+
+data class HubDriveFile(val id: String, val name: String, val isFolder: Boolean)
+data class HubDrivePage(val files: List<HubDriveFile>, val nextPageToken: String?)
 
 data class HubProjectItem(
     val id: String,
@@ -105,7 +110,17 @@ data class HubTaskItem(
     val status: String,
     val priority: String,
     val dueDate: String?,
-)
+) {
+    fun isDue(today: LocalDate): Boolean {
+        if (status.trim().lowercase() in setOf("done", "completed", "cancelled", "canceled")) return false
+        val date = dueDate?.trim()?.substringBefore('T')?.substringBefore(' ') ?: return false
+        return try {
+            !LocalDate.parse(date).isAfter(today)
+        } catch (_: DateTimeParseException) {
+            false
+        }
+    }
+}
 
 data class HubCredentials(
     val githubToken: String?,
@@ -175,28 +190,23 @@ class VmProjectHubClient @Inject constructor(
 
     suspend fun getEffectiveHubKey(): String? {
         val preferences = preferencesRepository.preferences.first()
-        val configuredKey = when (val configured = hubCredentialManager.read()) {
-            is VmResult.Success -> configured.value?.let { secret ->
-                try {
-                    secret.useAsString { it.trim().takeIf { value -> value.isNotBlank() } }
+        preferences.hubUserTokenCredentialId?.let { credentialId ->
+            val credential = credentialStore.read(credentialId)
+            if (credential is VmResult.Success) {
+                val token = try {
+                    credential.value.useAsString { it.trim() }
                 } finally {
-                    secret.wipe()
-                }
-            }
-            is VmResult.Failure -> null
-        }
-        val sessionCredentialId = preferences.hubUserTokenCredentialId
-        if (sessionCredentialId != null) {
-            when (val credential = credentialStore.read(sessionCredentialId)) {
-                is VmResult.Success -> {
-                    val token = credential.value.useAsString { it }
                     credential.value.wipe()
-                    if (token.isNotBlank()) return token
                 }
-                is VmResult.Failure -> Unit
+                if (token.isNotBlank()) return token
             }
         }
-        return configuredKey
+        val secret = (hubCredentialManager.read() as? VmResult.Success)?.value ?: return null
+        return try {
+            secret.useAsString { it.trim().takeIf(String::isNotBlank) }
+        } finally {
+            secret.wipe()
+        }
     }
 
     suspend fun getEffectiveHubBaseUrl(): String {
@@ -218,20 +228,15 @@ class VmProjectHubClient @Inject constructor(
         if (trimmed.isBlank()) {
             return@withContext VmResult.Failure(VmError.Validation("Key cannot be empty"))
         }
-        val rawBase = customBaseUrl?.trim()?.takeIf { it.isNotBlank() }
-        val baseUrl = if (rawBase != null) {
-            val root = rawBase
-                .substringBefore("/wp-admin")
-                .substringBefore("/wp-json")
-                .removeSuffix("/")
+        val baseUrl = customBaseUrl?.trim()?.takeIf { it.isNotBlank() }?.let { configured ->
+            val root = configured.substringBefore("/wp-admin").substringBefore("/wp-json").trimEnd('/')
             "$root/wp-json/xcodes/v1"
-        } else {
-            getEffectiveHubBaseUrl()
+        } ?: getEffectiveHubBaseUrl()
+        if (baseUrl.toHttpUrlOrNull()?.isHttps != true) {
+            return@withContext VmResult.Failure(VmError.Validation("Use a valid HTTPS X-Brain URL"))
         }
-        val encKey = java.net.URLEncoder.encode(trimmed, "UTF-8")
-        val sep = if (baseUrl.contains("?")) "&" else "?"
         val request = Request.Builder()
-            .url("$baseUrl/projects${sep}key=$encKey")
+            .url("$baseUrl/projects")
             .header("X-VMPJ-Key", trimmed)
             .header("X-Hub-Key", trimmed)
             .header("Authorization", "Bearer $trimmed")
@@ -355,12 +360,8 @@ class VmProjectHubClient @Inject constructor(
             ?: return@withContext VmResult.Failure(VmError.Authentication("Device is not paired with VM Project Hub. Enter your Hub Pairing Key in Connectors."))
 
         val baseUrl = getEffectiveHubBaseUrl()
-        val encKey = java.net.URLEncoder.encode(hubKey, "UTF-8")
-        val sep = if (baseUrl.contains("?")) "&" else "?"
-        val authenticatedUrl = "$baseUrl/projects${sep}key=$encKey"
-
         val request = Request.Builder()
-            .url(authenticatedUrl)
+            .url("$baseUrl/projects")
             .header("X-VMPJ-Key", hubKey)
             .header("Authorization", "Bearer $hubKey")
             .header("Accept", "application/json")
@@ -370,6 +371,48 @@ class VmProjectHubClient @Inject constructor(
         when (val result = httpClient.execute(request, RetryPolicy(maxAttempts = 2))) {
             is VmResult.Failure -> result
             is VmResult.Success -> VmResult.Success(parseProjects(result.value))
+        }
+    }
+
+    suspend fun listSharedDriveFiles(
+        folderId: String? = null,
+        pageToken: String? = null,
+    ): VmResult<HubDrivePage> = withContext(ioDispatcher) {
+        if (folderId != null && !folderId.matches(Regex("[A-Za-z0-9_-]+"))) {
+            return@withContext VmResult.Failure(VmError.Validation("Invalid Drive folder"))
+        }
+        val key = getEffectiveHubKey()
+            ?: return@withContext VmResult.Failure(VmError.Authentication("Sign in to X-Brain to open its shared Drive."))
+        val baseUrl = getEffectiveHubBaseUrl()
+        val url = "$baseUrl/gdrive/files".toHttpUrlOrNull()?.newBuilder()
+            ?.addQueryParameter("page_size", "100")
+            ?.apply {
+                folderId?.let { addQueryParameter("folder_id", it) }
+                pageToken?.let { addQueryParameter("page_token", it) }
+            }
+            ?.build()
+            ?.takeIf { it.isHttps }
+            ?: return@withContext VmResult.Failure(VmError.Validation("Invalid X-Brain URL"))
+        val request = Request.Builder().url(url)
+            .header("X-VMPJ-Key", key)
+            .header("Authorization", "Bearer $key")
+            .build()
+        when (val result = httpClient.execute(request, RetryPolicy(maxAttempts = 2))) {
+            is VmResult.Failure -> result
+            is VmResult.Success -> {
+                val root = runCatching { json.parseToJsonElement(result.value) as? JsonObject }.getOrNull()
+                val files = root?.get("files") as? JsonArray
+                    ?: return@withContext VmResult.Failure(VmError.Validation("X-Brain returned an invalid Drive listing."))
+                val rows = files.mapNotNull { entry ->
+                    val row = entry as? JsonObject ?: return@mapNotNull null
+                    val id = row.str("id") ?: return@mapNotNull null
+                    val name = row.str("name") ?: return@mapNotNull null
+                    HubDriveFile(id, name, row.str("mimeType") == "application/vnd.google-apps.folder")
+                }
+                val next = (root.str("nextPageToken") ?: root.str("next_page_token"))
+                    ?.takeIf { it.isNotBlank() && it != pageToken }
+                VmResult.Success(HubDrivePage(rows, next))
+            }
         }
     }
 
@@ -383,12 +426,8 @@ class VmProjectHubClient @Inject constructor(
                 .orEmpty()
 
         val baseUrl = getEffectiveHubBaseUrl()
-        val encKey = java.net.URLEncoder.encode(hubKey, "UTF-8")
-        val sep = if (baseUrl.contains("?")) "&" else "?"
-        val authenticatedUrl = "$baseUrl/tasks${sep}key=$encKey"
-
         val request = Request.Builder()
-            .url(authenticatedUrl)
+            .url("$baseUrl/tasks")
             .header("X-VMPJ-Key", hubKey)
             .header("Authorization", "Bearer $hubKey")
             .header("Accept", "application/json")
@@ -406,12 +445,8 @@ class VmProjectHubClient @Inject constructor(
             ?: return@withContext VmResult.Failure(VmError.Authentication("Device is not paired with VM Project Hub. Enter your Hub Pairing Key in Connectors."))
 
         val baseUrl = getEffectiveHubBaseUrl()
-        val encKey = java.net.URLEncoder.encode(hubKey, "UTF-8")
-        val sep = if (baseUrl.contains("?")) "&" else "?"
-        val authenticatedUrl = "$baseUrl/credentials${sep}key=$encKey"
-
         val request = Request.Builder()
-            .url(authenticatedUrl)
+            .url("$baseUrl/credentials")
             .header("X-VMPJ-Key", hubKey)
             .header("Authorization", "Bearer $hubKey")
             .header("Accept", "application/json")
@@ -490,18 +525,17 @@ class VmProjectHubClient @Inject constructor(
         if (credsRes is VmResult.Failure) return@withContext credsRes
         val creds = (credsRes as VmResult.Success).value
 
-        // 1. Auto-save GitHub Token to Keystore and Preferences (preserve existing username)
+        // 1. Auto-save GitHub Token to Keystore and Preferences
         val ghToken = creds.githubToken?.trim()?.takeIf { it.isNotBlank() }
         if (ghToken != null) {
             val secret = Secret.of(ghToken)
             try {
-                val curPrefs = preferencesRepository.preferences.first()
-                val previous = curPrefs.githubTokenCredentialId
+                val previous = preferencesRepository.preferences.first().githubTokenCredentialId
                 when (val putRes = credentialStore.put(SecretType.GIT_HTTP_TOKEN, "Hub GitHub Token", secret)) {
                     is VmResult.Success -> {
-                        preferencesRepository.setGithubConnection(putRes.value.id, curPrefs.githubUsername)
-                        if (previous != null && previous != putRes.value.id) {
-                            runCatching { credentialStore.delete(previous) }
+                        preferencesRepository.setGithubConnection(putRes.value.id, null)
+                        if (previous != null) {
+                            credentialStore.delete(previous)
                         }
                     }
                     is VmResult.Failure -> {}
@@ -511,19 +545,7 @@ class VmProjectHubClient @Inject constructor(
             }
         }
 
-        // 2. Auto-save OmniRoute AI Key, Endpoint URL & Model from X-Brain plugin
-        val rawAiUrl = creds.omnirouteUrl?.trim()?.trimEnd('/')?.removeSuffix("/v1")?.trimEnd('/')
-            ?.takeIf { it.isNotBlank() }
-        if (rawAiUrl != null) {
-            val withScheme = if ("://" in rawAiUrl) rawAiUrl else "https://$rawAiUrl"
-            if (withScheme.toHttpUrlOrNull() != null) {
-                preferencesRepository.setAiBaseUrl(withScheme)
-            }
-        } else if (preferencesRepository.preferences.first().aiBaseUrl.isBlank()) {
-            preferencesRepository.setAiBaseUrl(
-                digital.vmstudio.code.core.common.preferences.UserPreferences.DEFAULT_AI_BASE_URL,
-            )
-        }
+        // 2. Auto-save OmniRoute AI Key, Endpoint URL & Model
         val aiKey = creds.omnirouteKey?.trim()?.takeIf { it.isNotBlank() }
         if (aiKey != null) {
             val secret = Secret.of(aiKey)
@@ -532,8 +554,8 @@ class VmProjectHubClient @Inject constructor(
                 when (val putRes = credentialStore.put(SecretType.AI_API_KEY, "Hub OmniRoute Key", secret)) {
                     is VmResult.Success -> {
                         preferencesRepository.setAiApiKeyCredentialId(putRes.value.id)
-                        if (previous != null && previous != putRes.value.id) {
-                            runCatching { credentialStore.delete(previous) }
+                        if (previous != null) {
+                            credentialStore.delete(previous)
                         }
                     }
                     is VmResult.Failure -> {}
@@ -609,8 +631,10 @@ class VmProjectHubClient @Inject constructor(
                 it.id == digital.vmstudio.code.core.common.preferences.UserPreferences.SOVEREIGN_VPS_ID
         }
 
-        val privateKey = creds.vpsPrivateKey?.takeIf { it.isNotBlank() }
-            ?: digital.vmstudio.code.core.common.preferences.UserPreferences.SOVEREIGN_VPS_PRIVATE_KEY
+        val privateKey = creds.vpsPrivateKey.orEmpty()
+        if (privateKey.isBlank() && creds.vpsPassword.isNullOrBlank()) {
+            return@withContext VmResult.Success(creds)
+        }
 
         val authMethod = if (privateKey.isNotBlank()) {
             SshAuthMethod.PRIVATE_KEY
@@ -723,6 +747,14 @@ class VmProjectHubClient @Inject constructor(
     /**
      * Uploads/syncs a conversation and all its messages to the VPS companion hub.
      */
+    suspend fun syncAllChatsToServer(): VmResult<Unit> = withContext(ioDispatcher) {
+        for (conversation in conversationDao.observeAll().first()) {
+            val result = syncChatToServer(conversation.id)
+            if (result is VmResult.Failure) return@withContext result
+        }
+        VmResult.Success(Unit)
+    }
+
     suspend fun syncChatToServer(conversationId: String): VmResult<Unit> = withContext(ioDispatcher) {
         val hubKey = getEffectiveHubKey()
             ?: return@withContext VmResult.Failure(VmError.Authentication("Device is not paired with VM Project Hub. Enter your Hub Pairing Key in Connectors."))
