@@ -54,18 +54,10 @@ class UserPreferencesRepository @Inject constructor(
         .map { it.toUserPreferences() }
         .distinctUntilChanged()
 
-    /** Clears values written by older builds that silently selected a private gateway or enabled tools. */
+    /** Keeps saved gateway settings and repairs URLs cleared by older versions. */
     suspend fun migrateLegacyAiDefaults() = store.edit { prefs ->
-        if (prefs[Keys.AI_BASE_URL] == UserPreferences.DEFAULT_AI_BASE_URL ||
-            prefs[Keys.AI_BASE_URL] == "https://ai.vmstudio.digital"
-        ) {
-            prefs.remove(Keys.AI_BASE_URL)
-        }
-        if (prefs[Keys.AI_MODEL] == "auto/best-coding") {
-            prefs.remove(Keys.AI_MODEL)
-        }
-        if (prefs[Keys.AI_TOOLS_ENABLED] == true && prefs[Keys.AI_BASE_URL] == null) {
-            prefs[Keys.AI_TOOLS_ENABLED] = false
+        if (prefs[Keys.AI_BASE_URL]?.isBlank() == true) {
+            prefs[Keys.AI_BASE_URL] = UserPreferences.DEFAULT_AI_BASE_URL
         }
     }
 
@@ -146,6 +138,11 @@ class UserPreferencesRepository @Inject constructor(
         } else {
             it[Keys.AI_API_KEY_CREDENTIAL] = credentialId
         }
+    }
+
+    suspend fun setAiGateway(baseUrl: String, credentialId: String) = edit {
+        it[Keys.AI_BASE_URL] = baseUrl
+        it[Keys.AI_API_KEY_CREDENTIAL] = credentialId
     }
 
     suspend fun setAiBaseUrl(baseUrl: String) = edit {
@@ -287,7 +284,7 @@ class UserPreferencesRepository @Inject constructor(
             hasSignedIn = this[Keys.HAS_SIGNED_IN] ?: defaults.hasSignedIn,
             confirmDestructiveCommands = this[Keys.CONFIRM_DESTRUCTIVE] ?: defaults.confirmDestructiveCommands,
             aiProviderId = UserPreferences.PROVIDER_OMNIROUTE,
-            aiBaseUrl = this[Keys.AI_BASE_URL] ?: defaults.aiBaseUrl,
+            aiBaseUrl = this[Keys.AI_BASE_URL]?.takeIf { it.isNotBlank() } ?: defaults.aiBaseUrl,
             aiApiKeyCredentialId = this[Keys.AI_API_KEY_CREDENTIAL],
             aiSelectedModelId = this[Keys.AI_MODEL] ?: defaults.aiSelectedModelId,
             aiAvailableModelIds = parseModelIds(this[Keys.AI_MODELS]).ifEmpty { defaults.aiAvailableModelIds },

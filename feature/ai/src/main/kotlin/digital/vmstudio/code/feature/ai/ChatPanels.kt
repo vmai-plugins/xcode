@@ -18,7 +18,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Dns
@@ -54,7 +53,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import digital.vmstudio.code.core.ai.background.BackgroundRun
-import digital.vmstudio.code.core.ai.provider.AiProviderKind
 import digital.vmstudio.code.core.ui.component.VmButton
 import digital.vmstudio.code.core.ui.component.VmButtonStyle
 import digital.vmstudio.code.core.ui.component.VmDialog
@@ -377,94 +375,43 @@ internal fun EmptyChatHero(
     }
 }
 
-/**
- * Shown only when the chosen backend cannot run, naming that backend and the fix.
- * When everything works it is absent: status belongs in the conversation, not in
- * a permanent bar.
- */
 @Composable
-internal fun HealthBanner(
+internal fun GatewayStatus(
     state: AgentChatUiState,
     onRetry: () -> Unit,
     onOpenSettings: () -> Unit,
-    onPickModel: (String) -> Unit,
-    modifier: Modifier = Modifier,
 ) {
-    val health = state.health
-    var isDismissed by remember(health) { mutableStateOf(false) }
-    if (state.isCheckingHealth || health == null || isDismissed) return
+    val health = state.health ?: return
     if (health.isAvailable && health.isAuthenticated) return
 
-    val isGateway = health.kind == AiProviderKind.OMNIROUTE
-    val title = when {
-        isGateway -> "OmniRoute isn't connected"
-        !health.isAvailable -> "Claude Code isn't installed on this server"
-        else -> "Claude Code isn't signed in on this server"
+    var showDetails by remember { mutableStateOf(false) }
+    androidx.compose.material3.TextButton(onClick = { showDetails = true }) {
+        Icon(
+            imageVector = Icons.Default.WarningAmber,
+            contentDescription = null,
+            tint = VmTheme.colors.warning,
+            modifier = Modifier.size(16.dp),
+        )
+        Text("Gateway status", modifier = Modifier.padding(start = 6.dp))
     }
-    val hint = when {
-        isGateway -> "Set your gateway URL and key in Settings, or pick another model."
-        !health.isAvailable -> "Install it with: npm install -g @anthropic-ai/claude-code, " +
-            "or pick an OmniRoute model."
-        else -> "Run \"claude auth login\" on the server, or pick an OmniRoute model."
-    }
-
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = VmTheme.spacing.md, vertical = VmTheme.spacing.xs),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-    ) {
-        Column(
-            modifier = Modifier.padding(VmTheme.spacing.md),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Default.WarningAmber,
-                    contentDescription = null,
-                    tint = VmTheme.colors.warning,
-                    modifier = Modifier.size(18.dp),
-                )
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(start = 8.dp),
-                )
-                IconButton(onClick = { isDismissed = true }, modifier = Modifier.size(28.dp)) {
-                    Icon(Icons.Default.Close, contentDescription = "Dismiss", modifier = Modifier.size(16.dp))
-                }
-            }
-            Text(
-                text = health.diagnosis ?: hint,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (health.diagnosis != null) {
-                Text(
-                    text = hint,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(VmTheme.spacing.sm)) {
-                VmButton(text = "Check again", onClick = onRetry, style = VmButtonStyle.Secondary)
-                if (isGateway) {
-                    VmButton(text = "Open Settings", onClick = onOpenSettings, style = VmButtonStyle.Tertiary)
-                }
-                // Claude Code missing but the free gateway is ready: one tap instead of hunting the picker.
-                val gatewayModel = state.omniModels.ids.firstOrNull()
-                if (!isGateway && gatewayModel != null) {
-                    VmButton(
-                        text = "Use OmniRoute",
-                        onClick = { onPickModel(gatewayModel) },
-                        style = VmButtonStyle.Tertiary,
-                    )
-                }
-            }
-        }
+    if (showDetails) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showDetails = false },
+            title = { Text("OmniRoute connection") },
+            text = { Text(health.diagnosis ?: "Check the gateway address and API key in Settings.") },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    showDetails = false
+                    onOpenSettings()
+                }) { Text("Gateway settings") }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    showDetails = false
+                    onRetry()
+                }) { Text("Retry") }
+            },
+        )
     }
 }
 

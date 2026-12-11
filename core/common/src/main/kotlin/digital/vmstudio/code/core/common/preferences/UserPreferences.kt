@@ -142,8 +142,8 @@ data class UserPreferences(
         const val SOVEREIGN_VPS_USER = "root"
         const val SOVEREIGN_VPS_PORT = 22
         const val DEFAULT_EVOLUTION_API_BASE_URL = "https://wa.vmstudio.digital"
-        /** No gateway is contacted until the user configures one. */
-        const val DEFAULT_AI_BASE_URL = ""
+        /** Gateway address only. Authentication still requires a stored API key. */
+        const val DEFAULT_AI_BASE_URL = "https://ai.vmstudio.digital"
         const val DEFAULT_AI_MODEL_ID = ""
         val DEFAULT_FREE_AI_MODELS = setOf(
             "auto/coding:free",

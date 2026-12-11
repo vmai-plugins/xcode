@@ -535,6 +535,7 @@ private fun AgentChat(
         onNavigateBack = { navController.popBackStack() },
         onOpenMenu = onOpenMenu,
         onOpenSettings = { navController.navigate(VmDestination.Settings.route) },
+        onOpenGatewaySettings = { navController.navigate(VmDestination.SettingsAi.route) },
         onOpenConnectors = { navController.navigate(VmDestination.Connectors.route) },
         onWatchBackgroundRuns = startWatchingRuns,
         onOpenDiff = { serverId, filePath ->
