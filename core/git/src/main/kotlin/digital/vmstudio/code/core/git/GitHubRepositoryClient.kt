@@ -470,6 +470,20 @@ class GitHubRepositoryClient @Inject constructor(
         content: String,
         commitMessage: String,
         branch: String? = null,
+    ): VmResult<Unit> = putFileContent(
+        repoFullName,
+        path,
+        content.toByteArray(StandardCharsets.UTF_8),
+        commitMessage,
+        branch,
+    )
+
+    private suspend fun putFileContent(
+        repoFullName: String,
+        path: String,
+        content: ByteArray,
+        commitMessage: String,
+        branch: String?,
     ): VmResult<Unit> {
         val cleanPath = path.trim().removePrefix("/")
         if (cleanPath.isEmpty()) {
@@ -530,10 +544,7 @@ class GitHubRepositoryClient @Inject constructor(
                 }
             }
 
-            val encodedContent = android.util.Base64.encodeToString(
-                content.toByteArray(StandardCharsets.UTF_8),
-                android.util.Base64.NO_WRAP,
-            )
+            val encodedContent = android.util.Base64.encodeToString(content, android.util.Base64.NO_WRAP)
             val bodyJson = org.json.JSONObject().apply {
                 put("message", commitMessage)
                 put("content", encodedContent)
@@ -1104,6 +1115,10 @@ class GitHubRepositoryClient @Inject constructor(
                         stagingDir.deleteRecursively()
                     }
 
+                    // The fallback copy can assign new modification times after extraction.
+                    for (relativePath in indexJson.keys().asSequence().toList()) {
+                        indexJson.put(relativePath, File(destinationDirectory, relativePath).lastModified())
+                    }
                     val indexFile = File(destinationDirectory, ".github_index.json")
                     indexFile.writeText(indexJson.toString())
 
@@ -1305,8 +1320,15 @@ class GitHubRepositoryClient @Inject constructor(
                     for ((idx, change) in changes.withIndex()) {
                         onProgress("Uploading file ${idx + 1}/${changes.size}: ${change.relativePath}")
                         if (change.type == LocalFileChange.ChangeType.DELETED) {
-                            uploadError = VmError.Unexpected(summary = "Deletion detected; using contents API fallback")
-                            break
+                            treeArray.put(
+                                org.json.JSONObject().apply {
+                                    put("path", change.relativePath)
+                                    put("mode", "100644")
+                                    put("type", "blob")
+                                    put("sha", org.json.JSONObject.NULL)
+                                },
+                            )
+                            continue
                         }
 
                         val fileBytes = change.file?.readBytes() ?: ByteArray(0)
@@ -1409,9 +1431,7 @@ class GitHubRepositoryClient @Inject constructor(
                                     is VmResult.Success -> {
                                         committedSha = newCommitSha
                                     }
-                                    is VmResult.Failure -> {
-                                        // fall back to Contents API
-                                    }
+                                    is VmResult.Failure -> return patchResp
                                 }
                             }
                         }
@@ -1421,10 +1441,13 @@ class GitHubRepositoryClient @Inject constructor(
 
             // Fallback: File-by-file contents API
             if (committedSha == null) {
+                if (changes.any { it.type == LocalFileChange.ChangeType.DELETED }) {
+                    return VmResult.Failure(VmError.Network(summary = "Could not commit deletions atomically on GitHub"))
+                }
                 onProgress("Syncing ${changes.size} file(s) via GitHub Contents API...")
                 for ((idx, change) in changes.withIndex()) {
                     onProgress("Syncing ${idx + 1}/${changes.size}: ${change.relativePath}")
-                    val content = change.file?.readText() ?: ""
+                    val content = requireNotNull(change.file).readBytes()
                     val fileCommitMsg = "$commitMessage (${change.relativePath})"
                     when (val putRes = putFileContent(repoFullName, change.relativePath, content, fileCommitMsg, targetBranch)) {
                         is VmResult.Failure -> return putRes

@@ -10,8 +10,8 @@ import digital.vmstudio.code.core.ssh.model.Server
 import digital.vmstudio.code.core.ssh.model.ServerField
 import digital.vmstudio.code.core.ssh.repository.ServerRepository
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.mockk
-import io.mockk.verify
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -173,7 +173,7 @@ class ServerEditViewModelTest {
         viewModel.setHost("invalid host with spaces")
         viewModel.testConnection()
 
-        verify(exactly = 0) { serverRepository.save(any()) }
+        coVerify(exactly = 0) { serverRepository.save(any()) }
 
         assertTrue(viewModel.uiState.value.showValidation)
         assertNotNull(viewModel.uiState.value.validation[ServerField.HOST])
@@ -198,8 +198,8 @@ class ServerEditViewModelTest {
 
         viewModel.testConnection()
 
-        verify(exactly = 1) { serverRepository.save(any()) }
-        verify(exactly = 1) { connectionManager.reconnect("srv-1") }
+        coVerify(exactly = 1) { serverRepository.save(any()) }
+        coVerify(exactly = 1) { connectionManager.reconnect("srv-1") }
 
         assertFalse(viewModel.uiState.value.isTesting)
     }
@@ -226,7 +226,7 @@ class ServerEditViewModelTest {
 
         viewModel.testConnection()
 
-        verify(exactly = 0) { serverRepository.delete(any()) }
+        coVerify(exactly = 0) { serverRepository.delete(any()) }
         assertEquals("srv-existing", viewModel.uiState.value.draft.id)
     }
 
@@ -238,8 +238,8 @@ class ServerEditViewModelTest {
 
         viewModel.testConnection()
 
-        verify(exactly = 1) { serverRepository.save(any()) }
-        verify(exactly = 0) { connectionManager.reconnect(any()) }
+        coVerify(exactly = 1) { serverRepository.save(any()) }
+        coVerify(exactly = 0) { connectionManager.reconnect(any()) }
 
         assertFalse(viewModel.uiState.value.isTesting)
         assertNotNull(viewModel.uiState.value.saveError)
@@ -268,7 +268,7 @@ class ServerEditViewModelTest {
 
         viewModel.testConnection()
 
-        verify(exactly = 1) { serverRepository.delete("srv-new") }
+        coVerify(exactly = 1) { serverRepository.delete("srv-new") }
         assertFalse(viewModel.uiState.value.isTesting)
         assertNotNull(viewModel.uiState.value.saveError)
         assertNull(viewModel.uiState.value.draft.id)
@@ -279,7 +279,7 @@ class ServerEditViewModelTest {
         viewModel.setHost("not a host")
         viewModel.save()
 
-        verify(exactly = 0) { serverRepository.save(any()) }
+        coVerify(exactly = 0) { serverRepository.save(any()) }
         assertTrue(viewModel.uiState.value.showValidation)
         assertFalse(viewModel.uiState.value.isSaving)
     }
@@ -303,8 +303,8 @@ class ServerEditViewModelTest {
 
         viewModel.save()
 
-        verify(exactly = 1) { serverRepository.save(any()) }
-        verify(exactly = 1) { connectionManager.disconnect("srv-1") }
+        coVerify(exactly = 1) { serverRepository.save(any()) }
+        coVerify(exactly = 1) { connectionManager.disconnect("srv-1") }
 
         assertFalse(viewModel.uiState.value.isSaving)
         assertNull(viewModel.uiState.value.saveError)
@@ -319,7 +319,7 @@ class ServerEditViewModelTest {
 
         viewModel.save()
 
-        verify(exactly = 1) { serverRepository.save(any()) }
+        coVerify(exactly = 1) { serverRepository.save(any()) }
         assertFalse(viewModel.uiState.value.isSaving)
         assertNotNull(viewModel.uiState.value.saveError)
         assertEquals("save failed", viewModel.uiState.value.saveError?.summary)
