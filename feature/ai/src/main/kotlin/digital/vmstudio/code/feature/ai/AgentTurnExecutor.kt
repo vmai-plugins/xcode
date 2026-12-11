@@ -169,11 +169,7 @@ class AgentTurnExecutor @Inject constructor(
                 }
             }
 
-            val fileMentions = Regex("""@file:\s*([^\s]+)""")
-                .findAll(resolvedPrompt)
-                .map { it.groupValues[1] }
-                .distinct()
-                .toList()
+            val fileMentions = composerFileMentions(request.resolvedPrompt)
             if (fileMentions.isNotEmpty() && workDir.isNotBlank()) {
                 val fileSnippets = mutableListOf<String>()
                 val githubInfo = GitHubPaths.parseWorkspacePath(workDir)
@@ -202,12 +198,12 @@ class AgentTurnExecutor @Inject constructor(
                 }
             }
 
-            val mentionMatches = Regex("""@"([^"]+)"|@([a-zA-Z0-9_\-\./]+)""").findAll(resolvedPrompt)
+            val mentionMatches = Regex("""(?<![\w@])@"([^"]+)"|(?<![\w@])@([a-zA-Z0-9_\-\./]+)""").findAll(request.resolvedPrompt)
             val candidateTokens = mentionMatches
                 .map { it.groupValues[1].ifEmpty { it.groupValues[2] } }
                 .distinct()
                 .filterNot { token ->
-                    token.startsWith("file:") ||
+                    token.equals("file", ignoreCase = true) ||
                         token.equals("git-diff", ignoreCase = true) ||
                         token.equals("terminal", ignoreCase = true)
                 }
@@ -237,17 +233,17 @@ class AgentTurnExecutor @Inject constructor(
                 } else null
             }.distinctBy { it.fullName.lowercase() }
 
-            val isSwarmRequested = resolvedPrompt.contains("@swarm", ignoreCase = true)
-            val isWebSearchRequested = resolvedPrompt.contains("@web", ignoreCase = true)
+            val isSwarmRequested = candidateTokens.any { it.equals("swarm", ignoreCase = true) }
+            val isWebSearchRequested = candidateTokens.any { it.equals("web", ignoreCase = true) }
             val requestedRoles = buildList {
-                if (resolvedPrompt.contains("@architect", ignoreCase = true)) add("Architect (System Design)")
-                if (resolvedPrompt.contains("@research", ignoreCase = true) || resolvedPrompt.contains("@explorer", ignoreCase = true)) add("Researcher (Codebase & Symbols)")
-                if (resolvedPrompt.contains("@coder", ignoreCase = true) || resolvedPrompt.contains("@developer", ignoreCase = true)) add("Developer (Implementation)")
-                if (resolvedPrompt.contains("@security", ignoreCase = true) || resolvedPrompt.contains("@auditor", ignoreCase = true)) add("Auditor (Security & Vulnerabilities)")
-                if (resolvedPrompt.contains("@tester", ignoreCase = true) || resolvedPrompt.contains("@qa", ignoreCase = true)) add("Tester (QA & Edge Cases)")
-                if (resolvedPrompt.contains("@frontend", ignoreCase = true)) add("Frontend (UI/Web/Compose)")
-                if (resolvedPrompt.contains("@backend", ignoreCase = true)) add("Backend (APIs/Databases)")
-                if (resolvedPrompt.contains("@reviewer", ignoreCase = true)) add("Reviewer (Diff Audit/QA)")
+                if (candidateTokens.any { it.equals("architect", ignoreCase = true) }) add("Architect (System Design)")
+                if (candidateTokens.any { it.equals("research", ignoreCase = true) } || candidateTokens.any { it.equals("explorer", ignoreCase = true) }) add("Researcher (Codebase & Symbols)")
+                if (candidateTokens.any { it.equals("coder", ignoreCase = true) } || candidateTokens.any { it.equals("developer", ignoreCase = true) }) add("Developer (Implementation)")
+                if (candidateTokens.any { it.equals("security", ignoreCase = true) } || candidateTokens.any { it.equals("auditor", ignoreCase = true) }) add("Auditor (Security & Vulnerabilities)")
+                if (candidateTokens.any { it.equals("tester", ignoreCase = true) } || candidateTokens.any { it.equals("qa", ignoreCase = true) }) add("Tester (QA & Edge Cases)")
+                if (candidateTokens.any { it.equals("frontend", ignoreCase = true) }) add("Frontend (UI/Web/Compose)")
+                if (candidateTokens.any { it.equals("backend", ignoreCase = true) }) add("Backend (APIs/Databases)")
+                if (candidateTokens.any { it.equals("reviewer", ignoreCase = true) }) add("Reviewer (Diff Audit/QA)")
             }
 
             if (matchedProjects.isNotEmpty() || matchedRepos.isNotEmpty() || isSwarmRequested || isWebSearchRequested || requestedRoles.isNotEmpty()) {

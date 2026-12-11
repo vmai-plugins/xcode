@@ -310,7 +310,7 @@ fun AgentChatScreen(
             onRefresh = { viewModel.loadGithubFileTree(githubRepoFullName) },
             onSelectFile = { path ->
                 val cur = composerTextState.text
-                composerTextState.text = if (cur.isBlank()) "@file: $path " else "$cur @file: $path "
+                composerTextState.text = insertComposerMention(cur, formatComposerFileMention(path))
             },
             onDismiss = { showGithubTreeSheet = false },
         )

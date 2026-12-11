@@ -2,6 +2,8 @@ package digital.vmstudio.code.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -27,6 +29,8 @@ import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.MoreVert
@@ -35,6 +39,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -60,6 +65,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -76,12 +83,18 @@ import digital.vmstudio.code.feature.ai.ConversationAction
 import digital.vmstudio.code.feature.ai.ConversationActionDialogs
 import digital.vmstudio.code.feature.ai.ConversationMenu
 import digital.vmstudio.code.feature.ai.ConversationSummary
+import digital.vmstudio.code.feature.ai.ConversationWorkspace
 import digital.vmstudio.code.navigation.VmDestination
 import digital.vmstudio.code.navigation.VmNavHost
 import digital.vmstudio.code.navigation.navigateToNewChat
 import kotlinx.coroutines.launch
 
-private const val DRAWER_RECENT_CHATS = 50
+private enum class DrawerChatFilter(val label: String) {
+    ALL("All chats"),
+    ACTIVE("Active"),
+    LOCAL("Local"),
+    REMOTE("Remote"),
+}
 
 @Composable
 fun VmApp(
@@ -394,6 +407,8 @@ private fun ColumnScope.DrawerNavigationItems(
     onNavigate: (VmDestination) -> Unit,
 ) {
     var searchQuery by remember { mutableStateOf("") }
+    var chatFilter by remember { mutableStateOf(DrawerChatFilter.ALL) }
+    var collapsedWorkspaces by remember { mutableStateOf(emptySet<ConversationWorkspace>()) }
 
     // Search bar for conversations
     Surface(
@@ -446,34 +461,39 @@ private fun ColumnScope.DrawerNavigationItems(
         }
     }
 
-    val filteredChats = remember(conversations.conversations, searchQuery) {
-        if (searchQuery.isBlank()) conversations.conversations
-        else conversations.conversations.filter {
-            it.title.contains(searchQuery, ignoreCase = true) ||
-                it.workingDirectory?.contains(searchQuery, ignoreCase = true) == true
-        }
-    }
-
-    val groupedChats = remember(filteredChats) {
-        val zone = java.time.ZoneId.systemDefault()
-        val today = java.time.LocalDate.now(zone)
-        val todayStartMillis = today.atStartOfDay(zone).toInstant().toEpochMilli()
-        val yesterdayStartMillis = today.minusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
-        val weekStartMillis = today.minusDays(7).atStartOfDay(zone).toInstant().toEpochMilli()
-        val monthStartMillis = today.minusDays(30).atStartOfDay(zone).toInstant().toEpochMilli()
-        filteredChats.groupBy { summary ->
-            val ts = summary.updatedAtMillis
-            when {
-                ts >= todayStartMillis -> "Today"
-                ts >= yesterdayStartMillis -> "Yesterday"
-                ts >= weekStartMillis -> "Previous 7 Days"
-                ts >= monthStartMillis -> "Previous 30 Days"
-                else -> "Older"
+    if (conversations.conversations.isNotEmpty()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            DrawerChatFilter.entries.forEach { filter ->
+                FilterChip(
+                    selected = chatFilter == filter,
+                    onClick = { chatFilter = filter },
+                    label = { Text(filter.label) },
+                )
             }
         }
     }
 
-    val timeOrder = listOf("Today", "Yesterday", "Previous 7 Days", "Previous 30 Days", "Older")
+    val filteredChats = remember(conversations.conversations, chatFilter, searchQuery) {
+        val query = searchQuery.trim()
+        conversations.conversations.filter { chat ->
+            val matchesTarget = when (chatFilter) {
+                DrawerChatFilter.ALL -> true
+                DrawerChatFilter.ACTIVE -> chat.isActive
+                DrawerChatFilter.LOCAL -> !chat.isRemoteWorkspace
+                DrawerChatFilter.REMOTE -> chat.isRemoteWorkspace
+            }
+            matchesTarget && (
+                chat.title.contains(query, ignoreCase = true) ||
+                    chat.workspace?.name?.contains(query, ignoreCase = true) == true ||
+                    chat.workingDirectory?.contains(query, ignoreCase = true) == true
+                )
+        }.sortedWith(compareByDescending<ConversationSummary> { it.isActive }.thenByDescending { it.updatedAtMillis })
+    }
+
+    val groupedChats = remember(filteredChats) { filteredChats.groupBy { it.workspace } }
 
     if (filteredChats.isEmpty()) {
         Box(
@@ -484,7 +504,7 @@ private fun ColumnScope.DrawerNavigationItems(
             contentAlignment = Alignment.Center,
         ) {
             Text(
-                text = if (searchQuery.isNotBlank()) "No chats found matching \"$searchQuery\""
+                text = if (searchQuery.isNotBlank() || chatFilter != DrawerChatFilter.ALL) "No chats match these filters."
                 else "No conversations yet.\nTap 'New Chat' above to begin.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
@@ -493,18 +513,35 @@ private fun ColumnScope.DrawerNavigationItems(
         }
     } else {
         LazyColumn(modifier = Modifier.weight(1f)) {
-            timeOrder.forEach { groupName ->
-                val chatsInGroup = groupedChats[groupName].orEmpty()
-                if (chatsInGroup.isNotEmpty()) {
-                    item(key = "header-$groupName") {
+            groupedChats.keys.sortedBy { it == null }.forEach { workspace ->
+                val chatsInGroup = groupedChats.getValue(workspace)
+                if (workspace == null) {
+                    item(key = "unfiled-chats") {
                         Text(
-                            text = groupName,
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 11.sp),
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                            text = "Unfiled chats",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(start = 20.dp, top = 12.dp, bottom = 4.dp),
                         )
                     }
-
+                } else {
+                    item(key = "workspace:${workspace.serverId}:${workspace.path}") {
+                        WorkspaceChatHeader(
+                            workspace = workspace,
+                            activeCount = chatsInGroup.count { it.isActive },
+                            expanded = workspace !in collapsedWorkspaces || searchQuery.isNotBlank(),
+                            onToggle = {
+                                collapsedWorkspaces = if (workspace in collapsedWorkspaces) {
+                                    collapsedWorkspaces - workspace
+                                } else {
+                                    collapsedWorkspaces + workspace
+                                }
+                            },
+                            onNewChat = { onNavigate(VmDestination.ServerAgent(workspace.serverId, workspace.path)) },
+                        )
+                    }
+                }
+                if (workspace !in collapsedWorkspaces || searchQuery.isNotBlank()) {
                     items(chatsInGroup, key = { it.id }) { chat ->
                         val isSelected = chat.id == currentConversationId
                         NavigationDrawerItem(
@@ -518,13 +555,11 @@ private fun ColumnScope.DrawerNavigationItems(
                                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                                         ),
                                     )
-                                    chat.workingDirectory?.let { dir ->
+                                    if (chat.queuedCount > 0) {
                                         Text(
-                                            text = "📁 " + dir.substringAfterLast('/'),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
+                                            text = "${chat.queuedCount} queued",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                     }
                                 }
@@ -532,7 +567,7 @@ private fun ColumnScope.DrawerNavigationItems(
                             icon = {
                                 if (chat.isRunning) {
                                     CircularProgressIndicator(
-                                        modifier = Modifier.size(16.dp),
+                                        modifier = Modifier.size(16.dp).semantics { contentDescription = "Running" },
                                         strokeWidth = 2.dp,
                                         color = MaterialTheme.colorScheme.primary,
                                     )
@@ -639,6 +674,48 @@ private fun ColumnScope.DrawerNavigationItems(
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(20.dp),
             )
+        }
+    }
+}
+
+@Composable
+private fun WorkspaceChatHeader(
+    workspace: ConversationWorkspace,
+    activeCount: Int,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    onNewChat: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 8.dp, top = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
+                .clickable(onClickLabel = if (expanded) "Collapse workspace" else "Expand workspace", onClick = onToggle)
+                .padding(horizontal = 8.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
+            Column(Modifier.weight(1f)) {
+                Text(workspace.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (activeCount > 0) {
+                    Text(
+                        text = "$activeCount active",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+            Icon(
+                if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+        IconButton(onClick = onNewChat) {
+            Icon(Icons.Default.Add, contentDescription = "New chat in ${workspace.name}")
         }
     }
 }
