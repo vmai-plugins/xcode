@@ -565,6 +565,9 @@ fun AgentChatScreen(
                     if (hasActiveContext) {
                         val activeServer = state.availableServers.firstOrNull { it.id == state.serverId }
                         EnvironmentContextBar(
+                            onVerifyFolder = if (!state.isRunning && canVerifySftpWorkspace(state.serverId, state.workingDirectory)) {
+                                { viewModel.send("/verify workspace") }
+                            } else null,
                             workingDirectory = state.workingDirectory,
                             serverName = activeServer?.name,
                             githubRepoName = when {

@@ -644,8 +644,8 @@ class AgentChatViewModel @Inject constructor(
 
             val workingDir = stored.workingDirectory ?: _uiState.value.workingDirectory
             val activeServers = serverRepository.servers.first()
-            val candidateServerId = _uiState.value.serverId ?: stored.serverId
-            val effectiveServerId = serverSelectionResolver
+            val candidateServerId = stored.serverId ?: _uiState.value.serverId
+            val effectiveServerId = stored.serverId ?: serverSelectionResolver
                 .select(
                     servers = activeServers,
                     requestedServerId = candidateServerId,
@@ -1611,7 +1611,8 @@ class AgentChatViewModel @Inject constructor(
         val effectivePrompt = prompt.ifBlank {
             if (attachments.isNotEmpty()) "Please inspect the attached file(s)." else return
         }
-        if (!state.canAcceptInput) return
+        val workspaceCheck = attachments.isEmpty() && isWorkspaceAccessQuestion(effectivePrompt)
+        if (!state.canAcceptInput && !workspaceCheck) return
 
         val trimmed = effectivePrompt.trim()
         if (trimmed.equals("/clear", ignoreCase = true) || trimmed.equals("/reset", ignoreCase = true)) {

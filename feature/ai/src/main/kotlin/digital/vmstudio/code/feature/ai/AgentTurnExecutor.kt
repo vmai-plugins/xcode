@@ -27,6 +27,7 @@ import digital.vmstudio.code.core.project.Project
 import digital.vmstudio.code.core.project.VmProjectHubClient
 import digital.vmstudio.code.core.security.store.SecureCredentialStore
 import digital.vmstudio.code.core.sftp.fs.RemoteFileSystem
+import digital.vmstudio.code.core.ssh.repository.ServerRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
@@ -69,6 +70,7 @@ class AgentTurnExecutor @Inject constructor(
     private val attachmentStager: AttachmentStager,
     private val gitService: GitService,
     private val remoteFileSystem: RemoteFileSystem,
+    private val serverRepository: ServerRepository,
     private val githubRepositoryClient: GitHubRepositoryClient,
     private val preferences: UserPreferencesSource,
     private val preferenceStore: UserPreferencesRepository,
@@ -125,6 +127,29 @@ class AgentTurnExecutor @Inject constructor(
                     }
                     is VmResult.Success -> Unit
                 }
+            }
+
+            if (request.attachmentUriStrings.isEmpty() && isWorkspaceAccessQuestion(request.displayPrompt)) {
+                val saved = conversations.appendUserPrompt(conversationId, request.displayPrompt)
+                if (saved is VmResult.Failure) {
+                    handle.emitEvent(AgentEvent.Failed(saved.error))
+                    return
+                }
+                val startedAt = android.os.SystemClock.elapsedRealtime()
+                val target = serverRepository.servers.first().firstOrNull { it.id == server }?.name ?: server
+                val (verified, message) = verifySftpWorkspace(remoteFileSystem, server, workDir, target)
+                val safeResult = digital.vmstudio.code.core.common.log.SecretRedactor.redact(message)
+                handle.emitEvent(AgentEvent.AssistantMessage(safeResult))
+                handle.emitEvent(AgentEvent.Completed(
+                    sessionId = null,
+                    resultText = safeResult,
+                    durationMillis = android.os.SystemClock.elapsedRealtime() - startedAt,
+                    costUsd = 0.0,
+                    inputTokens = 0,
+                    outputTokens = 0,
+                    isError = !verified,
+                ))
+                return
             }
 
             if (!request.activeAntigravitySessionId.isNullOrBlank() && server.isNotBlank()) {
