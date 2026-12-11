@@ -35,4 +35,28 @@ class GitHubBuildDetectionTest {
         assertFalse(supportsManualApkBuild("on: [push]\njobs:\n  build:\n    run: ./gradlew assembleDebug"))
         assertFalse(supportsManualApkBuild("on: [workflow_dispatch]\njobs:\n  build:\n    run: ./gradlew lintDebug"))
     }
+
+    @Test
+    fun `only advertised manual build variants can be selected`() {
+        val workflow = """
+            on:
+              workflow_dispatch:
+                inputs:
+                  variant:
+                    type: choice
+                    default: release
+                    options:
+                      - debug
+                      - release
+            jobs:
+              assemble:
+                steps:
+                  - run: ./gradlew assembleDebug
+        """.trimIndent()
+        assertEquals(
+            ApkBuildVariantInput("variant", listOf("debug", "release"), "release"),
+            apkBuildVariantInput(workflow),
+        )
+        assertEquals(null, apkBuildVariantInput(workflow.replace("workflow_dispatch:", "workflow_call:")))
+    }
 }

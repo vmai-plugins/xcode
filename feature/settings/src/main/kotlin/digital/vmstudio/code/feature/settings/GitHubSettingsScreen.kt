@@ -7,6 +7,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -39,6 +42,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.TextButton
@@ -87,6 +92,11 @@ fun GitHubSettingsScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val artifacts by viewModel.artifactState.collectAsStateWithLifecycle()
+    artifacts?.let { selection ->
+        BuildArtifactDialog(selection, viewModel::closeArtifacts, viewModel::downloadArtifact, viewModel::installArtifact)
+    }
+
     @Suppress("DEPRECATION")
     val clipboardManager = LocalClipboardManager.current
     var syncingProject by remember { mutableStateOf<PhoneClonedProject?>(null) }
@@ -372,7 +382,10 @@ fun GitHubSettingsScreen(
         state.selectedRepo?.takeIf { state.hasToken }?.let { repo ->
             item {
                 val workflow = state.apkWorkflow
-                val latest = state.workflowRuns.firstOrNull { it.headBranch == repo.defaultBranch }
+                val branch = state.buildBranch ?: repo.defaultBranch
+                val latest = state.workflowRuns.firstOrNull { it.headBranch == branch }
+                var showBranches by remember(repo.id) { mutableStateOf(false) }
+                var showVariants by remember(repo.id, branch) { mutableStateOf(false) }
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
@@ -382,10 +395,55 @@ fun GitHubSettingsScreen(
                         Text("APK builder", style = MaterialTheme.typography.titleMedium)
                         Text(repo.fullName, style = MaterialTheme.typography.bodyMedium)
                         Text(
-                            listOfNotNull(state.repositoryBuildKind?.label, repo.defaultBranch).joinToString(" · "),
+                            state.repositoryBuildKind?.label.orEmpty(),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(Modifier.weight(1f)) {
+                                OutlinedButton(
+                                    onClick = {
+                                        showBranches = true
+                                        viewModel.loadBuildBranches()
+                                    },
+                                    enabled = !state.isDispatchingBuild,
+                                ) { Text(branch, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                DropdownMenu(
+                                    expanded = showBranches,
+                                    onDismissRequest = { showBranches = false },
+                                    modifier = Modifier.heightIn(max = 320.dp),
+                                ) {
+                                    (state.branches.ifEmpty { listOf(repo.defaultBranch) }).forEach { option ->
+                                        DropdownMenuItem(text = { Text(option) }, onClick = {
+                                            showBranches = false
+                                            viewModel.selectBuildBranch(option)
+                                        })
+                                    }
+                                    if (state.isLoadingBranches || state.branchError != null) {
+                                        DropdownMenuItem(
+                                            text = { Text(state.branchError ?: "Loading branches…") },
+                                            enabled = state.branchError != null,
+                                            onClick = viewModel::loadBuildBranches,
+                                        )
+                                    }
+                                }
+                            }
+                            state.variantInput?.let { input ->
+                                Box {
+                                    OutlinedButton(onClick = { showVariants = true }, enabled = !state.isDispatchingBuild) {
+                                        Text(state.variant.orEmpty())
+                                    }
+                                    DropdownMenu(expanded = showVariants, onDismissRequest = { showVariants = false }) {
+                                        input.choices.forEach { option ->
+                                            DropdownMenuItem(text = { Text(option) }, onClick = {
+                                                showVariants = false
+                                                viewModel.selectBuildVariant(option)
+                                            })
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         if (latest != null) {
                             val result = latest.conclusion ?: latest.status
                             Text(
@@ -401,12 +459,15 @@ fun GitHubSettingsScreen(
                                 } catch (_: android.content.ActivityNotFoundException) {
                                     Toast.makeText(context, "No browser found", Toast.LENGTH_SHORT).show()
                                 }
-                            }) { Text("Open run and artifacts") }
+                            }) { Text("Open on GitHub") }
+                            if (latest.status == "completed") {
+                                TextButton(onClick = { viewModel.openArtifacts(repo.fullName, latest.id) }) { Text("APK artifacts") }
+                            }
                         }
                         when {
                             state.repositoryBuildKind == null -> Text("Inspecting repository…")
                             state.repositoryBuildKind == RepositoryBuildKind.ANDROID_APP && workflow == null ->
-                                Text("No verified manual APK workflow on ${repo.defaultBranch}.")
+                                Text("No verified manual APK workflow on $branch.")
                             workflow != null -> Button(
                                 modifier = Modifier.fillMaxWidth(),
                                 enabled = !state.isLoadingActions && !state.isDispatchingBuild,
@@ -695,6 +756,12 @@ fun GitHubSettingsScreen(
                                                                 )
                                                             }
                                                         }
+                                                    }
+                                                }
+
+                                                if (run.status == "completed") {
+                                                    TextButton(onClick = { viewModel.openArtifacts(selectedRepo.fullName, run.id) }) {
+                                                        Text("APK artifacts")
                                                     }
                                                 }
 
@@ -1102,4 +1169,51 @@ fun GitHubSettingsScreen(
             }
         }
     }
+}
+
+@Composable
+private fun BuildArtifactDialog(
+    state: BuildArtifactState,
+    onClose: () -> Unit,
+    onDownload: (digital.vmstudio.code.core.git.GitHubArtifact) -> Unit,
+    onInstall: (GitHubDownloadedApk) -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("Build artifacts") },
+        text = {
+            Column(
+                modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (state.loading) CircularProgressIndicator(Modifier.size(22.dp))
+                state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                if (state.artifacts.isEmpty() && !state.loading && state.error == null) {
+                    Text("No available artifacts for this run.")
+                }
+                state.artifacts.forEach { artifact ->
+                    TextButton(enabled = !state.loading, onClick = { onDownload(artifact) }) {
+                        Text("Download ${artifact.name}")
+                    }
+                }
+                state.apks.forEach { apk ->
+                    Text(apk.name, style = MaterialTheme.typography.titleSmall)
+                    Text(apk.details.packageName)
+                    Text("Version ${apk.details.versionName ?: "unknown"} (${apk.details.versionCode})")
+                    if (apk.details.signerSha256.isEmpty()) {
+                        Text("Signing certificate unavailable")
+                    } else {
+                        apk.details.signerSha256.forEach { fingerprint ->
+                            Text("Signer SHA-256: $fingerprint", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = { onInstall(apk) },
+                        enabled = !state.loading && apk.details.signerSha256.isNotEmpty(),
+                    ) { Text("Install APK") }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onClose) { Text("Close") } },
+    )
 }

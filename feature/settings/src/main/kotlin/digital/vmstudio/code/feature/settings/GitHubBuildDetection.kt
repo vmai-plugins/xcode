@@ -42,3 +42,31 @@ internal fun supportsManualApkBuild(workflow: String): Boolean {
         .containsMatchIn(workflow.lineSequence().filterNot { it.trimStart().startsWith('#') }.joinToString("\n"))
     return hasDispatch && assemblesApk
 }
+
+data class ApkBuildVariantInput(val key: String, val choices: List<String>, val defaultValue: String?)
+
+internal fun apkBuildVariantInput(workflow: String): ApkBuildVariantInput? {
+    val lines = workflow.lineSequence().filter { it.isNotBlank() && !it.trimStart().startsWith('#') }.toList()
+    fun indent(line: String) = line.indexOfFirst { !it.isWhitespace() }
+    fun children(index: Int) = lines.drop(index + 1).takeWhile { indent(it) > indent(lines[index]) }
+    val on = lines.indexOfFirst { it.trimEnd() in setOf("on:", "'on':", "\"on\":") }
+    if (on < 0) return null
+    val dispatchLine = children(on).firstOrNull { it.trim() == "workflow_dispatch:" } ?: return null
+    val inputsLine = children(lines.indexOf(dispatchLine)).firstOrNull { it.trim() == "inputs:" } ?: return null
+    val variant = children(lines.indexOf(inputsLine)).firstOrNull {
+        it.trim() in setOf("variant:", "build_variant:", "build_type:")
+    } ?: return null
+    val properties = children(lines.indexOf(variant))
+    if (properties.none { it.trim() == "type: choice" }) return null
+    val options = properties.indexOfFirst { it.trim() == "options:" }
+    if (options < 0) return null
+    fun value(line: String) = line.trim().substringBefore(" #").trim().trim('\'', '"')
+    val choices = properties.drop(options + 1)
+        .takeWhile { it.trimStart().startsWith("- ") }
+        .map { value(it.trimStart().removePrefix("- ")) }
+        .filter { it.matches(Regex("[a-zA-Z0-9._-]+")) }.distinct()
+    if (choices.isEmpty()) return null
+    val default = properties.firstOrNull { it.trimStart().startsWith("default:") }
+        ?.substringAfter(':')?.let(::value)?.takeIf { it in choices }
+    return ApkBuildVariantInput(variant.trim().removeSuffix(":"), choices, default)
+}

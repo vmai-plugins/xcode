@@ -6,6 +6,8 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import digital.vmstudio.code.core.common.result.VmResult
 import digital.vmstudio.code.core.git.GitHubAuthCoordinator
+import digital.vmstudio.code.core.git.GitHubArtifact
+import digital.vmstudio.code.core.update.ApkInstaller
 import digital.vmstudio.code.core.git.GitHubConnectionDiagnostics
 import digital.vmstudio.code.core.git.GitHubDeviceAuth
 import digital.vmstudio.code.core.git.GitHubRepository
@@ -50,6 +52,12 @@ data class GitHubSettingsUiState(
     val workflows: List<GitHubWorkflow> = emptyList(),
     internal val repositoryBuildKind: RepositoryBuildKind? = null,
     val apkWorkflow: GitHubWorkflow? = null,
+    val buildBranch: String? = null,
+    val branches: List<String> = emptyList(),
+    val branchError: String? = null,
+    val isLoadingBranches: Boolean = false,
+    val variantInput: ApkBuildVariantInput? = null,
+    val variant: String? = null,
     val canCreateAndroidWorkflow: Boolean = false,
     val isDispatchingBuild: Boolean = false,
     val workflowRuns: List<GitHubWorkflowRun> = emptyList(),
@@ -67,17 +75,32 @@ data class GitHubSettingsUiState(
     val connectionTestError: String? = null,
 )
 
+data class BuildArtifactState(
+    val repo: String,
+    val runId: Long,
+    val loading: Boolean = false,
+    val artifacts: List<GitHubArtifact> = emptyList(),
+    val apks: List<GitHubDownloadedApk> = emptyList(),
+    val error: String? = null,
+)
+
 @HiltViewModel
 class GitHubSettingsViewModel @Inject constructor(
     private val github: GitHubRepositoryClient,
     private val authCoordinator: GitHubAuthCoordinator,
     private val projectRepository: ProjectRepository,
+    private val apkDownloads: GitHubApkDownloads,
+    private val apkInstaller: ApkInstaller,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(GitHubSettingsUiState())
     val uiState: StateFlow<GitHubSettingsUiState> = _uiState.asStateFlow()
 
     private var actionsJob: Job? = null
+    private var branchesJob: Job? = null
+    private var artifactsJob: Job? = null
+    private val _artifactState = MutableStateFlow<BuildArtifactState?>(null)
+    val artifactState = _artifactState.asStateFlow()
     private var runDetailsJob: Job? = null
 
     init {
@@ -100,10 +123,18 @@ class GitHubSettingsViewModel @Inject constructor(
     }
 
     fun selectRepository(repo: GitHubRepo) {
+        branchesJob?.cancel()
+        closeArtifacts()
         runDetailsJob?.cancel()
         _uiState.update {
             it.copy(
                 selectedRepo = repo,
+                buildBranch = null,
+                branches = emptyList(),
+                branchError = null,
+                isLoadingBranches = false,
+                variantInput = null,
+                variant = null,
                 selectedRunJobs = emptyList(),
                 selectedRunId = null,
                 workflows = emptyList(),
@@ -116,12 +147,88 @@ class GitHubSettingsViewModel @Inject constructor(
         loadActionsForRepo(repo.fullName)
     }
 
+    fun loadBuildBranches() {
+        val repo = _uiState.value.selectedRepo ?: return
+        if (_uiState.value.isLoadingBranches) return
+        branchesJob = viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingBranches = true, branchError = null) }
+            val result = github.listBranches(repo.fullName)
+            if (_uiState.value.selectedRepo?.fullName != repo.fullName) return@launch
+            _uiState.update { state ->
+                when (result) {
+                    is VmResult.Success -> state.copy(
+                        isLoadingBranches = false,
+                        branches = (listOf(repo.defaultBranch) + result.value).distinct(),
+                    )
+                    is VmResult.Failure -> state.copy(isLoadingBranches = false, branchError = result.error.summary)
+                }
+            }
+        }
+    }
+
+    fun selectBuildBranch(branch: String) {
+        val state = _uiState.value
+        val repo = state.selectedRepo ?: return
+        if (branch != repo.defaultBranch && branch !in state.branches) return
+        if (branch == (state.buildBranch ?: repo.defaultBranch)) return
+        closeArtifacts()
+        _uiState.update {
+            it.copy(buildBranch = branch, apkWorkflow = null, repositoryBuildKind = null, variantInput = null, variant = null)
+        }
+        loadActionsForRepo(repo.fullName)
+    }
+
+    fun selectBuildVariant(variant: String) {
+        _uiState.update { if (variant in it.variantInput?.choices.orEmpty()) it.copy(variant = variant) else it }
+    }
+
+    fun openArtifacts(repo: String, runId: Long) {
+        if (_uiState.value.selectedRepo?.fullName != repo) return
+        closeArtifacts()
+        _artifactState.value = BuildArtifactState(repo, runId, loading = true)
+        artifactsJob = viewModelScope.launch {
+            val result = github.listWorkflowArtifacts(repo, runId)
+            _artifactState.value = when (result) {
+                is VmResult.Success -> BuildArtifactState(repo, runId, artifacts = result.value)
+                is VmResult.Failure -> BuildArtifactState(repo, runId, error = result.error.summary)
+            }
+        }
+    }
+
+    fun downloadArtifact(artifact: GitHubArtifact) {
+        val state = _artifactState.value ?: return
+        if (state.loading || artifact !in state.artifacts) return
+        _artifactState.value = state.copy(loading = true, error = null)
+        artifactsJob = viewModelScope.launch {
+            val result = apkDownloads.download(state.repo, artifact.id)
+            state.apks.forEach { it.file.delete() }
+            _artifactState.value = when (result) {
+                is VmResult.Success -> state.copy(loading = false, apks = result.value)
+                is VmResult.Failure -> state.copy(loading = false, apks = emptyList(), error = result.error.summary)
+            }
+        }
+    }
+
+    fun installArtifact(apk: GitHubDownloadedApk) {
+        if (apk !in _artifactState.value?.apks.orEmpty() || apk.details.signerSha256.isEmpty()) return
+        val result = apkInstaller.install(apk.file)
+        if (result is VmResult.Failure) {
+            _artifactState.value = _artifactState.value?.copy(error = result.error.summary)
+        }
+    }
+
+    fun closeArtifacts() {
+        artifactsJob?.cancel()
+        // Leave an APK already handed to PackageInstaller in cache for Android to read.
+        _artifactState.value = null
+    }
+
     fun loadActionsForRepo(repoFullName: String) {
         val repo = _uiState.value.selectedRepo?.takeIf { it.fullName == repoFullName } ?: return
         actionsJob?.cancel()
         actionsJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoadingActions = true, actionsMessage = null) }
-            val branch = repo.defaultBranch
+            val branch = _uiState.value.buildBranch ?: repo.defaultBranch
             val workflowsRequest = async { github.listWorkflows(repoFullName) }
             val runsRequest = async { github.listWorkflowRuns(repoFullName) }
             val treeRequest = async { github.getRepositoryTree(repoFullName, branch) }
@@ -162,12 +269,18 @@ class GitHubSettingsViewModel @Inject constructor(
             val kind = if (tree is VmResult.Failure) RepositoryBuildKind.UNKNOWN
                 else repositoryBuildKind(paths, gradleScripts, phpHeaders)
             var apkWorkflow: GitHubWorkflow? = null
+            var variantInput: ApkBuildVariantInput? = null
             if (kind == RepositoryBuildKind.ANDROID_APP) {
                 for (workflow in workflows.filter { it.state == "active" }.take(12)) {
-                    if (readFile(workflow.path)?.let(::supportsManualApkBuild) == true) {
-                        apkWorkflow = workflow
-                        break
+                    val source = readFile(workflow.path) ?: continue
+                    if (!supportsManualApkBuild(source)) continue
+                    if (branch != repo.defaultBranch) {
+                        val mainSource = (github.getFileContent(repoFullName, workflow.path, repo.defaultBranch) as? VmResult.Success)?.value
+                        if (mainSource?.let(::supportsManualApkBuild) != true) continue
                     }
+                    variantInput = apkBuildVariantInput(source)
+                    apkWorkflow = workflow
+                    break
                 }
             }
             if (_uiState.value.selectedRepo?.fullName != repoFullName) return@launch
@@ -178,7 +291,10 @@ class GitHubSettingsViewModel @Inject constructor(
                     workflows = workflows,
                     repositoryBuildKind = kind,
                     apkWorkflow = apkWorkflow,
-                    canCreateAndroidWorkflow = kind == RepositoryBuildKind.ANDROID_APP && "gradlew" in paths && ".github/workflows/android.yml" !in paths,
+                    variantInput = variantInput,
+                    variant = it.variant?.takeIf { value -> value in variantInput?.choices.orEmpty() }
+                        ?: variantInput?.defaultValue ?: variantInput?.choices?.firstOrNull(),
+                    canCreateAndroidWorkflow = kind == RepositoryBuildKind.ANDROID_APP && "gradlew" in paths && ".github/workflows/android.yml" !in paths && branch == repo.defaultBranch,
                     workflowRuns = runs,
                     actionsMessage = failures.distinct().joinToString(" • ").takeIf { msg -> msg.isNotBlank() },
                 )
@@ -192,12 +308,15 @@ class GitHubSettingsViewModel @Inject constructor(
         val workflow = state.apkWorkflow ?: return
         if (state.isDispatchingBuild || state.isLoadingActions || !state.hasToken) return
 
+        val branch = state.buildBranch ?: repo.defaultBranch
+        val inputs = if (state.variantInput != null && state.variant != null) mapOf(state.variantInput.key to state.variant)
+            else emptyMap()
         _uiState.update { it.copy(isDispatchingBuild = true) }
         viewModelScope.launch {
             try {
-                when (val result = github.dispatchWorkflow(repo.fullName, workflow.path.substringAfterLast('/'), repo.defaultBranch)) {
+                when (val result = github.dispatchWorkflow(repo.fullName, workflow.id.toString(), branch, inputs, exactTarget = true)) {
                     is VmResult.Success -> {
-                        onTriggered(true, "Build requested on ${repo.defaultBranch}.")
+                        onTriggered(true, "Build requested on $branch.")
                         delay(2_500)
                         loadActionsForRepo(repo.fullName)
                     }
@@ -318,12 +437,23 @@ class GitHubSettingsViewModel @Inject constructor(
     }
 
     fun signOut(onCleared: () -> Unit = {}) {
+        actionsJob?.cancel()
+        branchesJob?.cancel()
+        runDetailsJob?.cancel()
+        closeArtifacts()
         _uiState.update {
             it.copy(
                 hasToken = false,
                 username = null,
                 repositories = emptyList(),
                 selectedRepo = null,
+                buildBranch = null,
+                branches = emptyList(),
+                branchError = null,
+                isLoadingBranches = false,
+                apkWorkflow = null,
+                variantInput = null,
+                variant = null,
                 workflows = emptyList(),
                 workflowRuns = emptyList(),
                 selectedRunJobs = emptyList(),
