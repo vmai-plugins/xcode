@@ -33,6 +33,9 @@ interface ConversationDao {
     @Upsert
     suspend fun upsert(conversation: ConversationEntity)
 
+    @Query("UPDATE conversation SET workspaceBranch = :branch WHERE id = :id AND workspaceBranch IS NULL")
+    suspend fun pinWorkspaceBranch(id: String, branch: String)
+
     @Query(
         "UPDATE conversation SET providerSessionId = :sessionId, updatedAtMillis = :timestamp WHERE id = :id",
     )

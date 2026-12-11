@@ -3,6 +3,7 @@ package digital.vmstudio.code.core.git
 import digital.vmstudio.code.core.common.error.VmError
 import digital.vmstudio.code.core.common.preferences.UserPreferencesRepository
 import digital.vmstudio.code.core.common.result.VmResult
+import digital.vmstudio.code.core.common.result.map
 import digital.vmstudio.code.core.network.http.RetryPolicy
 import digital.vmstudio.code.core.network.http.VmHttpClient
 import digital.vmstudio.code.core.security.model.Secret
@@ -579,6 +580,7 @@ class GitHubRepositoryClient @Inject constructor(
         workflowFileName: String = "build.yml",
         ref: String = "main",
         inputs: Map<String, String> = emptyMap(),
+        exactTarget: Boolean = false,
     ): VmResult<Unit> {
         if (!repoFullName.matches(Regex("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"))) {
             return VmResult.Failure(VmError.Validation(summary = "Choose a valid GitHub repository"))
@@ -618,6 +620,7 @@ class GitHubRepositoryClient @Inject constructor(
                 .header("X-GitHub-Api-Version", "2022-11-28")
                 .build()
 
+            if (exactTarget) return httpClient.execute(request, RetryPolicy.NONE).map { Unit }
             when (val response = httpClient.execute(request, RetryPolicy.NONE)) {
                 is VmResult.Success -> return VmResult.Success(Unit)
                 is VmResult.Failure -> {

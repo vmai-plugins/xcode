@@ -155,33 +155,32 @@ class AuthViewModel @Inject constructor(
                                             isSignedIn = true,
                                         )
                                         viewModelScope.launch {
-                                            val syncResult = runCatching {
-                                                when (val accountSync = projectHubClient.syncHubCredentialsAndVps()) {
-                                                    is digital.vmstudio.code.core.common.result.VmResult.Failure ->
-                                                        "X-Brain sync is pending: ${accountSync.error.summary}"
-                                                    is digital.vmstudio.code.core.common.result.VmResult.Success -> {
-                                                        when (val projects = projectHubClient.syncUniversalProjects()) {
-                                                            is digital.vmstudio.code.core.common.result.VmResult.Failure ->
-                                                                "X-Brain account connected, but projects could not sync: ${projects.error.summary}"
-                                                            is digital.vmstudio.code.core.common.result.VmResult.Success -> {
-                                                                when (val chats = projectHubClient.syncAllChatsFromServer(force = true)) {
-                                                                    is digital.vmstudio.code.core.common.result.VmResult.Failure ->
-                                                                        "X-Brain account and projects connected; chat sync is pending: ${chats.error.summary}"
-                                                                    is digital.vmstudio.code.core.common.result.VmResult.Success -> {
-                                                                        when (val uploaded = projectHubClient.syncAllChatsToServer()) {
-                                                                            is digital.vmstudio.code.core.common.result.VmResult.Failure ->
-                                                                                "X-Brain account connected; local chats could not upload: ${uploaded.error.summary}"
-                                                                            is digital.vmstudio.code.core.common.result.VmResult.Success -> null
-                                                                        }
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
+                                            val problems = mutableListOf<String>()
+                                            try {
+                                                val credentials = projectHubClient.syncHubCredentialsAndVps()
+                                                if (credentials is VmResult.Failure) {
+                                                    problems += "Connectors: ${credentials.error.summary}"
+                                                }
+                                                val projects = projectHubClient.syncUniversalProjects()
+                                                if (projects is VmResult.Failure) {
+                                                    problems += "Projects: ${projects.error.summary}"
+                                                }
+                                                val chats = projectHubClient.syncAllChatsFromServer(force = true)
+                                                if (chats is VmResult.Failure) {
+                                                    problems += "Chat download: ${chats.error.summary}"
+                                                } else {
+                                                    val uploaded = projectHubClient.syncAllChatsToServer()
+                                                    if (uploaded is VmResult.Failure) {
+                                                        problems += "Chat upload: ${uploaded.error.summary}"
                                                     }
                                                 }
-                                            }.getOrElse { exception ->
-                                                "Signed in, but X-Brain sync is pending: ${exception.localizedMessage ?: "temporary connection issue"}"
+                                            } catch (exception: CancellationException) {
+                                                throw exception
+                                            } catch (exception: Exception) {
+                                                problems += exception.localizedMessage ?: "Temporary connection issue"
                                             }
+                                            val syncResult = problems.takeIf { it.isNotEmpty() }
+                                                ?.joinToString(prefix = "X-Brain sync is pending. ", separator = " · ")
                                             if (syncResult != null) {
                                                 _uiState.value = _uiState.value.copy(error = syncResult)
                                                 Log.w(TAG, syncResult)
@@ -298,23 +297,8 @@ class AuthViewModel @Inject constructor(
         }
     }
 
-    fun signInWithToken(input: String) {
-        val token = input.trim()
-        if (token.isBlank() || _uiState.value.isLoading) return
-        _uiState.value = _uiState.value.copy(isLoading = true, error = null)
-        viewModelScope.launch {
-            val result = when (val checked = projectHubClient.testHubKey(token)) {
-                is VmResult.Failure -> checked
-                is VmResult.Success -> hubCredentialManager.store(token)
-            }
-            when (result) {
-                is VmResult.Failure -> _uiState.value = _uiState.value.copy(isLoading = false, error = result.error.summary)
-                is VmResult.Success -> {
-                    preferencesRepository.setHasSignedIn(true)
-                    _uiState.value = _uiState.value.copy(isLoading = false, isSignedIn = true)
-                }
-            }
-        }
+    fun consumeSignIn() {
+        _uiState.value = _uiState.value.copy(isSignedIn = false)
     }
 
     fun skipSignIn(onSignedIn: () -> Unit) {

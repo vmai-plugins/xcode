@@ -38,6 +38,7 @@ import digital.vmstudio.code.core.ui.component.openOAuthBrowser
 import digital.vmstudio.code.core.git.GitError
 import digital.vmstudio.code.core.git.GitResult
 import digital.vmstudio.code.core.git.GitService
+import digital.vmstudio.code.core.git.GitHubPaths
 import digital.vmstudio.code.core.project.Project
 import digital.vmstudio.code.core.project.ProjectRepository
 import digital.vmstudio.code.core.project.XServerClusterClient
@@ -141,8 +142,10 @@ data class QueuedMessage(
 data class AgentChatUiState(
     val serverId: String? = null,
     val workingDirectory: String = "",
+    val workspaceBranch: String? = null,
     val transcript: List<TranscriptItem> = emptyList(),
     val isRunning: Boolean = false,
+    val isRestoringWorkspace: Boolean = false,
     val permissionMode: AgentPermissionMode = AgentPermissionMode.ACCEPT_EDITS,
     val health: AiProviderHealth? = null,
     val isCheckingHealth: Boolean = false,
@@ -200,12 +203,20 @@ data class AgentChatUiState(
 
     /** Whether the user can send/queue a message right now. */
     val canAcceptInput: Boolean
-        get() = !isRunningVerification && selectedModel.isNotBlank()
+        get() = !isRestoringWorkspace && !isRunningVerification && selectedModel.isNotBlank()
 
     /** A server and folder are chosen; tools and Claude Code have somewhere to work. */
     val hasProject: Boolean
         get() = workingDirectory.isNotBlank() &&
             (serverId != null || workingDirectory.startsWith("/github/") || workingDirectory.startsWith("/vmhub/"))
+
+    val effectiveWorkspaceBranch: String?
+        get() = workspaceBranch
+            ?: availableProjects.firstOrNull { it.serverId == serverId && it.remotePath == workingDirectory }?.branch
+                ?.takeIf { it.isNotBlank() }
+            ?: GitHubPaths.parseWorkspacePath(workingDirectory)?.let { path ->
+                githubRepositories.firstOrNull { it.fullName.equals(path.repoFullName, ignoreCase = true) }?.defaultBranch
+            }
 
     val isResuming: Boolean get() = providerSessionId != null
 
@@ -253,6 +264,7 @@ class AgentChatViewModel @Inject constructor(
     private val turnExecutor: AgentTurnExecutor,
     private val apkInstaller: digital.vmstudio.code.core.update.ApkInstaller,
     private val antigravityRemoteBridge: digital.vmstudio.code.core.ai.antigravity.AntigravityRemoteBridge,
+    @digital.vmstudio.code.core.common.dispatcher.ApplicationScope private val applicationScope: kotlinx.coroutines.CoroutineScope,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
@@ -268,7 +280,7 @@ class AgentChatViewModel @Inject constructor(
     private val projectPath: String? = savedStateHandle.get<String>(ARG_PATH)
     private val initialPrompt: String? = savedStateHandle[ARG_INITIAL_PROMPT]
 
-    private val _uiState = MutableStateFlow(AgentChatUiState(serverId = serverId, initialPrompt = initialPrompt))
+    private val _uiState = MutableStateFlow(AgentChatUiState(serverId = serverId, initialPrompt = initialPrompt, isRestoringWorkspace = existingConversationId != null))
     val uiState: StateFlow<AgentChatUiState> = _uiState.asStateFlow()
 
     private var runJob: Job? = null
@@ -609,7 +621,11 @@ class AgentChatViewModel @Inject constructor(
     private fun restoreConversation(conversationId: String) {
         viewModelScope.launch {
             val attached = executionCoordinator.attach(conversationId)
-            val stored = conversations.get(conversationId) ?: return@launch
+            val stored = conversations.get(conversationId)
+            if (stored == null) {
+                _uiState.update { it.copy(isRestoringWorkspace = false, error = VmError.NotFound("Chat workspace could not be restored")) }
+                return@launch
+            }
             val rawEntries = conversations.transcript(conversationId)
             val restored = withContext(Dispatchers.Default) {
                 // Chats saved before tool ids were made unique can repeat one; each row
@@ -674,6 +690,10 @@ class AgentChatViewModel @Inject constructor(
                         it.startsWith(GATEWAY_SESSION_PREFIX)
                     },
                     workingDirectory = workingDir,
+                    workspaceBranch = stored.workspaceBranch,
+                    activeAntigravitySessionId = null,
+                    isRestoringWorkspace = false,
+                    backgroundRuns = emptyList(),
                     transcript = initialTranscript,
                     serverId = effectiveServerId,
                     selectedModel = modelToRestore ?: it.selectedModel,
@@ -710,7 +730,7 @@ class AgentChatViewModel @Inject constructor(
     ) {
         val state = _uiState.value
         val promptText = rawPrompt.trim()
-        if (promptText.isBlank() || state.isStartingBackgroundRun) return
+        if (promptText.isBlank() || state.isRestoringWorkspace || state.isStartingBackgroundRun) return
         val server = state.serverId
         val directory = state.workingDirectory.trim()
 
@@ -718,14 +738,21 @@ class AgentChatViewModel @Inject constructor(
         // on-device rather than via SSH on a remote VPS, so detach the active run
         // in-process with the wake lock held.
         if (server.isNullOrBlank() || RemoteFileSystem.isLocalServer(server) || directory.startsWith("/github/")) {
-            onStarted()
             send(promptText, attachments)
-            detachToBackground()
+            if (_uiState.value.isRunning) {
+                onStarted()
+                detachToBackground()
+            }
             return
         }
 
+        if (directory.isBlank()) {
+            _uiState.update { it.copy(error = VmError.Validation("Select a VPS folder before starting a background run.")) }
+            return
+        }
+        val branch = state.effectiveWorkspaceBranch
         _uiState.update { it.copy(isStartingBackgroundRun = true, error = null) }
-        viewModelScope.launch {
+        applicationScope.launch(Dispatchers.Main.immediate) {
             var prompt = promptText
             if (attachments.isNotEmpty()) {
                 when (val staged = attachmentStager.stage(server, directory, attachments)) {
@@ -755,7 +782,12 @@ class AgentChatViewModel @Inject constructor(
                 permissionMode = state.permissionMode,
                 history = state.transcript.toConversationTurns(),
                 contextChars = preferences.contextChars(),
+                workspaceBranch = branch,
             )
+            if (!isShowingWorkspace(state)) {
+                _uiState.update { it.copy(isStartingBackgroundRun = false) }
+                return@launch
+            }
             when (result) {
                 is VmResult.Success -> {
                     onStarted()
@@ -779,10 +811,19 @@ class AgentChatViewModel @Inject constructor(
         }
     }
 
+    private fun isShowingWorkspace(snapshot: AgentChatUiState): Boolean {
+        val current = _uiState.value
+        return current.serverId == snapshot.serverId &&
+            current.workingDirectory == snapshot.workingDirectory &&
+            current.conversationId == snapshot.conversationId &&
+            current.effectiveWorkspaceBranch == snapshot.effectiveWorkspaceBranch
+    }
+
     /** Re-reads detached runs for this project from the server. */
     fun refreshBackgroundRuns() {
         val state = _uiState.value
         val server = state.serverId ?: return
+        if (RemoteFileSystem.isLocalServer(server) || state.isRestoringWorkspace) return
         val directory = state.workingDirectory.trim().takeIf { it.isNotBlank() } ?: return
 
         viewModelScope.launch {
@@ -790,7 +831,9 @@ class AgentChatViewModel @Inject constructor(
                 is VmResult.Success -> _uiState.update { current ->
                     // Only detached runs are actionable; the user's own interactive
                     // sessions on the same box are none of this screen's business.
-                    current.copy(backgroundRuns = result.value.filter { it.isBackground })
+                    if (!isShowingWorkspace(state)) current else current.copy(backgroundRuns = result.value.filter { run ->
+                        run.isBackground && (run.workspaceBranch == null || run.workspaceBranch == state.effectiveWorkspaceBranch)
+                    })
                 }
                 // A polling failure is not worth a banner over a working transcript.
                 is VmResult.Failure -> Unit
@@ -799,10 +842,12 @@ class AgentChatViewModel @Inject constructor(
     }
 
     fun stopBackgroundRun(runId: String) {
-        val server = _uiState.value.serverId ?: return
+        val state = _uiState.value
+        val server = state.serverId ?: return
+        if (state.backgroundRuns.none { it.id == runId }) return
         viewModelScope.launch {
             when (val result = backgroundRunner.stop(server, runId)) {
-                is VmResult.Success -> refreshBackgroundRuns()
+                is VmResult.Success -> if (isShowingWorkspace(state)) refreshBackgroundRuns()
                 is VmResult.Failure -> _uiState.update { it.copy(error = result.error) }
             }
         }
@@ -810,10 +855,12 @@ class AgentChatViewModel @Inject constructor(
 
     /** Pulls a detached run's output into the transcript as rendered text. */
     fun backgroundLogs(runId: String) {
-        val server = _uiState.value.serverId ?: return
+        val state = _uiState.value
+        val server = state.serverId ?: return
+        if (state.backgroundRuns.none { it.id == runId }) return
         viewModelScope.launch {
             when (val result = backgroundRunner.logs(server, runId)) {
-                is VmResult.Success -> append(
+                is VmResult.Success -> if (isShowingWorkspace(state)) append(
                     TranscriptItem.Diagnostic(
                         id = nextId(),
                         text = result.value.ifBlank { "No output yet from $runId." },
@@ -909,11 +956,18 @@ class AgentChatViewModel @Inject constructor(
         workflowFileName: String = "build.yml",
         onTriggered: (Boolean, String) -> Unit = { _, _ -> },
     ) {
+        val state = _uiState.value
+        val repo = GitHubPaths.parseWorkspacePath(state.workingDirectory)?.repoFullName
+        val branch = state.effectiveWorkspaceBranch
+        if (repo == null || branch == null) {
+            onTriggered(false, "Select a GitHub repository and branch first.")
+            return
+        }
         viewModelScope.launch {
             try {
-                when (val result = githubRepositoryClient.dispatchWorkflow("vmai-plugins/xcode", workflowFileName, "main")) {
+                when (val result = githubRepositoryClient.dispatchWorkflow(repo, workflowFileName, branch, exactTarget = true)) {
                     is VmResult.Success -> {
-                        onTriggered(true, "Cloud APK build '$workflowFileName' dispatched to GitHub Actions! Finished APK will deploy to App Hub.")
+                        onTriggered(true, "GitHub Actions started '$workflowFileName' for $repo on $branch.")
                     }
                     is VmResult.Failure -> {
                         val reason = (result.error as? VmError.Network)?.reason
@@ -995,13 +1049,27 @@ class AgentChatViewModel @Inject constructor(
         }
     }
 
+    fun selectGitHubBranch(branch: String) {
+        val state = _uiState.value
+        val ref = branch.trim()
+        if (state.isRunning || state.isRestoringWorkspace || state.isRunningVerification ||
+            GitHubPaths.parseWorkspacePath(state.workingDirectory) == null ||
+            ref.isBlank() || ref == "HEAD" || ref == state.effectiveWorkspaceBranch
+        ) return
+        startNewConversation()
+        _uiState.update { it.copy(workspaceBranch = ref, githubFileTree = emptyList()) }
+    }
+
     fun loadGithubFileTree(repoFullName: String) {
+        val state = _uiState.value
+        val selectedRepo = GitHubPaths.parseWorkspacePath(state.workingDirectory)?.repoFullName
+        val ref = state.effectiveWorkspaceBranch.takeIf { repoFullName.equals(selectedRepo, ignoreCase = true) }
         _uiState.update { it.copy(isLoadingGithubFileTree = true) }
         viewModelScope.launch {
             try {
-                when (val result = githubRepositoryClient.getRepositoryTree(repoFullName)) {
+                when (val result = githubRepositoryClient.getRepositoryTree(repoFullName, ref = ref ?: "HEAD")) {
                     is VmResult.Success -> _uiState.update {
-                        it.copy(githubFileTree = result.value, isLoadingGithubFileTree = false)
+                        if (isShowingWorkspace(state)) it.copy(githubFileTree = result.value, isLoadingGithubFileTree = false) else it.copy(isLoadingGithubFileTree = false)
                     }
                     is VmResult.Failure -> _uiState.update {
                         it.copy(isLoadingGithubFileTree = false)
@@ -1101,10 +1169,13 @@ class AgentChatViewModel @Inject constructor(
             it.copy(
                 serverId = serverId,
                 workingDirectory = path,
+                workspaceBranch = null,
+                backgroundRuns = emptyList(),
                 conversationId = null,
                 providerSessionId = null,
                 transcript = emptyList(),
                 githubFileTree = emptyList(),
+                activeAntigravitySessionId = null,
             )
         }
         viewModelScope.launch { preferenceStore.rememberChatWorkspace(serverId, path) }
@@ -1151,7 +1222,10 @@ class AgentChatViewModel @Inject constructor(
         // A Claude session belongs to the folder it started in, so a different folder
         // is a different conversation; leaving the ids would resume a session that is
         // not there.
-        val switching = !current.isRunning && current.transcript.isNotEmpty()
+        val switching = current.transcript.isNotEmpty()
+        val oldRepo = GitHubPaths.parseWorkspacePath(current.workingDirectory)?.repoFullName
+        val newRepo = GitHubPaths.parseWorkspacePath(path)?.repoFullName
+        val branch = current.effectiveWorkspaceBranch.takeIf { oldRepo != null && oldRepo.equals(newRepo, ignoreCase = true) }
         _uiState.update {
             if (switching) {
                 // A clean new chat: keeping the old transcript on screen while the
@@ -1159,13 +1233,16 @@ class AgentChatViewModel @Inject constructor(
                 // what was shown.
                 it.copy(
                     workingDirectory = path,
+                    workspaceBranch = branch,
+                    backgroundRuns = emptyList(),
                     conversationId = null,
                     providerSessionId = null,
                     transcript = emptyList(),
                     githubFileTree = emptyList(),
+                    activeAntigravitySessionId = null,
                 )
             } else {
-                it.copy(workingDirectory = path, githubFileTree = emptyList())
+                it.copy(workingDirectory = path, workspaceBranch = branch, backgroundRuns = emptyList(), conversationId = null, providerSessionId = null, githubFileTree = emptyList(), activeAntigravitySessionId = null)
             }
         }
         current.serverId?.let { server ->
@@ -1235,14 +1312,16 @@ class AgentChatViewModel @Inject constructor(
             it.copy(
                 serverId = resolvedServerId,
                 workingDirectory = path,
+                workspaceBranch = project?.branch?.takeIf { it.isNotBlank() },
                 conversationId = null,
                 providerSessionId = null,
                 transcript = emptyList(),
-                backgroundRuns = if (project == null) emptyList() else it.backgroundRuns,
+                backgroundRuns = emptyList(),
                 discoveredGitRepos = emptyList(),
                 isDiscoveringGitRepos = false,
                 gitDiscoveryError = null,
                 githubFileTree = emptyList(),
+                activeAntigravitySessionId = null,
             )
         }
         viewModelScope.launch {
@@ -1534,7 +1613,7 @@ class AgentChatViewModel @Inject constructor(
             if (attachments.isNotEmpty()) "Please inspect the attached file(s)." else return
         }
         val workspaceCheck = attachments.isEmpty() && isWorkspaceAccessQuestion(effectivePrompt)
-        if (!state.canAcceptInput && (!workspaceCheck || state.isRunningVerification)) return
+        if (state.isRestoringWorkspace || (!state.canAcceptInput && (!workspaceCheck || state.isRunningVerification))) return
 
         val trimmed = effectivePrompt.trim()
         if (trimmed.equals("/clear", ignoreCase = true) || trimmed.equals("/reset", ignoreCase = true)) {
@@ -1584,6 +1663,7 @@ class AgentChatViewModel @Inject constructor(
             resolvedPrompt = resolvedInput,
             serverId = state.serverId.orEmpty(),
             workingDirectory = state.workingDirectory.trim(),
+            workspaceBranch = state.effectiveWorkspaceBranch,
             selectedModel = state.selectedModel,
             modelFallbackForRecord = state.selectedModel.ifBlank { state.health?.version.orEmpty() },
             permissionMode = state.permissionMode,
@@ -1602,13 +1682,13 @@ class AgentChatViewModel @Inject constructor(
             if (wasRunningOrQueued) {
                 append(TranscriptItem.UserPrompt(nextId(), resolvedInput))
             }
-            _uiState.update { it.copy(conversationId = convId, isRunning = true, error = null) }
+            _uiState.update { it.copy(conversationId = convId, workspaceBranch = request.workspaceBranch, isRunning = true, error = null) }
             val attached = result.attached
             if (attached != null) {
                 attachAndCollect(convId, attached)
             }
         } else {
-            _uiState.update { it.copy(conversationId = convId, isRunning = true, error = null) }
+            _uiState.update { it.copy(conversationId = convId, workspaceBranch = request.workspaceBranch, isRunning = true, error = null) }
             syncQueuedMessages(executionCoordinator.queuedRuns.value)
         }
     }

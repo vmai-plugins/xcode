@@ -38,6 +38,7 @@ data class AgentConversation(
     val promptTokens: Long,
     val completionTokens: Long,
     val updatedAtMillis: Long,
+    val workspaceBranch: String? = null,
 ) {
     /** Whether a follow-up can continue this conversation rather than start fresh. */
     val isResumable: Boolean get() = providerSessionId != null
@@ -113,9 +114,12 @@ interface AgentConversationRepository {
         serverId: String?,
         workingDirectory: String?,
         id: String? = null,
+        workspaceBranch: String? = null,
     ): VmResult<String>
 
     suspend fun appendUserPrompt(conversationId: String, prompt: String): VmResult<Unit>
+
+    suspend fun pinWorkspaceBranch(conversationId: String, branch: String)
 
     /** Writes one streamed event into the transcript. */
     suspend fun record(conversationId: String, event: AgentEvent): VmResult<Unit>
@@ -230,7 +234,12 @@ class DefaultAgentConversationRepository @Inject constructor(
         promptTokens = promptTokens,
         completionTokens = completionTokens,
         updatedAtMillis = updatedAtMillis,
+        workspaceBranch = workspaceBranch,
     )
+
+    override suspend fun pinWorkspaceBranch(conversationId: String, branch: String) {
+        withContext(ioDispatcher) { conversationDao.pinWorkspaceBranch(conversationId, branch) }
+    }
 
     override suspend fun get(conversationId: String): AgentConversation? =
         withContext(ioDispatcher) {
@@ -244,6 +253,7 @@ class DefaultAgentConversationRepository @Inject constructor(
         serverId: String?,
         workingDirectory: String?,
         id: String?,
+        workspaceBranch: String?,
     ): VmResult<String> = withContext(ioDispatcher) {
         val now = System.currentTimeMillis()
         val effectiveId = id?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
@@ -258,6 +268,7 @@ class DefaultAgentConversationRepository @Inject constructor(
                     providerId = providerId,
                     serverId = serverId,
                     workingDirectory = workingDirectory,
+                    workspaceBranch = workspaceBranch,
                     modelId = modelId,
                     createdAtMillis = now,
                     updatedAtMillis = now,

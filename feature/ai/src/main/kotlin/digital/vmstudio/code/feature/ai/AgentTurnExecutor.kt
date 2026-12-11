@@ -18,6 +18,7 @@ import digital.vmstudio.code.core.common.log.VmLog
 import digital.vmstudio.code.core.common.preferences.UserPreferences
 import digital.vmstudio.code.core.common.preferences.UserPreferencesRepository
 import digital.vmstudio.code.core.common.preferences.UserPreferencesSource
+import digital.vmstudio.code.core.common.error.VmError
 import digital.vmstudio.code.core.common.result.VmResult
 import digital.vmstudio.code.core.connectors.google.GoogleWorkspaceTokenProvider
 import digital.vmstudio.code.core.git.GitHubPaths
@@ -48,6 +49,7 @@ data class TurnRequest(
     val resolvedPrompt: String,
     val serverId: String,
     val workingDirectory: String,
+    val workspaceBranch: String?,
     val selectedModel: String,
     val modelFallbackForRecord: String,
     val permissionMode: AgentPermissionMode,
@@ -112,7 +114,21 @@ class AgentTurnExecutor @Inject constructor(
         val server = request.serverId
         val workDir = request.workingDirectory.trim()
         try {
-            if (request.isNewConversation) {
+            val stored = conversations.get(conversationId)
+            val workspace = GitHubPaths.parseWorkspacePath(workDir)
+            val branch = stored?.workspaceBranch ?: request.workspaceBranch
+            if (stored != null && (stored.serverId.orEmpty() != server || stored.workingDirectory.orEmpty() != workDir)) {
+                handle.emitEvent(AgentEvent.Failed(VmError.Validation("The saved chat workspace changed. Start a new chat for this target.")))
+                return
+            }
+            if (workspace != null && branch.isNullOrBlank()) {
+                handle.emitEvent(AgentEvent.Failed(VmError.Validation("Select a GitHub project with a branch before running this chat.")))
+                return
+            }
+            if (stored != null && stored.workspaceBranch == null && branch != null) {
+                conversations.pinWorkspaceBranch(conversationId, branch)
+            }
+            if (stored == null && request.isNewConversation) {
                 when (
                     val created = conversations.create(
                         title = chatTitle(request.displayPrompt),
@@ -121,6 +137,7 @@ class AgentTurnExecutor @Inject constructor(
                         serverId = server.ifBlank { null },
                         workingDirectory = workDir.ifBlank { null },
                         id = conversationId,
+                        workspaceBranch = branch,
                     )
                 ) {
                     is VmResult.Failure -> {
@@ -152,6 +169,16 @@ class AgentTurnExecutor @Inject constructor(
                     isError = !verified,
                 ))
                 return
+            }
+
+            if (branch != null && workspace == null && server.isNotBlank() && !RemoteFileSystem.isLocalServer(server)) {
+                val actualBranch = (gitService.currentBranch(server, workDir) as? GitResult.Success)?.value
+                if (actualBranch != branch) {
+                    handle.emitEvent(AgentEvent.Failed(VmError.Validation(
+                        "Expected branch '${branch}' in this VPS folder. Current branch: ${actualBranch ?: "unverified"}.",
+                    )))
+                    return
+                }
             }
 
             if (!request.activeAntigravitySessionId.isNullOrBlank() && server.isNotBlank()) {
@@ -219,8 +246,7 @@ class AgentTurnExecutor @Inject constructor(
                             val (repo, subDir) = githubInfo
                             val cleanRel = relPath.trimStart('/')
                             val resolvedPath = if (subDir.isNotBlank() && !cleanRel.startsWith(subDir)) "$subDir/$cleanRel" else cleanRel
-                            (githubRepositoryClient.getFileContent(repo, resolvedPath) as? VmResult.Success)?.value
-                                ?: (githubRepositoryClient.getFileContent(repo, cleanRel) as? VmResult.Success)?.value
+                            (githubRepositoryClient.getFileContent(repo, resolvedPath, branch) as? VmResult.Success)?.value
                         }
                         server.isNotBlank() -> {
                             val fullPath = if (relPath.startsWith("/")) relPath else "${workDir.trimEnd('/')}/$relPath"
@@ -344,7 +370,9 @@ class AgentTurnExecutor @Inject constructor(
                         append("   - Default Branch: ${r.defaultBranch}\n")
                         if (!r.description.isNullOrBlank()) append("   - Description: ${r.description}\n")
                         try {
-                            val treeResult = githubRepositoryClient.getRepositoryTree(r.fullName)
+                            val ref = branch?.takeIf { workspace?.repoFullName.equals(r.fullName, ignoreCase = true) }
+                                ?: r.defaultBranch
+                            val treeResult = githubRepositoryClient.getRepositoryTree(r.fullName, ref = ref)
                             if (treeResult is VmResult.Success) {
                                 val topFiles = treeResult.value.take(25).map { if (it.type == "tree") "${it.path}/" else it.path }
                                 if (topFiles.isNotEmpty()) {
@@ -408,6 +436,7 @@ class AgentTurnExecutor @Inject constructor(
             val config = AgentRunConfig(
                 serverId = server,
                 workingDirectory = workDir,
+                workspaceBranch = branch,
                 prompt = fullPrompt,
                 images = staged.images,
                 resumeSessionId = priorConversation?.providerSessionId?.takeIf { it.startsWith(GATEWAY_SESSION_PREFIX) },

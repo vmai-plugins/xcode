@@ -34,8 +34,8 @@ class OmniRouteProviderTest {
     @Test
     fun `free routes only fall back to another free-marked route`() {
         val catalog = listOf("auto/best-coding", "opus", "auto/best-free", "auto/coding:free")
-        assertEquals("auto/coding:free", OmniRouteProvider.selectFallbackModel("auto/best-free", catalog, requiresTools = true))
-        assertNull(OmniRouteProvider.selectFallbackModel("auto/coding:free", catalog, requiresTools = true))
+        assertEquals("auto/coding:free", selectFallbackModel("auto/best-free", catalog, requiresTools = true))
+        assertNull(selectFallbackModel("auto/coding:free", catalog, requiresTools = true))
         assertEquals("auto/best-free", resolveToolCapableModel("auto/best-free", listOf("auto/best-coding")))
     }
 
@@ -58,6 +58,29 @@ class OmniRouteProviderTest {
 
         assertEquals(pageError, provider.listModels())
         coVerify(exactly = 2) { httpClient.execute(any(), any<RetryPolicy>()) }
+    }
+
+    @Test
+    fun `catalog fails on malformed pages or repeated cursors`() = runBlocking {
+        val httpClient = mockk<VmHttpClient>()
+        val credentialStore = mockk<SecureCredentialStore>()
+        val preferences = object : UserPreferencesSource {
+            override val preferences: Flow<UserPreferences> = flowOf(
+                UserPreferences(aiBaseUrl = "https://example.com", aiApiKeyCredentialId = "gateway-key"),
+            )
+        }
+        val firstPage = VmResult.Success("""{"data":[{"id":"first"}],"has_more":true,"last_id":"first"}""")
+        coEvery { credentialStore.read("gateway-key") } answers { VmResult.Success(Secret.of("test-key")) }
+        coEvery { httpClient.execute(any(), any<RetryPolicy>()) } returnsMany listOf(
+            firstPage, VmResult.Success("""{"error":"bad catalog"}"""), firstPage, firstPage,
+        )
+        val provider = OmniRouteProvider(httpClient, credentialStore, preferences, mockk(), mockk())
+
+        val malformed = provider.listModels() as VmResult.Failure
+        assertEquals("OmniRoute returned an invalid model catalog page", malformed.error.summary)
+        val repeatedCursor = provider.listModels() as VmResult.Failure
+        assertEquals("OmniRoute repeated a model catalog cursor", repeatedCursor.error.summary)
+        coVerify(exactly = 4) { httpClient.execute(any(), any<RetryPolicy>()) }
     }
 
     @Test

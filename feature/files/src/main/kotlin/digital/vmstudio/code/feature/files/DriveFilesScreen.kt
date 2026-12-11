@@ -37,6 +37,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import digital.vmstudio.code.core.common.preferences.UserPreferencesRepository
+import digital.vmstudio.code.core.common.error.VmError
 import digital.vmstudio.code.core.common.result.VmResult
 import digital.vmstudio.code.core.common.result.map
 import digital.vmstudio.code.core.connectors.drive.GoogleDriveClient
@@ -75,7 +76,7 @@ fun DriveFilesScreen(
                 if (viewModel.canGoUp) TextButton(onClick = viewModel::goUp) { Text("Up") }
                 TextButton(onClick = viewModel::refresh) { Text("Refresh") }
                 if (viewModel.personal) TextButton(onClick = onConnectDrive) { Text("Connect Google Drive") }
-                else if (!viewModel.hubSignedIn) TextButton(onClick = onSignInToHub) { Text("Sign in to X-Brain") }
+                else if (!viewModel.hubSignedIn || viewModel.hubNeedsSignIn) TextButton(onClick = onSignInToHub) { Text("Sign in to X-Brain") }
             }
             Text(viewModel.folderName, style = MaterialTheme.typography.titleMedium)
             if (viewModel.loading) CircularProgressIndicator(Modifier.padding(16.dp))
@@ -119,6 +120,8 @@ class DriveFilesViewModel @Inject constructor(
         private set
     var hubSignedIn by mutableStateOf(false)
         private set
+    var hubNeedsSignIn by mutableStateOf(false)
+        private set
     var files by mutableStateOf<List<DriveFileRow>>(emptyList())
         private set
     var loading by mutableStateOf(false)
@@ -141,6 +144,7 @@ class DriveFilesViewModel @Inject constructor(
                     val updatedHubSignIn = hubCredential != null
                     if (updatedHubSignIn != hubSignedIn || load == null) personal = !updatedHubSignIn
                     hubSignedIn = updatedHubSignIn
+                    hubNeedsSignIn = false
                     folders = emptyList()
                     refresh()
                 }
@@ -202,8 +206,12 @@ class DriveFilesViewModel @Inject constructor(
                     files = (files + rows).distinctBy { it.id }
                         .sortedWith(compareByDescending<DriveFileRow> { it.folder }.thenBy { it.name.lowercase() })
                     nextPageToken = continuation
+                    if (!personalSource) hubNeedsSignIn = false
                 }
-                is VmResult.Failure -> message = result.error.summary
+                is VmResult.Failure -> {
+                    message = result.error.summary
+                    if (!personalSource && result.error is VmError.Authentication) hubNeedsSignIn = true
+                }
             }
             loading = false
         }

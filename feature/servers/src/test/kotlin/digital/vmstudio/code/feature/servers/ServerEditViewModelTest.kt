@@ -7,11 +7,12 @@ import digital.vmstudio.code.core.database.entity.SshAuthMethod
 import digital.vmstudio.code.core.database.entity.ServerEnvironment
 import digital.vmstudio.code.core.ssh.connection.SshConnectionManager
 import digital.vmstudio.code.core.ssh.model.Server
+import digital.vmstudio.code.core.ssh.model.ServerDraft
 import digital.vmstudio.code.core.ssh.model.ServerField
 import digital.vmstudio.code.core.ssh.repository.ServerRepository
 import io.mockk.coEvery
 import io.mockk.mockk
-import io.mockk.verify
+import io.mockk.coVerify
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -29,6 +30,13 @@ import org.junit.Test
 class ServerEditViewModelTest {
 
     private val dispatcher = UnconfinedTestDispatcher()
+    private val validDraft = ServerDraft(
+        name = "Test Server",
+        host = "203.0.113.10",
+        username = "deploy",
+        authMethod = SshAuthMethod.PASSWORD,
+        password = "test-password",
+    )
 
     private lateinit var serverRepository: ServerRepository
     private lateinit var connectionManager: SshConnectionManager
@@ -142,7 +150,7 @@ class ServerEditViewModelTest {
     }
 
     @Test
-    fun `applyPreset mac linux pc sets mac/linux defaults`() {
+    fun `applyPreset mac linux pc sets Mac and Linux defaults`() {
         viewModel.applyPreset(ServerPreset.MAC_LINUX_PC)
         val d = viewModel.uiState.value.draft
         assertEquals("/bin/zsh", d.preferredShell)
@@ -172,7 +180,7 @@ class ServerEditViewModelTest {
         viewModel.setHost("invalid host with spaces")
         viewModel.testConnection()
 
-        verify(exactly = 0) { serverRepository.save(any()) }
+        coVerify(exactly = 0) { serverRepository.save(any()) }
 
         assertTrue(viewModel.uiState.value.showValidation)
         assertNotNull(viewModel.uiState.value.validation[ServerField.HOST])
@@ -181,6 +189,7 @@ class ServerEditViewModelTest {
 
     @Test
     fun `testConnection persists the draft then reconnects`() = runTest {
+        viewModel.updateDraft { validDraft }
         val server = Server(
             id = "srv-1",
             name = "Test Server",
@@ -197,8 +206,8 @@ class ServerEditViewModelTest {
 
         viewModel.testConnection()
 
-        verify(exactly = 1) { serverRepository.save(any()) }
-        verify(exactly = 1) { connectionManager.reconnect("srv-1") }
+        coVerify(exactly = 1) { serverRepository.save(any()) }
+        coVerify(exactly = 1) { connectionManager.reconnect("srv-1") }
 
         assertFalse(viewModel.uiState.value.isTesting)
     }
@@ -213,6 +222,7 @@ class ServerEditViewModelTest {
             username = "root",
             authMethod = SshAuthMethod.PASSWORD,
         )
+        coEvery { serverRepository.draftFor("srv-existing") } returns VmResult.Success(validDraft.copy(id = "srv-existing"))
         viewModel = ServerEditViewModel(
             serverRepository = serverRepository,
             connectionManager = connectionManager,
@@ -225,20 +235,21 @@ class ServerEditViewModelTest {
 
         viewModel.testConnection()
 
-        verify(exactly = 0) { serverRepository.delete(any()) }
+        coVerify(exactly = 0) { serverRepository.delete(any()) }
         assertEquals("srv-existing", viewModel.uiState.value.draft.id)
     }
 
     @Test
     fun `testConnection save failure reports saveError`() = runTest {
+        viewModel.updateDraft { validDraft }
         coEvery { serverRepository.save(any()) } returns VmResult.Failure(
             VmError.Unexpected(summary = "db down", reason = "locked"),
         )
 
         viewModel.testConnection()
 
-        verify(exactly = 1) { serverRepository.save(any()) }
-        verify(exactly = 0) { connectionManager.reconnect(any()) }
+        coVerify(exactly = 1) { serverRepository.save(any()) }
+        coVerify(exactly = 0) { connectionManager.reconnect(any()) }
 
         assertFalse(viewModel.uiState.value.isTesting)
         assertNotNull(viewModel.uiState.value.saveError)
@@ -247,6 +258,7 @@ class ServerEditViewModelTest {
 
     @Test
     fun `testConnection connect failure cleans up new server`() = runTest {
+        viewModel.updateDraft { validDraft }
         val server = Server(
             id = "srv-new",
             name = "Test Server",
@@ -267,7 +279,7 @@ class ServerEditViewModelTest {
 
         viewModel.testConnection()
 
-        verify(exactly = 1) { serverRepository.delete("srv-new") }
+        coVerify(exactly = 1) { serverRepository.delete("srv-new") }
         assertFalse(viewModel.uiState.value.isTesting)
         assertNotNull(viewModel.uiState.value.saveError)
         assertNull(viewModel.uiState.value.draft.id)
@@ -278,7 +290,7 @@ class ServerEditViewModelTest {
         viewModel.setHost("not a host")
         viewModel.save()
 
-        verify(exactly = 0) { serverRepository.save(any()) }
+        coVerify(exactly = 0) { serverRepository.save(any()) }
         assertTrue(viewModel.uiState.value.showValidation)
         assertFalse(viewModel.uiState.value.isSaving)
     }
@@ -293,6 +305,7 @@ class ServerEditViewModelTest {
             username = "root",
             authMethod = SshAuthMethod.PASSWORD,
         )
+        coEvery { serverRepository.draftFor("srv-1") } returns VmResult.Success(validDraft.copy(id = "srv-1"))
         viewModel = ServerEditViewModel(
             serverRepository = serverRepository,
             connectionManager = connectionManager,
@@ -302,8 +315,8 @@ class ServerEditViewModelTest {
 
         viewModel.save()
 
-        verify(exactly = 1) { serverRepository.save(any()) }
-        verify(exactly = 1) { connectionManager.disconnect("srv-1") }
+        coVerify(exactly = 1) { serverRepository.save(any()) }
+        coVerify(exactly = 1) { connectionManager.disconnect("srv-1") }
 
         assertFalse(viewModel.uiState.value.isSaving)
         assertNull(viewModel.uiState.value.saveError)
@@ -312,13 +325,14 @@ class ServerEditViewModelTest {
 
     @Test
     fun `save failure keeps isSaving false and stores error`() = runTest {
+        viewModel.updateDraft { validDraft }
         coEvery { serverRepository.save(any()) } returns VmResult.Failure(
             VmError.Unexpected(summary = "save failed", reason = "constraint"),
         )
 
         viewModel.save()
 
-        verify(exactly = 1) { serverRepository.save(any()) }
+        coVerify(exactly = 1) { serverRepository.save(any()) }
         assertFalse(viewModel.uiState.value.isSaving)
         assertNotNull(viewModel.uiState.value.saveError)
         assertEquals("save failed", viewModel.uiState.value.saveError?.summary)
@@ -326,6 +340,7 @@ class ServerEditViewModelTest {
 
     @Test
     fun `dismissError clears saveError`() = runTest {
+        viewModel.updateDraft { validDraft }
         coEvery { serverRepository.save(any()) } returns VmResult.Failure(
             VmError.Unexpected(summary = "e", reason = "r"),
         )

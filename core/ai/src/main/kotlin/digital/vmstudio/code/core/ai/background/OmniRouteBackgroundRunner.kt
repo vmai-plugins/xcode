@@ -59,6 +59,7 @@ class OmniRouteBackgroundRunner @Inject constructor(
         permissionMode: AgentPermissionMode,
         history: List<ConversationTurn>,
         contextChars: Int,
+        workspaceBranch: String? = null,
     ): VmResult<String> = withContext(ioDispatcher) {
         val mode = when (val resolved = modeFor(serverId, permissionMode)) {
             is VmResult.Failure -> return@withContext resolved
@@ -85,6 +86,7 @@ class OmniRouteBackgroundRunner @Inject constructor(
             put("model", model)
             put("prompt", turns.lastOrNull()?.text ?: prompt)
             put("cwd", workingDirectory)
+            workspaceBranch?.let { put("workspace_branch", it) }
             put("mode", mode)
             put("context_chars", contextChars)
             put("system_prompt", systemPrompt(workingDirectory, mode))
@@ -275,7 +277,7 @@ class OmniRouteBackgroundRunner @Inject constructor(
     companion object {
         const val RUN_ID_PREFIX = "xo-"
         private const val TAG = "OmniRouteBackground"
-        private const val RUNNER_VERSION = "5"
+        internal const val RUNNER_VERSION = "6"
         private const val RUNNER_RESOURCE = "/xcodes/xcodes_agent.py"
         private const val RUNNER_PATH = ".xcodes/bin/xcodes_agent.py"
         private const val RUNNER = "python3 ~/.xcodes/bin/xcodes_agent.py"

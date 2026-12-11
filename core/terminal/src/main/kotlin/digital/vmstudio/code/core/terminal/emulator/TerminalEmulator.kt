@@ -461,9 +461,6 @@ class TerminalEmulator(
         if (all) tabStops.clear() else tabStops.remove(cursorColumn)
     }
 
-    /** Current pen, exposed for tests and for the renderer's default background. */
-    internal fun currentStyle(): Long = style
-
     companion object {
         const val DEFAULT_SCROLLBACK = 5_000
         const val DEFAULT_TAB_WIDTH = 8

@@ -274,7 +274,7 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    fun signOut() {
+    fun signOut(onComplete: () -> Unit) {
         viewModelScope.launch {
             when (val result = projectHubClient.revokeGoogleSession()) {
                 is VmResult.Success -> Unit
@@ -293,6 +293,7 @@ class SettingsViewModel @Inject constructor(
                 }
             }
             preferencesRepository.signOutUser()
+            onComplete()
         }
     }
 }

@@ -96,8 +96,14 @@ abstract class VmDatabase : RoomDatabase() {
     abstract fun workspaceDao(): WorkspaceDao
 
     companion object {
-        const val VERSION = 2
+        const val VERSION = 3
         const val NAME = "vmstudio.db"
+
+        val MIGRATION_2_3 = object : androidx.room.migration.Migration(2, 3) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE conversation ADD COLUMN workspaceBranch TEXT")
+            }
+        }
 
         /** Migration from version 1 (initial schema) to version 2 (gitLocation + llmModel). */
         val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {

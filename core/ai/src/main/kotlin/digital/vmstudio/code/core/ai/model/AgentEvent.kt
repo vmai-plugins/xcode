@@ -197,6 +197,7 @@ data class AgentRunConfig(
     val googleDriveToken: String? = null,
     val googleSheetsToken: String? = null,
     val sharedDriveAvailable: Boolean = false,
+    val workspaceBranch: String? = null,
 ) {
     companion object {
         /**

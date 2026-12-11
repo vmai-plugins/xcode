@@ -41,6 +41,7 @@ data class ConversationEntity(
     val promptTokens: Long = 0,
     val completionTokens: Long = 0,
     val isArchived: Boolean = false,
+    val workspaceBranch: String? = null,
 )
 
 @Entity(

@@ -84,8 +84,6 @@ import digital.vmstudio.code.navigation.VmNavHost
 import digital.vmstudio.code.navigation.navigateToNewChat
 import kotlinx.coroutines.launch
 
-private const val DRAWER_RECENT_CHATS = 50
-
 private data class WorkspaceShortcut(
     val destination: VmDestination,
     val label: String,

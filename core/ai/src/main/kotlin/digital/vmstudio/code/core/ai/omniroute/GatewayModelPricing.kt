@@ -48,21 +48,6 @@ object GatewayModelPricing {
             lower.contains("/free/")
     }
 
-    private val FREE_PROVIDER_OWNERS = setOf(
-        "groq",
-        "g4f-groq",
-        "cloudflare-ai",
-        "free-ai",
-        "opencode",
-        "gemini-web",
-        "qwen-web",
-        "huggingchat",
-        "theoldllm",
-        "aihorde",
-        "uncloseai",
-        "chipotle",
-    )
-
     private fun isFreeEntry(entry: JsonObject): Boolean {
         val flag = listOf("free", "is_free").any { key ->
             (entry[key] as? JsonPrimitive)?.content?.toBooleanStrictOrNull() == true
@@ -73,8 +58,6 @@ object GatewayModelPricing {
         val tagged = (entry["tags"] as? JsonArray)?.any {
             (it as? JsonPrimitive)?.content?.equals("free", ignoreCase = true) == true
         } == true
-        val owner = (entry.jsonString("owned_by") ?: entry.jsonString("provider"))?.lowercase()?.trim()
-        val freeOwner = owner != null && owner in FREE_PROVIDER_OWNERS
         val pricing = entry["pricing"] as? JsonObject
         val zeroOpenRouter = pricing != null && listOf("prompt", "completion").all { key ->
             (pricing[key] as? JsonPrimitive)?.content?.toDoubleOrNull() == 0.0
@@ -82,6 +65,6 @@ object GatewayModelPricing {
         val zeroOmniRoute = pricing != null && listOf("input", "output").all { key ->
             (pricing[key] as? JsonPrimitive)?.content?.toDoubleOrNull() == 0.0
         }
-        return flag || tier || tagged || freeOwner || zeroOpenRouter || zeroOmniRoute
+        return flag || tier || tagged || zeroOpenRouter || zeroOmniRoute
     }
 }

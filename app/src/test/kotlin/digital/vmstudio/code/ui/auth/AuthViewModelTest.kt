@@ -16,6 +16,7 @@ import digital.vmstudio.code.core.project.HubGoogleSession
 import digital.vmstudio.code.core.project.VmProjectHubClient
 import digital.vmstudio.code.core.security.model.CredentialRef
 import digital.vmstudio.code.core.security.model.SecretType
+import digital.vmstudio.code.core.security.store.HubCredentialManager
 import digital.vmstudio.code.core.security.store.SecureCredentialStore
 import digital.vmstudio.code.core.ui.component.openOAuthBrowser
 import io.mockk.coEvery
@@ -46,6 +47,7 @@ class AuthViewModelTest {
     private lateinit var googleAuthClient: GoogleAuthClient
     private lateinit var projectHubClient: VmProjectHubClient
     private lateinit var credentialStore: SecureCredentialStore
+    private lateinit var hubCredentialManager: HubCredentialManager
     private lateinit var driveOAuthState: GoogleDriveOAuthState
     private lateinit var gitHubAuthCoordinator: GitHubAuthCoordinator
     private lateinit var viewModel: AuthViewModel
@@ -62,6 +64,8 @@ class AuthViewModelTest {
         googleAuthClient = mockk(relaxed = true)
         projectHubClient = mockk(relaxed = true)
         credentialStore = mockk(relaxed = true)
+        hubCredentialManager = mockk()
+        coEvery { hubCredentialManager.clear() } returns VmResult.Success(Unit)
         driveOAuthState = GoogleDriveOAuthState()
         gitHubAuthCoordinator = mockk(relaxed = true)
         every { gitHubAuthCoordinator.state } returns MutableStateFlow(GitHubAuthState())
@@ -71,6 +75,7 @@ class AuthViewModelTest {
             googleAuthClient = googleAuthClient,
             projectHubClient = projectHubClient,
             credentialStore = credentialStore,
+            hubCredentialManager = hubCredentialManager,
             driveOAuthState = driveOAuthState,
             gitHubAuthCoordinator = gitHubAuthCoordinator,
         )
@@ -127,14 +132,26 @@ class AuthViewModelTest {
             ),
         )
 
+        coEvery { projectHubClient.syncUniversalProjects() } returns VmResult.Success(1)
+        coEvery { projectHubClient.syncAllChatsFromServer(force = true) } returns VmResult.Success(1)
+        coEvery { projectHubClient.syncAllChatsToServer() } returns VmResult.Success(Unit)
+
         viewModel.handleGoogleAuthCode("auth-code-1", "sign_in.abc")
 
         coVerify(exactly = 1) { projectHubClient.exchangeGoogleAuthorizationCode("auth-code-1", "verifier-1") }
         coVerify(exactly = 1) { preferencesRepository.setHubUserTokenCredential("hub-cred-1") }
         coVerify(exactly = 1) { preferencesRepository.setUserProfile("founder@vmstudio.digital", "Founder", null) }
         coVerify(exactly = 1) { preferencesRepository.setHasSignedIn(true) }
-        coVerify(exactly = 1) { projectHubClient.syncHubCredentialsAndVps() }
+        io.mockk.coVerifyOrder {
+            preferencesRepository.setHubUserTokenCredential("hub-cred-1")
+            projectHubClient.syncHubCredentialsAndVps()
+            projectHubClient.syncUniversalProjects()
+            projectHubClient.syncAllChatsFromServer(force = true)
+            projectHubClient.syncAllChatsToServer()
+        }
         assertTrue(viewModel.uiState.value.isSignedIn)
+        viewModel.consumeSignIn()
+        assertFalse(viewModel.uiState.value.isSignedIn)
     }
 
     @Test
@@ -187,11 +204,5 @@ class AuthViewModelTest {
         }
         coVerify(exactly = 1) { preferencesRepository.setHasSignedIn(true) }
         assertTrue(viewModel.uiState.value.isSignedIn)
-    }
-
-    @Test
-    fun `API key or Hub token login method is removed from AuthViewModel`() {
-        val hasTokenSignIn = AuthViewModel::class.java.declaredMethods.any { it.name == "signInWithToken" }
-        assertFalse(hasTokenSignIn)
     }
 }

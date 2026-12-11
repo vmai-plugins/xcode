@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.shape.CircleShape
@@ -31,9 +32,11 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.ui.unit.sp
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -418,124 +421,79 @@ internal fun GatewayStatus(
 /**
  * Detached runs for this project.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun BackgroundRunsSection(
+internal fun ChatRunPanel(
+    target: String,
+    folder: String,
+    branch: String?,
+    status: String?,
+    queuedCount: Int,
     runs: List<BackgroundRun>,
+    onDismiss: () -> Unit,
+    onReview: (() -> Unit)?,
+    onVerify: (() -> Unit)?,
+    onChangeBranch: ((String) -> Unit)?,
     onOpenLogs: (String) -> Unit,
     onStop: (String) -> Unit,
     onRefresh: () -> Unit,
 ) {
-    if (runs.isEmpty()) return
-    val spacing = VmTheme.spacing
-
-    var expanded by remember { mutableStateOf(true) }
-
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = spacing.md, vertical = 4.dp),
-    ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { expanded = !expanded },
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(12.dp),
-                        strokeWidth = 2.dp,
-                        color = Color(0xFF4CAF50),
-                    )
-                    Text(
-                        text = "${runs.size} task${if (runs.size > 1) "s" else ""} running",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                    ) {
-                        Text(
-                            text = "LIVE",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFF4CAF50),
-                        )
-                    }
-                }
-
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
-                        onClick = onRefresh,
-                        modifier = Modifier.size(28.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = "Refresh tasks",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                    Icon(
-                        imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                        contentDescription = if (expanded) "Collapse" else "Expand",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
+    var editingBranch by remember { mutableStateOf(false) }
+    var branchInput by remember(branch) { mutableStateOf(branch.orEmpty()) }
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text("Run details", style = MaterialTheme.typography.titleLarge)
+            Text(target, style = MaterialTheme.typography.titleMedium)
+            if (folder.isNotBlank()) Text(folder, style = MaterialTheme.typography.bodyMedium)
+            branch?.let { Text("Branch · $it", style = MaterialTheme.typography.bodyMedium) }
+            Text(status ?: "No active run", style = MaterialTheme.typography.bodyMedium)
+            if (queuedCount > 0) Text("$queuedCount queued", style = MaterialTheme.typography.bodySmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                onVerify?.let { TextButton(onClick = it) { Text("Verify folder") } }
+                onReview?.let { TextButton(onClick = it) { Text("Review") } }
+                if (onChangeBranch != null) TextButton(onClick = { editingBranch = !editingBranch }) { Text("Branch") }
             }
-
-            if (expanded) {
-                Spacer(modifier = Modifier.size(8.dp))
+            if (editingBranch && onChangeBranch != null) {
+                OutlinedTextField(
+                    value = branchInput,
+                    onValueChange = { branchInput = it },
+                    label = { Text("Branch for a new chat") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                )
+                TextButton(
+                    onClick = { onChangeBranch(branchInput) },
+                    enabled = branchInput.trim().let { it.isNotEmpty() && it != "HEAD" && it != branch },
+                ) { Text("Start new chat") }
+            }
+            if (runs.isNotEmpty()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("VPS background runs", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                    IconButton(onClick = onRefresh) { Icon(Icons.Default.Refresh, "Refresh runs") }
+                }
                 runs.forEach { run ->
                     val id = run.id ?: return@forEach
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(12.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        Text(
-                            text = run.name ?: id,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        VmButton(
-                            text = "Logs",
-                            onClick = { onOpenLogs(id) },
-                            style = VmButtonStyle.Tertiary,
-                        )
-                        IconButton(
-                            onClick = { onStop(id) },
-                            modifier = Modifier.size(28.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Stop,
-                                contentDescription = "Stop this run",
-                                tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(16.dp),
+                    val runStatus = when {
+                        run.isBlocked -> "Blocked"
+                        run.result == "failed" -> "Failed"
+                        run.result == "stopped" -> "Stopped"
+                        run.isRunning -> "Running"
+                        else -> "Completed"
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(run.name ?: id, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                listOfNotNull(runStatus, run.workspaceBranch).joinToString(" · "),
+                                style = MaterialTheme.typography.bodySmall,
                             )
+                        }
+                        TextButton(onClick = { onOpenLogs(id) }) { Text("Logs") }
+                        if (run.isRunning || run.isBlocked) {
+                            IconButton(onClick = { onStop(id) }) { Icon(Icons.Default.Stop, "Stop run") }
                         }
                     }
                 }
