@@ -75,6 +75,7 @@ class AgentTurnExecutor @Inject constructor(
     private val credentialStore: SecureCredentialStore,
     private val antigravityRemoteBridge: AntigravityRemoteBridge,
     private val projectHubClient: VmProjectHubClient,
+    private val mcpManager: digital.vmstudio.code.core.ai.mcp.McpManager,
 ) {
     fun enqueueOrStart(
         queueItemId: String,
@@ -203,7 +204,7 @@ class AgentTurnExecutor @Inject constructor(
                 .map { it.groupValues[1].ifEmpty { it.groupValues[2] } }
                 .distinct()
                 .filterNot { token ->
-                    token.equals("file", ignoreCase = true) ||
+                    token.equals("file", ignoreCase = true) || token.equals("connector", ignoreCase = true) ||
                         token.equals("git-diff", ignoreCase = true) ||
                         token.equals("terminal", ignoreCase = true)
                 }
@@ -256,8 +257,20 @@ class AgentTurnExecutor @Inject constructor(
                 handle.emitEvent(AgentEvent.Diagnostic("Mentioned Context: $elements", isStderr = false))
             }
 
+            val requestedConnectorIds = composerConnectorMentions(request.resolvedPrompt)
+            val availableConnectors = if (requestedConnectorIds.isEmpty()) emptySet() else
+                mcpManager.getEnabledServers(workDir).mapTo(mutableSetOf()) { it.id }
+
             val fullPrompt = buildString {
                 append(resolvedPrompt)
+                for (id in requestedConnectorIds) {
+                    if (id in availableConnectors) {
+                        append("\n\nThe user selected the configured MCP connector with ID $id.")
+                        append(" Use this exact server_name with mcp_list_tools to discover its actions before using it.")
+                    } else {
+                        append("\n\nConnector reference $id is unavailable in this workspace. Report that limitation; do not substitute another connector.")
+                    }
+                }
                 if (isWebSearchRequested) {
                     append("\n\n[Web Search & Grounding Directive]\n")
                     append("The user requested live web research for this query. Perform real-time web searches and use web_fetch to consult authoritative online documentation, official references, and up-to-date resources before answering.\n")

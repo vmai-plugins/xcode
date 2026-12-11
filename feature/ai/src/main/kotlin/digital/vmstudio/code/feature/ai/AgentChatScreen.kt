@@ -30,6 +30,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -266,7 +267,7 @@ fun AgentChatScreen(
     val openDiff: (String) -> Unit = remember(state.serverId) {
         { path -> state.serverId?.let { onOpenDiff(it, path) } }
     }
-    var attachments by remember { mutableStateOf(emptyList<Uri>()) }
+    var attachments by rememberSaveable { mutableStateOf(emptyList<Uri>()) }
     var showGithubTreeSheet by remember { mutableStateOf(false) }
     val githubRepoFullName = remember(state.workingDirectory) {
         if (state.workingDirectory.startsWith("/github/")) {
@@ -958,6 +959,7 @@ fun AgentChatScreen(
                 workingDirectory = state.workingDirectory,
                 onEditDirectory = { showDirectoryDialog = true },
                 availableProjects = state.availableProjects,
+                connectorMentions = state.connectorMentions,
                 githubRepositories = state.githubRepositories,
                 availableServers = state.availableServers,
                 onPinGitHubRepo = viewModel::selectGithubRepo,

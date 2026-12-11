@@ -24,6 +24,7 @@ import digital.vmstudio.code.core.ai.omniroute.agent.ToolApprovalGate
 import digital.vmstudio.code.core.ai.provider.AiProviderRegistry
 import digital.vmstudio.code.core.ai.repository.AgentConversationRepository
 import digital.vmstudio.code.core.ai.repository.StoredEntry
+import digital.vmstudio.code.core.ai.mcp.isAvailableIn
 import digital.vmstudio.code.core.common.dispatcher.ApplicationScope
 import digital.vmstudio.code.core.common.error.VmError
 import digital.vmstudio.code.core.common.log.LogCategory
@@ -53,7 +54,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -145,6 +148,7 @@ data class AgentChatUiState(
     val backgroundRuns: List<BackgroundRun> = emptyList(),
     val isStartingBackgroundRun: Boolean = false,
     val initialPrompt: String? = null,
+    val connectorMentions: List<ComposerConnectorMention> = emptyList(),
     val error: VmError? = null,
     val availableProjects: List<Project> = emptyList(),
     val selectedModel: String = "",
@@ -217,6 +221,7 @@ class AgentChatViewModel @Inject constructor(
     private val remoteFileSystem: RemoteFileSystem,
     private val backgroundRunner: BackgroundAgentRunner,
     private val serverSideRunner: OmniRouteBackgroundRunner,
+    private val mcpManager: digital.vmstudio.code.core.ai.mcp.McpManager,
     @ApplicationScope private val applicationScope: CoroutineScope,
     private val preferences: UserPreferencesSource,
     private val projectRepository: ProjectRepository,
@@ -304,6 +309,7 @@ class AgentChatViewModel @Inject constructor(
 
     init {
         applyStoredDefaults()
+        observeComposerConnectors()
         // Restore pending tool approvals survived from a prior process run so the UI
         // can show them again immediately instead of losing them on restart.
         viewModelScope.launch {
@@ -593,6 +599,21 @@ class AgentChatViewModel @Inject constructor(
                         setWorkingDirectory(repo.path)
                     }
                 }
+            }
+        }
+    }
+
+    private fun observeComposerConnectors() {
+        viewModelScope.launch {
+            kotlinx.coroutines.flow.combine(
+                mcpManager.servers,
+                _uiState.map { it.workingDirectory }.distinctUntilChanged(),
+            ) { servers, directory ->
+                servers.filter { it.isAvailableIn(directory) }
+                    .map { ComposerConnectorMention(it.id, it.name) }
+                    .sortedBy { it.name.lowercase() }
+            }.collect { connectors ->
+                _uiState.update { it.copy(connectorMentions = connectors) }
             }
         }
     }

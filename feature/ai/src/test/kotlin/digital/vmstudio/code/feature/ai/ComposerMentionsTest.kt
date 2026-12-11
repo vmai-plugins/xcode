@@ -23,4 +23,10 @@ class ComposerMentionsTest {
             composerFileMentions("Read $reference and @file:README.md before $reference"),
         )
     }
+
+    @Test
+    fun `connector mentions preserve stable IDs without duplicate references`() {
+        val reference = formatComposerConnectorMention("docs-123")
+        assertEquals(listOf("docs-123", "pdf-456"), composerConnectorMentions("$reference${reference}@connector:pdf-456"))
+    }
 }

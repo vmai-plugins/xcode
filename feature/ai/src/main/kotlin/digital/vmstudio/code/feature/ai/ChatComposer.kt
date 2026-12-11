@@ -15,6 +15,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import digital.vmstudio.code.core.common.format.resolveDisplayName
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -80,6 +81,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -138,6 +140,7 @@ internal fun ModernComposer(
     availableProjects: List<Project> = emptyList(),
     githubRepositories: List<GitHubRepository> = emptyList(),
     availableServers: List<ChatServerOption> = emptyList(),
+    connectorMentions: List<ComposerConnectorMention> = emptyList(),
     onPinGitHubRepo: ((GitHubRepository) -> Unit)? = null,
     onPinProject: ((Project) -> Unit)? = null,
     onRefreshGitHub: (() -> Unit)? = null,
@@ -493,6 +496,17 @@ internal fun ModernComposer(
                         },
                     )
                 }
+
+                connectorMentions.asSequence()
+                    .filter { it.name.contains(query, ignoreCase = true) }
+                    .take(6)
+                    .forEach { connector ->
+                        MentionChip(
+                            label = connector.name,
+                            icon = Icons.Default.Extension,
+                            onClick = { replaceAtTag(formatComposerConnectorMention(connector.id)) },
+                        )
+                    }
 
                 matchingProjects.forEach { project ->
                     val insertText = if (project.name.contains(" ")) "@\"${project.name}\" " else "@${project.name} "
@@ -867,6 +881,8 @@ internal fun ModernComposer(
             onOpenConnectors = onOpenConnectors,
             onOpenSwarmGuide = { showSwarmGuide = true },
             onOpenMentions = { showMentionSheet = true },
+            connectorMentions = connectorMentions,
+            onMentionConnector = { textState.text = insertComposerMention(textState.text, formatComposerConnectorMention(it)) },
             onSend = onSend,
             onSendInBackground = onSendInBackground,
             onStop = onStop,
@@ -1003,6 +1019,8 @@ private fun ComposerInputCapsule(
     onOpenConnectors: (() -> Unit)?,
     onOpenSwarmGuide: () -> Unit,
     onOpenMentions: () -> Unit,
+    connectorMentions: List<ComposerConnectorMention>,
+    onMentionConnector: (String) -> Unit,
     onSend: (String) -> Unit,
     onSendInBackground: (String, () -> Unit) -> Unit,
     onStop: () -> Unit,
@@ -1038,6 +1056,8 @@ private fun ComposerInputCapsule(
                 onPermissionModeChange = onPermissionModeChange,
                 onSquadPresetChange = onSquadPresetChange,
                 onOpenConnectors = onOpenConnectors,
+                connectorMentions = connectorMentions,
+                onMentionConnector = onMentionConnector,
                 onOpenSwarmGuide = onOpenSwarmGuide,
                 onTriggerWebSearch = {
                     val trimmed = textState.text.trim()
@@ -1308,6 +1328,8 @@ private fun ComposerPlusMenu(
     folderName: String,
     permissionMode: AgentPermissionMode,
     squadPreset: digital.vmstudio.code.core.ai.model.AgentSquadPreset = digital.vmstudio.code.core.ai.model.AgentSquadPreset.FULL_STACK,
+    connectorMentions: List<ComposerConnectorMention>,
+    onMentionConnector: (String) -> Unit,
     onAttach: (Uri) -> Unit,
     onEditDirectory: () -> Unit,
     onPermissionModeChange: (AgentPermissionMode) -> Unit,
@@ -1321,6 +1343,18 @@ private fun ComposerPlusMenu(
 ) {
     var expanded by remember { mutableStateOf(false) }
     val context = LocalContext.current
+    var capturePath by rememberSaveable { mutableStateOf<String?>(null) }
+    val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { captured ->
+        capturePath?.let { path ->
+            val file = java.io.File(path)
+            if (captured && file.length() > 0L) {
+                onAttach(FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file))
+            } else {
+                file.delete()
+            }
+        }
+        capturePath = null
+    }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         uris.forEach { uri ->
             runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
@@ -1348,6 +1382,23 @@ private fun ComposerPlusMenu(
             }
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenuItem(
+                text = { Text("Take photo") },
+                leadingIcon = { Icon(Icons.Default.Add, contentDescription = null) },
+                onClick = {
+                    expanded = false
+                    try {
+                        val folder = java.io.File(context.cacheDir, "chat-camera").apply { mkdirs() }
+                        val file = java.io.File.createTempFile("photo-", ".jpg", folder)
+                        capturePath = file.path
+                        camera.launch(FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file))
+                    } catch (error: Exception) {
+                        capturePath?.let { java.io.File(it).delete() }
+                        capturePath = null
+                        Toast.makeText(context, "Could not open the camera", Toast.LENGTH_SHORT).show()
+                    }
+                },
+            )
             DropdownMenuItem(
                 text = { Text("Add photos") },
                 leadingIcon = { Icon(Icons.Default.AttachFile, contentDescription = null) },
@@ -1381,6 +1432,16 @@ private fun ComposerPlusMenu(
                     onEditDirectory()
                 },
             )
+            connectorMentions.take(6).forEach { connector ->
+                DropdownMenuItem(
+                    text = { Text(connector.name) },
+                    leadingIcon = { Icon(Icons.Default.Extension, contentDescription = null) },
+                    onClick = {
+                        expanded = false
+                        onMentionConnector(connector.id)
+                    },
+                )
+            }
             if (onOpenConnectors != null) {
                 DropdownMenuItem(
                     text = {

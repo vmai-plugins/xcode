@@ -118,3 +118,9 @@ object McpEndpointNormalizer {
         }
     }
 }
+
+fun McpServerConfig.isAvailableIn(workspacePath: String?): Boolean {
+    if (!isEnabled) return false
+    val scope = projectPath?.trim()?.takeIf { it.isNotEmpty() }
+    return scope == null || scope.trimEnd('/') == workspacePath?.trim()?.trimEnd('/')
+}
