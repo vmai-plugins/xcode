@@ -61,6 +61,29 @@ class OmniRouteProviderTest {
     }
 
     @Test
+    fun `catalog fails on malformed pages or repeated cursors`() = runBlocking {
+        val httpClient = mockk<VmHttpClient>()
+        val credentialStore = mockk<SecureCredentialStore>()
+        val preferences = object : UserPreferencesSource {
+            override val preferences: Flow<UserPreferences> = flowOf(
+                UserPreferences(aiBaseUrl = "https://example.com", aiApiKeyCredentialId = "gateway-key"),
+            )
+        }
+        val firstPage = VmResult.Success("""{"data":[{"id":"first"}],"has_more":true,"last_id":"first"}""")
+        coEvery { credentialStore.read("gateway-key") } answers { VmResult.Success(Secret.of("test-key")) }
+        coEvery { httpClient.execute(any(), any<RetryPolicy>()) } returnsMany listOf(
+            firstPage, VmResult.Success("""{"error":"bad catalog"}"""), firstPage, firstPage,
+        )
+        val provider = OmniRouteProvider(httpClient, credentialStore, preferences, mockk(), mockk())
+
+        val malformed = provider.listModels() as VmResult.Failure
+        assertEquals("OmniRoute returned an invalid model catalog page", malformed.error.summary)
+        val repeatedCursor = provider.listModels() as VmResult.Failure
+        assertEquals("OmniRoute repeated a model catalog cursor", repeatedCursor.error.summary)
+        coVerify(exactly = 4) { httpClient.execute(any(), any<RetryPolicy>()) }
+    }
+
+    @Test
     fun `partial response followed by a stream failure is reported as failed`() = runBlocking {
         val httpClient = mockk<VmHttpClient>()
         val credentialStore = mockk<SecureCredentialStore>()

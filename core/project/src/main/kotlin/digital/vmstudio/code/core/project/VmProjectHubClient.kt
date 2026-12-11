@@ -874,7 +874,7 @@ class VmProjectHubClient @Inject constructor(
 
         val jsonArray = runCatching {
             json.parseToJsonElement((listResult as VmResult.Success).value) as? JsonArray
-        }.getOrNull() ?: return VmResult.Success(0)
+        }.getOrNull() ?: return VmResult.Failure(VmError.Network("Project Hub returned an invalid chat list"))
 
         var restoredCount = 0
 
@@ -895,15 +895,17 @@ class VmProjectHubClient @Inject constructor(
                     .build()
 
                 when (val detailRes = httpClient.execute(detailRequest, RetryPolicy(maxAttempts = 2))) {
-                    is VmResult.Failure -> continue
+                    is VmResult.Failure -> return detailRes
                     is VmResult.Success -> {
                         val root = runCatching { json.parseToJsonElement(detailRes.value) as? JsonObject }.getOrNull()
-                            ?: continue
-                        val cObj = root["conversation"] as? JsonObject ?: continue
-                        val msgsArray = root["messages"] as? JsonArray ?: JsonArray(emptyList())
+                        val cObj = root?.get("conversation") as? JsonObject
+                        val msgsArray = root?.get("messages") as? JsonArray
+                        if (cObj?.str("id") != convId || msgsArray == null) {
+                            return VmResult.Failure(VmError.Network("Project Hub returned invalid chat details"))
+                        }
 
                         val entity = ConversationEntity(
-                            id = cObj.str("id") ?: convId,
+                            id = convId,
                             projectId = cObj.str("projectId"),
                             title = cObj.str("title") ?: "Chat",
                             providerId = cObj.str("providerId") ?: "omniroute",
