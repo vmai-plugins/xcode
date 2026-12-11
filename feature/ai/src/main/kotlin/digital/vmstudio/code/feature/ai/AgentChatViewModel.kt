@@ -184,11 +184,11 @@ data class AgentChatUiState(
      * no project it is a general chat, like the Claude app's.
      */
     val canRun: Boolean
-        get() = selectedModel.isNotBlank() && (!isRunning || queuedMessages.isNotEmpty()) && (health == null || health?.isAvailable == true)
+        get() = selectedModel.isNotBlank() && (!isRunning || queuedMessages.isNotEmpty())
 
     /** Whether the user can send/queue a message right now. */
     val canAcceptInput: Boolean
-        get() = selectedModel.isNotBlank() && (health == null || health?.isAvailable == true)
+        get() = selectedModel.isNotBlank()
 
     /** A server and folder are chosen; tools and Claude Code have somewhere to work. */
     val hasProject: Boolean
@@ -309,6 +309,11 @@ class AgentChatViewModel @Inject constructor(
 
     init {
         applyStoredDefaults()
+        viewModelScope.launch {
+            preferences.preferences.map { it.aiBaseUrl to it.aiApiKeyCredentialId }.distinctUntilChanged().collect {
+                checkHealth()
+            }
+        }
         observeComposerConnectors()
         // Restore pending tool approvals survived from a prior process run so the UI
         // can show them again immediately instead of losing them on restart.
@@ -1174,7 +1179,11 @@ class AgentChatViewModel @Inject constructor(
         checkHealth()
     }
 
-    fun checkHealth() {
+    fun retryGatewayConnection() = checkHealth(forceRefresh = true)
+
+    fun checkHealth() = checkHealth(forceRefresh = false)
+
+    private fun checkHealth(forceRefresh: Boolean) {
         _uiState.update { it.copy(isCheckingHealth = true) }
         // Only the newest check may report: a slow Claude Code probe over SSH that
         // lands after a quick gateway check showed the wrong backend's health and
@@ -1182,18 +1191,22 @@ class AgentChatViewModel @Inject constructor(
         healthJob?.cancel()
         healthJob = viewModelScope.launch {
             val provider = providers.active()
-            when (val result = providers.checkHealth(provider, _uiState.value.serverId)) {
+            when (val result = providers.checkHealth(provider, _uiState.value.serverId, forceRefresh)) {
                 is VmResult.Success -> {
                     val healthValue = result.value
                     if (healthValue.availableModels.isNotEmpty()) {
                         preferenceStore.setAiModels(healthValue.availableModels, healthValue.freeModels)
                     }
                     _uiState.update {
-                        it.copy(health = healthValue, isCheckingHealth = false)
+                        it.copy(
+                            health = healthValue,
+                            isCheckingHealth = false,
+                            selectedModel = it.selectedModel.ifBlank { healthValue.availableModels.firstOrNull().orEmpty() },
+                        )
                     }
                 }
                 is VmResult.Failure -> _uiState.update {
-                    it.copy(isCheckingHealth = false, error = result.error)
+                    it.copy(isCheckingHealth = false, health = AiProviderHealth(kind = provider.kind, isAvailable = false, diagnosis = result.error.summary))
                 }
             }
         }

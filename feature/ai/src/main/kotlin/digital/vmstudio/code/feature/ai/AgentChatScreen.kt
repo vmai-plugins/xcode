@@ -99,6 +99,7 @@ fun AgentChatScreen(
     onOpenMenu: (() -> Unit)? = null,
     onOpenSettings: () -> Unit = {},
     onOpenConnectors: () -> Unit = onOpenSettings,
+    onOpenGatewaySettings: () -> Unit = onOpenSettings,
     /**
      * Invoked when a detached run starts, so the host can begin watching it. The
      * watcher is a service in the app module, which a feature must not reach into.
@@ -440,7 +441,7 @@ fun AgentChatScreen(
             if (!isFullScreen) {
                 ChatTopBar(
                     title = chatTitle ?: currentProjectName,
-                    isConnecting = state.isCheckingHealth,
+                    isConnecting = false,
                     projects = state.availableProjects,
                     workingDirectory = state.workingDirectory,
                     canSwitchProject = canSwitchProject,
@@ -587,11 +588,10 @@ fun AgentChatScreen(
                         )
                     }
 
-                    HealthBanner(
+                    GatewayStatus(
                         state = state,
-                        onRetry = viewModel::checkHealth,
-                        onOpenSettings = onOpenSettings,
-                        onPickModel = viewModel::selectModel,
+                        onRetry = viewModel::retryGatewayConnection,
+                        onOpenSettings = onOpenGatewaySettings,
                     )
                 }
             }
@@ -871,9 +871,12 @@ fun AgentChatScreen(
                     text?.let { urlRegex.find(it)?.value }
                 }
             }
-            val latestFailedTool = remember(state.transcript, state.isRunning) {
-                if (state.isRunning) null
-                else state.transcript.lastOrNull { it is TranscriptItem.ToolCall && it.isError } as? TranscriptItem.ToolCall
+            val latestFailedTool = remember(state.transcript, state.isRunning, state.health) {
+                if (state.isRunning || state.health?.isAvailable == false) null
+                else state.transcript.asReversed()
+                    .takeWhile { it !is TranscriptItem.UserPrompt }
+                    .filterIsInstance<TranscriptItem.ToolCall>()
+                    .firstOrNull { it.isError }
             }
             if (artifacts.isNotEmpty() || (onOpenBrowser != null && detectedLocalPreviewUrl != null) || latestFailedTool != null) {
                 Row(

@@ -1,7 +1,9 @@
 package digital.vmstudio.code.core.ai.provider
 
 import digital.vmstudio.code.core.ai.omniroute.OmniRouteProvider
+import digital.vmstudio.code.core.common.preferences.UserPreferencesSource
 import digital.vmstudio.code.core.common.result.VmResult
+import kotlinx.coroutines.flow.first
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -12,6 +14,7 @@ import javax.inject.Singleton
 @Singleton
 class AiProviderRegistry @Inject constructor(
     private val omniRoute: OmniRouteProvider,
+    private val preferences: UserPreferencesSource,
 ) {
 
     suspend fun active(): AiProvider = omniRoute
@@ -36,7 +39,8 @@ class AiProviderRegistry @Inject constructor(
         serverId: String?,
         forceRefresh: Boolean = false,
     ): VmResult<AiProviderHealth> {
-        val key = HealthCacheKey(provider.kind, serverId)
+        val gateway = preferences.preferences.first()
+        val key = HealthCacheKey(provider.kind, serverId, gateway.aiBaseUrl, gateway.aiApiKeyCredentialId)
         if (!forceRefresh) {
             healthCache[key]?.let { cached ->
                 val age = System.currentTimeMillis() - cached.checkedAtMillis
@@ -45,18 +49,23 @@ class AiProviderRegistry @Inject constructor(
         }
 
         val result = provider.checkHealth(serverId)
-        when (result) {
-            is VmResult.Success ->
-                healthCache[key] = CachedHealth(result.value, System.currentTimeMillis())
-            // A failure invalidates any cached success rather than being cached
-            // itself: the next caller should see this failure too, not a stale
-            // "connected" from before whatever just broke.
-            is VmResult.Failure -> healthCache.remove(key)
+        val health = (result as? VmResult.Success)?.value
+        if (health != null && health.isAvailable && health.isAuthenticated) {
+            val now = System.currentTimeMillis()
+            healthCache.entries.removeAll { (_, entry) -> now - entry.checkedAtMillis >= HEALTH_CACHE_TTL_MILLIS }
+            healthCache[key] = CachedHealth(health, now)
+        } else {
+            healthCache.remove(key)
         }
         return result
     }
 
-    private data class HealthCacheKey(val kind: AiProviderKind, val serverId: String?)
+    private data class HealthCacheKey(
+        val kind: AiProviderKind,
+        val serverId: String?,
+        val baseUrl: String,
+        val credentialId: String?,
+    )
 
     private data class CachedHealth(val health: AiProviderHealth, val checkedAtMillis: Long)
 
