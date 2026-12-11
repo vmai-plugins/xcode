@@ -78,6 +78,27 @@ class VmDatabaseTest {
     )
 
     @Test
+    fun legacyChatPinsItsBranchOnceWhileKeepingTheServerAndFolder() = runTest {
+        val dao = database.conversationDao()
+        val chat = ConversationEntity(
+            id = "chat",
+            projectId = null,
+            title = "Workspace",
+            providerId = "omniroute",
+            serverId = "vps-a",
+            workingDirectory = "/srv/site",
+            modelId = "test",
+            createdAtMillis = 1,
+            updatedAtMillis = 1,
+        )
+        dao.upsert(chat)
+        dao.pinWorkspaceBranch(chat.id, "release/mobile")
+        dao.pinWorkspaceBranch(chat.id, "main")
+
+        assertEquals(chat.copy(workspaceBranch = "release/mobile"), dao.getById(chat.id))
+    }
+
+    @Test
     fun serversRoundTripAndAreObservable() = runTest {
         val dao = database.serverDao()
         val entity = server("srv-1")

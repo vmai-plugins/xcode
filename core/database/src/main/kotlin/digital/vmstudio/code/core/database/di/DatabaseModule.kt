@@ -85,7 +85,7 @@ object DatabaseModule {
                 },
             )
             .fallbackToDestructiveMigrationOnDowngrade(true)
-            .addMigrations(VmDatabase.MIGRATION_1_2)
+            .addMigrations(VmDatabase.MIGRATION_1_2, VmDatabase.MIGRATION_2_3)
             // No fallbackToDestructiveMigration: losing a user's servers and
             // projects on upgrade is never an acceptable outcome. Every schema
             // change ships a real migration.

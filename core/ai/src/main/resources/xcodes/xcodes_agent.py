@@ -29,7 +29,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-VERSION = "5"
+VERSION = "6"
 HOME = os.path.expanduser("~/.xcodes")
 RUNS = os.path.join(HOME, "runs")
 
@@ -471,6 +471,19 @@ def run_tool(cwd, allowed, call):
 
 # --- the loop -------------------------------------------------------------------
 
+def verify_workspace_branch(task):
+    expected = task.get("workspace_branch")
+    if not expected:
+        return
+    result = subprocess.run(
+        ["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=task["cwd"],
+        capture_output=True, text=True, timeout=10, check=False,
+    )
+    actual = result.stdout.strip() if result.returncode == 0 else "unverified"
+    if actual != expected:
+        raise RuntimeError("Expected Git branch %r in this workspace. Current branch: %s." % (expected, actual))
+
+
 def run(directory):
     task = read_json(os.path.join(directory, "task.json"))
     key_path = os.path.join(directory, "key")
@@ -482,7 +495,8 @@ def run(directory):
     started = int(time.time() * 1000)
     state.update(id=os.path.basename(directory), cwd=task["cwd"], name=task["prompt"][:80],
                  kind="background", status="running", state="working", startedAt=started,
-                 pid=os.getpid(), model=task["model"], version=VERSION)
+                 pid=os.getpid(), model=task["model"], version=VERSION,
+                 workspaceBranch=task.get("workspace_branch"))
 
     def on_stop(*_):
         state.event("stopped")
@@ -496,9 +510,9 @@ def run(directory):
     history.append({"role": "user", "content": task["prompt"]})
     state.event("user", text=task["prompt"])
     tokens_in = tokens_out = 0
-    os.chdir(task["cwd"])
-
     try:
+        os.chdir(task["cwd"])
+        verify_workspace_branch(task)
         for _ in range(MAX_ITERATIONS):
             text, calls, (used_in, used_out) = call_model(task, key, history, allowed)
             tokens_in += used_in or 0
@@ -521,6 +535,7 @@ def run(directory):
                     pass
                 state.event("tool_start", id=call["id"], name=call["name"], summary=summarize(call["name"], args),
                             path=args.get("path"))
+                verify_workspace_branch(task)
                 output, is_error = run_tool(task["cwd"], allowed, call)
                 state.event("tool_end", id=call["id"], is_error=is_error, output=output[:4000])
                 history.append({"role": "tool", "tool_call_id": call["id"], "content": output})

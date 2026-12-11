@@ -67,6 +67,7 @@ data class HubProjectItem(
     val tasksDone: Int,
     val tasksTotal: Int,
     val isPartial: Boolean,
+    val branch: String? = null,
 ) {
     /**
      * Universal workspace resolution:
@@ -606,15 +607,26 @@ class VmProjectHubClient @Inject constructor(
             }
         }
 
-        // 5. Auto-configure Primary Cloud VPS Server
+        // Discovery may add a new server but must not repoint a saved server ID.
         val host = creds.vpsHost?.trim()?.takeIf { it.isNotBlank() }
-            ?: digital.vmstudio.code.core.common.preferences.UserPreferences.SOVEREIGN_VPS_HOST
-        val existing = serverRepository.servers.first()
-        val match = existing.firstOrNull {
-            it.host.equals(host, ignoreCase = true) ||
-                (creds.vpsName != null && it.name.equals(creds.vpsName, ignoreCase = true)) ||
-                it.name.contains("VM Studio", ignoreCase = true) ||
-                it.id == digital.vmstudio.code.core.common.preferences.UserPreferences.SOVEREIGN_VPS_ID
+            ?: return@withContext VmResult.Success(creds)
+        val port = creds.vpsPort ?: 22
+        val user = creds.vpsUser?.takeIf { it.isNotBlank() } ?: "root"
+        val savedServers = serverRepository.servers.first()
+        val primaryId = UserPreferences.SOVEREIGN_VPS_ID
+        val matchingServer = savedServers.firstOrNull {
+            it.host.equals(host, ignoreCase = true) && it.port == port && it.username == user
+        }
+        if (matchingServer != null) {
+            if (preferencesRepository.preferences.first().autoConnectServerId == null) {
+                preferencesRepository.setAutoConnectServerId(matchingServer.id)
+            }
+            return@withContext VmResult.Success(creds)
+        }
+        if (savedServers.any { it.id == primaryId }) {
+            return@withContext VmResult.Failure(VmError.Validation(
+                "X-Brain reports a different VPS address or login. Your saved server was preserved.",
+            ))
         }
 
         val privateKey = creds.vpsPrivateKey.orEmpty()
@@ -630,11 +642,11 @@ class VmProjectHubClient @Inject constructor(
         val serverName = creds.vpsName?.takeIf { it.isNotBlank() } ?: "VM Studio Cloud VPS (Primary)"
 
         val draft = ServerDraft(
-            id = match?.id ?: digital.vmstudio.code.core.common.preferences.UserPreferences.SOVEREIGN_VPS_ID,
+            id = primaryId,
             name = serverName,
             host = host,
-            port = (creds.vpsPort ?: 22).toString(),
-            username = creds.vpsUser?.takeIf { it.isNotBlank() } ?: "root",
+            port = port.toString(),
+            username = user,
             authMethod = authMethod,
             password = creds.vpsPassword.orEmpty(),
             privateKeyPem = privateKey,
@@ -642,7 +654,7 @@ class VmProjectHubClient @Inject constructor(
         )
 
         val saveResult = serverRepository.save(draft)
-        if (saveResult is VmResult.Success) {
+        if (saveResult is VmResult.Success && preferencesRepository.preferences.first().autoConnectServerId == null) {
             preferencesRepository.setAutoConnectServerId(saveResult.value.id)
         }
 
@@ -693,7 +705,7 @@ class VmProjectHubClient @Inject constructor(
             }
 
             if (match == null) {
-                val branch = if (hub.hasGithubRepo) "main" else null
+                val branch = hub.branch
                 val created = projectRepository.create(
                     name = hub.name,
                     serverId = targetServerId,
@@ -707,19 +719,9 @@ class VmProjectHubClient @Inject constructor(
                 )
                 if (created is VmResult.Success) syncedCount++
             } else {
-                val updatedServerId = if ((match.serverId == null || match.serverId == "local") && targetServerId != null) {
-                    targetServerId
-                } else {
-                    match.serverId ?: targetServerId
-                }
-                val updatedPath = if (match.remotePath.startsWith("/vmhub/") && targetPath.startsWith("/github/")) targetPath else match.remotePath
-                val updatedBranch = if (hub.hasGithubRepo) (match.branch ?: "main") else match.branch
                 projectRepository.update(
                     match.copy(
                         description = description,
-                        serverId = updatedServerId,
-                        remotePath = updatedPath,
-                        branch = updatedBranch,
                         runtime = hub.stack.takeIf { it.isNotBlank() } ?: match.runtime,
                         packageManager = if (hub.isPartial) "partial" else (hub.priority.takeIf { it.isNotBlank() } ?: match.packageManager),
                     ),
@@ -759,6 +761,7 @@ class VmProjectHubClient @Inject constructor(
             conv.serverId?.let { put("serverId", it) }
             conv.workingDirectory?.let { put("workingDirectory", it) }
             put("modelId", conv.modelId)
+            conv.workspaceBranch?.let { put("workspaceBranch", it) }
             put("promptTokens", conv.promptTokens)
             put("completionTokens", conv.completionTokens)
             put("isArchived", conv.isArchived)
@@ -880,9 +883,10 @@ class VmProjectHubClient @Inject constructor(
                             title = cObj.str("title") ?: "Chat",
                             providerId = cObj.str("providerId") ?: "omniroute",
                             providerSessionId = cObj.str("providerSessionId"),
-                            serverId = cObj.str("serverId"),
-                            workingDirectory = cObj.str("workingDirectory"),
+                            serverId = if (localConv != null) localConv.serverId else cObj.str("serverId"),
+                            workingDirectory = if (localConv != null) localConv.workingDirectory else cObj.str("workingDirectory"),
                             modelId = cObj.str("modelId") ?: "",
+                            workspaceBranch = if (localConv != null) localConv.workspaceBranch else cObj.str("workspaceBranch"),
                             promptTokens = cObj.long("promptTokens") ?: 0L,
                             completionTokens = cObj.long("completionTokens") ?: 0L,
                             isArchived = false,
@@ -986,6 +990,7 @@ class VmProjectHubClient @Inject constructor(
                 tasksDone = tasksDone,
                 tasksTotal = tasksTotal,
                 isPartial = isPartial,
+                branch = (obj.str("branch") ?: obj.str("git_branch"))?.takeIf { it.isNotBlank() },
             )
         }
     }
@@ -1075,18 +1080,17 @@ class VmProjectHubClient @Inject constructor(
 
         for (node in effectiveNodes) {
             if (node.id.isBlank() || node.id == "unknown") continue
-            val existing = existingServers[node.id]
+            if (node.id in existingServers) continue
             val resolvedHost = node.ip.ifBlank { node.tailscaleIp }
             if (resolvedHost.isBlank()) continue
 
             val draft = ServerDraft(
-                id = existing?.id ?: node.id,
-                name = existing?.name ?: node.name,
+                id = node.id,
+                name = node.name,
                 host = resolvedHost,
-                port = existing?.port?.toString() ?: "22",
-                username = existing?.username?.ifBlank { "tripc" } ?: if (node.id.contains("vps")) "root" else "tripc",
+                port = "22",
+                username = if (node.id.contains("vps")) "root" else "tripc",
                 authMethod = SshAuthMethod.PRIVATE_KEY,
-                retainExistingSecret = existing != null,
             )
             val saveRes = serverRepository.save(draft)
             if (saveRes is VmResult.Success) count++
@@ -1103,9 +1107,11 @@ class VmProjectHubClient @Inject constructor(
             Triple("OnlinePuja.live", vpsId, "/home/onlinepujalive/htdocs/onlinepuja.live"),
             Triple("TripCosmos.co", vpsId, "/home/tripcosmosco/htdocs/tripcosmos.co"),
             Triple("vmstudio.digital", vpsId, "/home/vmstudio/htdocs/vmstudio.digital"),
-            Triple("x-codes (GitHub)", vpsId, "/github/vmai-plugins/xcode"),
+            Triple("x-codes (GitHub)", null, "/github/vmai-plugins/xcode"),
         )
+        val savedServerIds = serverRepository.servers.first().map { it.id }.toSet()
         for ((name, serverId, remotePath) in defaultProjects) {
+            if (serverId != null && serverId !in savedServerIds) continue
             val existing = existingProjects.firstOrNull { it.name.equals(name, ignoreCase = true) }
             if (existing == null) {
                 projectRepository.create(
@@ -1115,16 +1121,6 @@ class VmProjectHubClient @Inject constructor(
                     description = "Fleet project auto-synced from X-Brain",
                     branch = "main",
                 )
-            } else if (existing.remotePath.startsWith("/home/") && existing.serverId != vpsId) {
-                projectRepository.update(existing.copy(serverId = vpsId))
-            }
-        }
-
-        for (p in existingProjects) {
-            val isLinux = p.remotePath.startsWith("/home/") || p.remotePath.startsWith("/var/") || p.remotePath.startsWith("/opt/")
-            val isLanOrNull = p.serverId == null || p.serverId == "laptop-msi" || p.serverId == "laptop-gpu" || p.serverId == "local"
-            if (isLinux && isLanOrNull) {
-                projectRepository.update(p.copy(serverId = vpsId))
             }
         }
 

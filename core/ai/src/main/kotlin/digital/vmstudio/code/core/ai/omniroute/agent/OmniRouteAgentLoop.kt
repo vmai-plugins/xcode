@@ -139,7 +139,7 @@ class OmniRouteAgentLoop @Inject constructor(
             var currentIteration = 0
             var consecutiveDeflections = 0
 
-            val projectRules = loadProjectRules(serverId, workingDirectory)
+            val projectRules = loadProjectRules(serverId, workingDirectory, config.workspaceBranch)
             if (projectRules != null) {
                 emit(AgentEvent.Diagnostic("📋 Loaded workspace rules from ${projectRules.first}", isStderr = false))
             }
@@ -663,6 +663,7 @@ class OmniRouteAgentLoop @Inject constructor(
                         commandCount = commandCount,
                         maxCommands = maxCommands,
                         projectRules = projectRules,
+                        workspaceBranch = config.workspaceBranch,
                     )
                 }
                 OmniRouteTool.ASK_USER -> {
@@ -703,6 +704,7 @@ class OmniRouteAgentLoop @Inject constructor(
                             driveToken = config.googleDriveToken,
                             sheetsToken = config.googleSheetsToken ?: config.googleDriveToken,
                             prompt = config.prompt,
+                            workspaceBranch = config.workspaceBranch,
                         )
                     }
                 }
@@ -718,6 +720,7 @@ class OmniRouteAgentLoop @Inject constructor(
                         driveToken = config.googleDriveToken,
                         sheetsToken = config.googleSheetsToken ?: config.googleDriveToken,
                         prompt = config.prompt,
+                        workspaceBranch = config.workspaceBranch,
                     )
                 }
             }
@@ -758,6 +761,7 @@ class OmniRouteAgentLoop @Inject constructor(
         commandCount: java.util.concurrent.atomic.AtomicInteger,
         maxCommands: Int,
         projectRules: Pair<String, String>? = null,
+        workspaceBranch: String?,
     ): ToolOutcome {
         val role = argumentJsonStrFromString(call.argumentsJson, "role")?.trim() ?: "specialist"
         val prompt = argumentJsonStrFromString(call.argumentsJson, "prompt")?.trim()
@@ -862,6 +866,7 @@ class OmniRouteAgentLoop @Inject constructor(
                             config = AgentRunConfig(
                                 serverId = serverId,
                                 workingDirectory = subagentWorkDir,
+                                workspaceBranch = workspaceBranch,
                                 prompt = prompt,
                                 permissionMode = permissionMode,
                             ),
@@ -905,6 +910,7 @@ class OmniRouteAgentLoop @Inject constructor(
         driveToken: String? = null,
         sheetsToken: String? = null,
         prompt: String? = null,
+        workspaceBranch: String? = null,
     ): ToolOutcome {
         if (tool == null) {
             return ToolOutcome("Unknown tool \"${call.name}\".", isError = true)
@@ -936,13 +942,13 @@ class OmniRouteAgentLoop @Inject constructor(
         if (problem != null) return ToolOutcome(problem, isError = true)
 
         return when (tool) {
-            OmniRouteTool.READ_FILE -> readFile(call, serverId, workingDirectory)
-            OmniRouteTool.LIST_DIRECTORY -> listDirectory(call, serverId, workingDirectory)
-            OmniRouteTool.GREP_SEARCH -> grepSearch(call, serverId, workingDirectory)
+            OmniRouteTool.READ_FILE -> readFile(call, serverId, workingDirectory, workspaceBranch)
+            OmniRouteTool.LIST_DIRECTORY -> listDirectory(call, serverId, workingDirectory, workspaceBranch)
+            OmniRouteTool.GREP_SEARCH -> grepSearch(call, serverId, workingDirectory, workspaceBranch)
             OmniRouteTool.WRITE_FILE ->
-                writeFile(call, serverId, workingDirectory, autonomyLevel, permissionMode)
+                writeFile(call, serverId, workingDirectory, autonomyLevel, permissionMode, workspaceBranch)
             OmniRouteTool.EDIT_FILE ->
-                editFile(call, serverId, workingDirectory, autonomyLevel, permissionMode)
+                editFile(call, serverId, workingDirectory, autonomyLevel, permissionMode, workspaceBranch)
             OmniRouteTool.RUN_COMMAND -> runCommand(call, serverId, workingDirectory)
             OmniRouteTool.RUN_BUILD -> runBuild(call, serverId, workingDirectory)
             OmniRouteTool.LIST_APKS -> listApks(call, serverId, workingDirectory)
@@ -959,13 +965,13 @@ class OmniRouteAgentLoop @Inject constructor(
             OmniRouteTool.KAGGLE_STATUS -> kaggleStatus(call)
             OmniRouteTool.KAGGLE_DISPATCH -> kaggleDispatch(call)
             OmniRouteTool.HUB_SYSTEM_STATUS -> hubSystemStatus(call)
-            OmniRouteTool.GITHUB_DISPATCH_ACTION -> githubDispatchAction(call, workingDirectory)
+            OmniRouteTool.GITHUB_DISPATCH_ACTION -> githubDispatchAction(call, workingDirectory, workspaceBranch)
             OmniRouteTool.GITHUB_LIST_WORKFLOWS -> githubListWorkflows(call, workingDirectory)
             OmniRouteTool.GITHUB_LIST_RUNS -> githubListRuns(call, workingDirectory)
             OmniRouteTool.GITHUB_GET_RUN_JOBS -> githubGetRunJobs(call, workingDirectory)
             OmniRouteTool.GITHUB_GET_JOB_LOGS -> githubGetJobLogs(call, workingDirectory)
-            OmniRouteTool.GITHUB_CREATE_WORKFLOW -> githubCreateWorkflow(call, workingDirectory)
-            OmniRouteTool.GITHUB_SYNC_LOCAL -> githubSyncLocal(call, workingDirectory)
+            OmniRouteTool.GITHUB_CREATE_WORKFLOW -> githubCreateWorkflow(call, workingDirectory, workspaceBranch)
+            OmniRouteTool.GITHUB_SYNC_LOCAL -> githubSyncLocal(call, workingDirectory, workspaceBranch)
             OmniRouteTool.MCP_CALL -> mcpCall(call, workingDirectory)
             OmniRouteTool.MCP_LIST_TOOLS -> mcpListTools(call, workingDirectory)
             OmniRouteTool.MCP_RESOURCE_READ -> mcpResourceRead(call, workingDirectory)
@@ -1327,17 +1333,26 @@ class OmniRouteAgentLoop @Inject constructor(
             onFailure = { ToolOutcome("Hub system status failed: ${it.message}", isError = true) },
         )
 
-    private suspend fun githubDispatchAction(call: OmniRouteToolCall, workingDirectory: String): ToolOutcome {
+    private suspend fun githubDispatchAction(call: OmniRouteToolCall, workingDirectory: String, workspaceBranch: String?): ToolOutcome {
         val workflowId = argumentJsonStrFromString(call.argumentsJson, "workflow_id")
             ?: return ToolOutcome("Missing required argument 'workflow_id'.", isError = true)
         val explicitRepo = argumentJsonStrFromString(call.argumentsJson, "repo")
-        val ref = argumentJsonStrFromString(call.argumentsJson, "ref")?.ifBlank { null } ?: "main"
+        val requestedRef = argumentJsonStrFromString(call.argumentsJson, "ref")?.ifBlank { null }
 
         val repoFullName = explicitRepo?.takeIf { it.isNotBlank() }
             ?: parseGitHubPath(workingDirectory)?.first
             ?: return ToolOutcome("Could not determine GitHub repository. Please specify 'repo' (e.g. 'owner/repo').", isError = true)
+        val workspaceRepo = parseGitHubPath(workingDirectory)?.first
+        if (workspaceRepo != null && !workspaceRepo.equals(repoFullName, ignoreCase = true)) {
+            return ToolOutcome("Use the repository selected for this run.", isError = true)
+        }
+        if (workspaceBranch != null && requestedRef != null && requestedRef != workspaceBranch) {
+            return ToolOutcome("This run is pinned to branch '$workspaceBranch'.", isError = true)
+        }
+        val ref = workspaceBranch ?: requestedRef
+            ?: return ToolOutcome("Choose a branch for this GitHub operation.", isError = true)
 
-        return when (val result = gitHubRepositoryClient.dispatchWorkflow(repoFullName, workflowId, ref)) {
+        return when (val result = gitHubRepositoryClient.dispatchWorkflow(repoFullName, workflowId, ref, exactTarget = true)) {
             is VmResult.Success -> ToolOutcome("Successfully triggered GitHub Actions workflow '$workflowId' on $repoFullName (ref: $ref).", isError = false)
             is VmResult.Failure -> ToolOutcome("Failed to trigger GitHub Action: ${result.error.summaryWithReasonLocal()}", isError = true)
         }
@@ -1449,17 +1464,26 @@ class OmniRouteAgentLoop @Inject constructor(
         }
     }
 
-    private suspend fun githubCreateWorkflow(call: OmniRouteToolCall, workingDirectory: String): ToolOutcome {
+    private suspend fun githubCreateWorkflow(call: OmniRouteToolCall, workingDirectory: String, workspaceBranch: String?): ToolOutcome {
         val explicitRepo = argumentJsonStrFromString(call.argumentsJson, "repo")
         val fileName = argumentJsonStrFromString(call.argumentsJson, "file_name")
             ?: return ToolOutcome("Missing required argument 'file_name' (e.g. 'android.yml').", isError = true)
         val content = argumentJsonStrFromString(call.argumentsJson, "yaml_content")
             ?: return ToolOutcome("Missing required argument 'yaml_content'.", isError = true)
-        val branch = argumentJsonStrFromString(call.argumentsJson, "branch")?.ifBlank { null } ?: "main"
+        val requestedBranch = argumentJsonStrFromString(call.argumentsJson, "branch")?.ifBlank { null }
 
         val repoFullName = explicitRepo?.takeIf { it.isNotBlank() }
             ?: parseGitHubPath(workingDirectory)?.first
             ?: return ToolOutcome("Could not determine GitHub repository. Please specify 'repo' (e.g. 'owner/repo').", isError = true)
+        val workspaceRepo = parseGitHubPath(workingDirectory)?.first
+        if (workspaceRepo != null && !workspaceRepo.equals(repoFullName, ignoreCase = true)) {
+            return ToolOutcome("Use the repository selected for this run.", isError = true)
+        }
+        if (workspaceBranch != null && requestedBranch != null && requestedBranch != workspaceBranch) {
+            return ToolOutcome("This run is pinned to branch '$workspaceBranch'.", isError = true)
+        }
+        val branch = workspaceBranch ?: requestedBranch
+            ?: return ToolOutcome("Choose a branch for this GitHub operation.", isError = true)
 
         val cleanName = fileName.removePrefix(".github/workflows/").removePrefix("/").trim()
         if (!WORKFLOW_FILENAME_PATTERN.matches(cleanName) || cleanName.contains("..")) {
@@ -1482,11 +1506,15 @@ class OmniRouteAgentLoop @Inject constructor(
         }
     }
 
-    private suspend fun githubSyncLocal(call: OmniRouteToolCall, workingDirectory: String): ToolOutcome {
+    private suspend fun githubSyncLocal(call: OmniRouteToolCall, workingDirectory: String, workspaceBranch: String?): ToolOutcome {
         val message = argumentJsonStrFromString(call.argumentsJson, "message")
             ?: "Update files via X-Codes on phone"
         val explicitPath = argumentJsonStrFromString(call.argumentsJson, "path")
-        val branch = argumentJsonStrFromString(call.argumentsJson, "branch")?.ifBlank { null }
+        val requestedBranch = argumentJsonStrFromString(call.argumentsJson, "branch")?.ifBlank { null }
+        if (workspaceBranch != null && requestedBranch != null && requestedBranch != workspaceBranch) {
+            return ToolOutcome("This run is pinned to branch '$workspaceBranch'.", isError = true)
+        }
+        val branch = workspaceBranch ?: requestedBranch
 
         val targetDir = if (!explicitPath.isNullOrBlank()) {
             java.io.File(explicitPath)
@@ -1612,10 +1640,11 @@ class OmniRouteAgentLoop @Inject constructor(
         workingDirectory: String,
         relativePath: String,
         maxBytes: Long,
+        workspaceBranch: String?,
     ): String? {
         val resolved = resolvePath(workingDirectory, relativePath)
         parseGitHubPath(resolved)?.let { (repoFullName, path) ->
-            return when (val result = gitHubRepositoryClient.getFileContent(repoFullName, path)) {
+            return when (val result = gitHubRepositoryClient.getFileContent(repoFullName, path, workspaceBranch)) {
                 is VmResult.Success -> result.value.take(maxBytes.toInt())
                 is VmResult.Failure -> null
             }
@@ -1632,8 +1661,9 @@ class OmniRouteAgentLoop @Inject constructor(
     private suspend fun loadProjectRules(
         serverId: String,
         workingDirectory: String,
+        workspaceBranch: String?,
     ): Pair<String, String>? {
-        val cacheKey = "$serverId:$workingDirectory"
+        val cacheKey = "$serverId:$workingDirectory:$workspaceBranch"
         val cached = projectRulesCache[cacheKey]
         if (cached != null) {
             return if (cached == noRulesSentinel) null else cached
@@ -1650,7 +1680,7 @@ class OmniRouteAgentLoop @Inject constructor(
             "GEMINI.md",
         )
         for (candidate in candidates) {
-            val content = readProjectFileSnippet(serverId, workingDirectory, candidate, 16 * 1024L)
+            val content = readProjectFileSnippet(serverId, workingDirectory, candidate, 16 * 1024L, workspaceBranch)
             if (!content.isNullOrBlank()) {
                 val header = "=== Project Workspace Rules & Guidelines (from $candidate) ==="
                 val text = "$header\n${content.trim()}\n=================================================="
@@ -1667,6 +1697,7 @@ class OmniRouteAgentLoop @Inject constructor(
         call: OmniRouteToolCall,
         serverId: String,
         workingDirectory: String,
+        workspaceBranch: String?,
     ): ToolOutcome {
         val path = filePathArgument(call.argumentsJson)
             ?: return ToolOutcome("Missing required argument \"path\".", isError = true)
@@ -1676,7 +1707,7 @@ class OmniRouteAgentLoop @Inject constructor(
             if (relativePath.isBlank()) {
                 return ToolOutcome("Cannot read repository root as a file; use list_directory.", isError = true)
             }
-            return when (val result = gitHubRepositoryClient.getFileContent(repoFullName, relativePath)) {
+            return when (val result = gitHubRepositoryClient.getFileContent(repoFullName, relativePath, workspaceBranch)) {
                 is VmResult.Success -> ToolOutcome(result.value, isError = false)
                 is VmResult.Failure -> ToolOutcome(result.error.summaryWithReasonLocal(), isError = true)
             }
@@ -1700,12 +1731,13 @@ class OmniRouteAgentLoop @Inject constructor(
         call: OmniRouteToolCall,
         serverId: String,
         workingDirectory: String,
+        workspaceBranch: String?,
     ): ToolOutcome {
         val path = argumentJsonStrFromString(call.argumentsJson, "path") ?: "."
         val resolved = resolvePath(workingDirectory, path)
 
         parseGitHubPath(resolved)?.let { (repoFullName, relativePath) ->
-            return when (val result = gitHubRepositoryClient.getRepositoryTree(repoFullName)) {
+            return when (val result = gitHubRepositoryClient.getRepositoryTree(repoFullName, ref = workspaceBranch ?: "HEAD")) {
                 is VmResult.Success -> {
                     val prefix = if (relativePath.isBlank()) "" else "$relativePath/"
                     val immediateChildren = result.value.mapNotNull { item ->
@@ -1740,6 +1772,7 @@ class OmniRouteAgentLoop @Inject constructor(
         call: OmniRouteToolCall,
         serverId: String,
         workingDirectory: String,
+        workspaceBranch: String?,
     ): ToolOutcome {
         val query = argumentJsonStrFromString(call.argumentsJson, "query")
             ?: return ToolOutcome("Missing required argument \"query\".", isError = true)
@@ -1748,7 +1781,7 @@ class OmniRouteAgentLoop @Inject constructor(
         val caseSensitive = booleanArgument(call.argumentsJson, "case_sensitive") ?: false
 
         parseGitHubPath(resolved)?.let { (repoFullName, relativePath) ->
-            return when (val treeResult = gitHubRepositoryClient.getRepositoryTree(repoFullName)) {
+            return when (val treeResult = gitHubRepositoryClient.getRepositoryTree(repoFullName, ref = workspaceBranch ?: "HEAD")) {
                 is VmResult.Failure -> ToolOutcome(treeResult.error.summaryWithReasonLocal(), isError = true)
                 is VmResult.Success -> {
                     val prefix = if (relativePath.isBlank()) "" else "$relativePath/"
@@ -1773,7 +1806,7 @@ class OmniRouteAgentLoop @Inject constructor(
                     }
                     for (blob in candidateBlobs) {
                         if (lineMatches.size >= GREP_MAX_LINES) break
-                        val contentResult = gitHubRepositoryClient.getFileContent(repoFullName, blob.path)
+                        val contentResult = gitHubRepositoryClient.getFileContent(repoFullName, blob.path, workspaceBranch)
                         if (contentResult is VmResult.Success) {
                             contentResult.value.lineSequence().forEachIndexed { idx, line ->
                                 if (lineMatches.size < GREP_MAX_LINES && regex.containsMatchIn(line)) {
@@ -1931,6 +1964,7 @@ class OmniRouteAgentLoop @Inject constructor(
         workingDirectory: String,
         autonomyLevel: AgentAutonomyLevel,
         permissionMode: AgentPermissionMode,
+        workspaceBranch: String?,
     ): ToolOutcome {
         val path = filePathArgument(call.argumentsJson)
         val target = targetContentArgument(call.argumentsJson)
@@ -1949,7 +1983,7 @@ class OmniRouteAgentLoop @Inject constructor(
             if (relativePath.isBlank()) {
                 return ToolOutcome("Cannot edit repository root as a file.", isError = true)
             }
-            val existingContent = when (val result = gitHubRepositoryClient.getFileContent(repoFullName, relativePath)) {
+            val existingContent = when (val result = gitHubRepositoryClient.getFileContent(repoFullName, relativePath, workspaceBranch)) {
                 is VmResult.Success -> result.value
                 is VmResult.Failure -> return ToolOutcome(
                     "Failed to read GitHub file before edit: ${result.error.summaryWithReasonLocal()}",
@@ -1991,6 +2025,7 @@ class OmniRouteAgentLoop @Inject constructor(
                     path = relativePath,
                     content = newContent,
                     commitMessage = "Edit $relativePath via X-Codes AI",
+                    branch = workspaceBranch,
                 )
             ) {
                 is VmResult.Success -> ToolOutcome("Successfully edited $resolved on GitHub.", isError = false)
@@ -2068,6 +2103,7 @@ class OmniRouteAgentLoop @Inject constructor(
         workingDirectory: String,
         autonomyLevel: AgentAutonomyLevel,
         permissionMode: AgentPermissionMode,
+        workspaceBranch: String?,
     ): ToolOutcome {
         val path = filePathArgument(call.argumentsJson)
             ?: return ToolOutcome("Missing required argument \"path\".", isError = true)
@@ -2079,7 +2115,7 @@ class OmniRouteAgentLoop @Inject constructor(
             if (relativePath.isBlank()) {
                 return ToolOutcome("Cannot write repository root as a file.", isError = true)
             }
-            val existingContent = (gitHubRepositoryClient.getFileContent(repoFullName, relativePath) as? VmResult.Success)?.value
+            val existingContent = (gitHubRepositoryClient.getFileContent(repoFullName, relativePath, workspaceBranch) as? VmResult.Success)?.value
             val autoApply = canAutoApply(ServerEnvironment.DEVELOPMENT, permissionMode, autonomyLevel)
             if (!autoApply) {
                 val approved = fileEditApprovalGate.request(
@@ -2103,6 +2139,7 @@ class OmniRouteAgentLoop @Inject constructor(
                     path = relativePath,
                     content = content,
                     commitMessage = "Write $relativePath via X-Codes AI",
+                    branch = workspaceBranch,
                 )
             ) {
                 is VmResult.Success ->
