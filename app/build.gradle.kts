@@ -1,4 +1,5 @@
 import java.util.Properties
+import java.io.FileNotFoundException
 
 plugins {
     id("vmstudio.android.application")
@@ -13,11 +14,16 @@ plugins {
  * A local release build can remain unsigned so contributors can verify R8 and lint.
  * CI release publishing separately requires signing material and verifies the APK.
  */
-val signingProperties = Properties().apply {
-    rootProject.file("keystore.properties")
-        .takeIf { it.exists() }
-        ?.inputStream()
-        ?.use { load(it) }
+val signingProperties by lazy {
+    val signingFile = rootProject.file("keystore.properties")
+    try {
+        Properties().apply {
+            signingFile.takeIf { it.exists() }?.inputStream()?.use { load(it) }
+        }
+    } catch (error: FileNotFoundException) {
+        logger.warn("Local release signing properties are unavailable. Supply signing values through the environment if needed.")
+        Properties()
+    }
 }
 
 fun signingValue(envName: String, propertyName: String): String? =

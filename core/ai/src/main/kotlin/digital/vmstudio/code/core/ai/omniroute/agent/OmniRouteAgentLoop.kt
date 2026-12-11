@@ -7,10 +7,7 @@ import digital.vmstudio.code.core.ai.model.ConversationTurn
 import digital.vmstudio.code.core.ai.omniroute.OmniRouteDialect
 import digital.vmstudio.code.core.ai.omniroute.applyOmniRouteAuth
 import digital.vmstudio.code.core.ai.omniroute.resolveToolCapableModel
-import digital.vmstudio.code.core.ai.policy.ActionPolicy
-import digital.vmstudio.code.core.ai.policy.PolicyManager
 import digital.vmstudio.code.core.common.error.VmError
-import digital.vmstudio.code.core.common.format.PhoneVpsConfig
 import digital.vmstudio.code.core.common.format.shellQuote
 import digital.vmstudio.code.core.common.log.LogCategory
 import digital.vmstudio.code.core.common.log.VmLog
@@ -44,6 +41,7 @@ import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -71,15 +69,13 @@ class OmniRouteAgentLoop @Inject constructor(
     private val commandGuard: CommandGuard,
     private val fileEditApprovalGate: FileEditApprovalGate,
     private val serverRepository: ServerRepository,
+    private val projectHubClient: digital.vmstudio.code.core.project.VmProjectHubClient,
     private val webFetcher: WebFetcher,
     private val gitHubRepositoryClient: GitHubRepositoryClient,
     private val userPreferencesRepository: digital.vmstudio.code.core.common.preferences.UserPreferencesRepository,
     private val hubCredentialManager: HubCredentialManager,
     private val mcpManager: digital.vmstudio.code.core.ai.mcp.McpManager,
     private val credentialStore: digital.vmstudio.code.core.security.store.SecureCredentialStore,
-    private val policyManager: PolicyManager,
-    private val toolApprovalGate: ToolApprovalGate,
-    private val projectDao: dagger.Lazy<digital.vmstudio.code.core.database.dao.ProjectDao>,
 ) {
 
     private val json = VmLenientJson
@@ -103,32 +99,14 @@ class OmniRouteAgentLoop @Inject constructor(
         autonomyLevel: AgentAutonomyLevel,
         fallbackModel: String? = null,
     ): Flow<AgentEvent> = flow {
-        val rawServerId = config.serverId
+        val serverId = config.serverId
         val workingDirectory = config.workingDirectory
-        val isLinuxPath = workingDirectory.startsWith("/home/") || workingDirectory.startsWith("/var/") || workingDirectory.startsWith("/opt/") || workingDirectory.startsWith("/etc/")
-        val servers = serverRepository.servers.first()
-        val currentServer = servers.firstOrNull { it.id == rawServerId }
-        val isPhoneVps = currentServer != null && PhoneVpsConfig.isPhoneVpsHost(currentServer.host)
-        val isCurrentServerNonLinux = !isPhoneVps && currentServer != null && (
-            currentServer.host.startsWith("192.168.") ||
-            currentServer.name.contains("Laptop", ignoreCase = true) ||
-            currentServer.host.startsWith("10.") ||
-            currentServer.host.startsWith("172.")
-        )
-
-        val serverId = if (isLinuxPath && !isPhoneVps && (digital.vmstudio.code.core.sftp.fs.RemoteFileSystem.isLocalServer(rawServerId) || isCurrentServerNonLinux)) {
-            servers.firstOrNull { it.host == "200.234.41.231" || it.host.contains("vmstudio", ignoreCase = true) }?.id
-                ?: servers.firstOrNull { !digital.vmstudio.code.core.sftp.fs.RemoteFileSystem.isLocalServer(it.id) && !it.host.startsWith("192.168.") }?.id
-                ?: rawServerId
-        } else {
-            rawServerId
-        }
         val startedAt = System.currentTimeMillis()
 
         val allowedTools = allowedToolsFor(config)
         // If tools are required and pure reasoning or best-free was requested, transparently use the tool-capable counterpart
         var currentModel = if (allowedTools.isNotEmpty()) {
-            resolveToolCapableModel(model = model, fallbackModel = fallbackModel)
+            resolveToolCapableModel(model, userPreferencesRepository.preferences.first().aiAvailableModelIds)
         } else {
             model
         }
@@ -462,11 +440,16 @@ class OmniRouteAgentLoop @Inject constructor(
      * that runs commands, regardless of the user's standing autonomy level.
      */
     private fun allowedToolsFor(config: AgentRunConfig): Set<OmniRouteTool> = buildSet {
-        add(OmniRouteTool.READ_FILE)
-        add(OmniRouteTool.LIST_DIRECTORY)
         val isLocalWorkspace = digital.vmstudio.code.core.sftp.fs.RemoteFileSystem.isLocalServer(config.serverId)
         val isGitHubWorkspace = config.workingDirectory.startsWith("/github/")
-        add(OmniRouteTool.GREP_SEARCH)
+        val hasWorkspace = config.workingDirectory.isNotBlank()
+        val hasSshWorkspace = hasWorkspace && !isLocalWorkspace && !isGitHubWorkspace &&
+            !config.workingDirectory.startsWith("/vmhub/") && !config.workingDirectory.startsWith("content://")
+        if (hasWorkspace) {
+            add(OmniRouteTool.READ_FILE)
+            add(OmniRouteTool.LIST_DIRECTORY)
+            add(OmniRouteTool.GREP_SEARCH)
+        }
         add(OmniRouteTool.INVOKE_SUBAGENT)
         add(OmniRouteTool.ASK_USER)
         // Read-only, but it sends a model-chosen URL off the device, so a
@@ -474,34 +457,40 @@ class OmniRouteAgentLoop @Inject constructor(
         if (!config.restricted && config.webAccessEnabled) {
             add(OmniRouteTool.WEB_FETCH)
         }
-        if (!isLocalWorkspace && !isGitHubWorkspace) add(OmniRouteTool.LIST_APKS)
+        if (hasSshWorkspace) add(OmniRouteTool.LIST_APKS)
         if (!config.googleDriveToken.isNullOrBlank()) {
             add(OmniRouteTool.GOOGLE_DRIVE_LIST)
             add(OmniRouteTool.GOOGLE_DRIVE_READ)
+        }
+        if (config.sharedDriveAvailable) add(OmniRouteTool.XBRAIN_DRIVE_LIST)
+        val sheetsAvailable = !config.googleSheetsToken.isNullOrBlank() || !config.googleDriveToken.isNullOrBlank()
+        if (sheetsAvailable) {
             add(OmniRouteTool.GOOGLE_SHEET_READ)
-            add(OmniRouteTool.GOOGLE_SHEET_APPEND)
         }
         add(OmniRouteTool.WORDPRESS_FILE_LIST)
         add(OmniRouteTool.WORDPRESS_FILE_READ)
         add(OmniRouteTool.PLAY_STORE_STATUS)
         add(OmniRouteTool.KAGGLE_STATUS)
         add(OmniRouteTool.HUB_SYSTEM_STATUS)
+        add(OmniRouteTool.MCP_LIST_TOOLS)
+        add(OmniRouteTool.MCP_RESOURCE_READ)
         add(OmniRouteTool.GITHUB_LIST_WORKFLOWS)
         add(OmniRouteTool.GITHUB_LIST_RUNS)
         add(OmniRouteTool.GITHUB_GET_RUN_JOBS)
         add(OmniRouteTool.GITHUB_GET_JOB_LOGS)
-        add(OmniRouteTool.MCP_LIST_TOOLS)
-        add(OmniRouteTool.MCP_RESOURCE_READ)
         if (config.permissionMode != AgentPermissionMode.PLAN) {
-            add(OmniRouteTool.WRITE_FILE)
-            add(OmniRouteTool.EDIT_FILE)
+            if (hasWorkspace) {
+                add(OmniRouteTool.WRITE_FILE)
+                add(OmniRouteTool.EDIT_FILE)
+            }
+            if (sheetsAvailable) add(OmniRouteTool.GOOGLE_SHEET_APPEND)
             add(OmniRouteTool.WORDPRESS_FILE_WRITE)
             add(OmniRouteTool.KAGGLE_DISPATCH)
             add(OmniRouteTool.GITHUB_DISPATCH_ACTION)
             add(OmniRouteTool.GITHUB_CREATE_WORKFLOW)
             add(OmniRouteTool.GITHUB_SYNC_LOCAL)
             add(OmniRouteTool.MCP_CALL)
-            if (!config.restricted) {
+            if (!config.restricted && hasSshWorkspace) {
                 add(OmniRouteTool.RUN_COMMAND)
                 add(OmniRouteTool.RUN_BUILD)
             }
@@ -530,7 +519,7 @@ class OmniRouteAgentLoop @Inject constructor(
         ).let { if (stream) OmniRouteStreamAssembler.streamingBody(target.dialect, it) else it }
         return Request.Builder()
             .url("${target.baseUrl}/${target.dialect.chatPath}")
-            .post(body.toRequestBody(JSON_MEDIA_TYPE))
+            .post(body.toRequestBody(JSON_MEDIA_TYPE_LOCAL))
             .applyOmniRouteAuth(target.key, target.dialect)
             .apply { if (stream) header("Accept", "text/event-stream") }
             .build()
@@ -635,13 +624,13 @@ class OmniRouteAgentLoop @Inject constructor(
         val argsObj = parseArgumentsObject(call.argumentsJson)
         val path = filePathArgument(argsObj)
         val targetArg = path
-            ?: argument(argsObj, "url")
-            ?: argument(argsObj, "question")
-            ?: argument(argsObj, "directory")
-            ?: argument(argsObj, "tasks")
-            ?: argument(argsObj, "role")
-            ?: argument(argsObj, "tool_name")
-            ?: argument(argsObj, "uri")
+            ?: argumentJsonStrFromString(argsObj, "url")
+            ?: argumentJsonStrFromString(argsObj, "question")
+            ?: argumentJsonStrFromString(argsObj, "directory")
+            ?: argumentJsonStrFromString(argsObj, "tasks")
+            ?: argumentJsonStrFromString(argsObj, "role")
+            ?: argumentJsonStrFromString(argsObj, "tool_name")
+            ?: argumentJsonStrFromString(argsObj, "uri")
         // Resolved to an absolute path, not the raw model argument:
         // a model editing a repo-root file may well call this with
         // just "README.md", and DiffReviewViewModel derives the
@@ -650,13 +639,6 @@ class OmniRouteAgentLoop @Inject constructor(
         // filename itself instead of the actual working directory.
         val resolvedPath = path?.let { resolvePath(config.workingDirectory, it) }
 
-        // HITL: emit ToolStarted BEFORE suspending on the gate, so the UI immediately
-        // shows the pending state rather than seeing it only after resumption.
-        val policy = policyManager.getPolicy(call.name)
-        val isPending = policy == ActionPolicy.REQUIRE_APPROVAL
-
-        // Emit ToolStarted immediately so the UI sees the tool in progress / pending
-        // before we potentially block on user approval.
         emit(
             AgentEvent.ToolStarted(
                 toolUseId = call.id,
@@ -666,36 +648,6 @@ class OmniRouteAgentLoop @Inject constructor(
                 affectedPath = resolvedPath,
             ),
         )
-
-        if (isPending) {
-            // Use the same id the transcript assigns (toolItemId = "tool-$call.id")
-            // so the UI's approveToolCall / resolve can match this request.
-            val transcriptToolId = "tool-$call.id"
-            val approved = toolApprovalGate.request(
-                ToolApprovalRequest(
-                    id = transcriptToolId,
-                    toolName = call.name,
-                    summary = summarize(tool, call.name, targetArg),
-                    affectedPath = resolvedPath,
-                    argumentsJson = call.argumentsJson,
-                ),
-            )
-            if (!approved) {
-                emit(
-                    AgentEvent.ToolFinished(
-                        toolUseId = call.id,
-                        isError = true,
-                        output = "The ${call.name} tool call was not approved.",
-                    ),
-                )
-                return OmniRouteMessage.ToolResult(
-                    toolCallId = call.id,
-                    toolName = call.name,
-                    content = "The tool call was not approved by the user.",
-                    isError = true,
-                )
-            }
-        }
 
         val outcome = try {
             when (tool) {
@@ -714,9 +666,9 @@ class OmniRouteAgentLoop @Inject constructor(
                     )
                 }
                 OmniRouteTool.ASK_USER -> {
-                    val question = argument(argsObj, "question") ?: "Input or configuration required to proceed."
-                    val setupType = argument(argsObj, "setup_type")
-                    val recAction = argument(argsObj, "recommended_action")
+                    val question = argumentJsonStrFromString(argsObj, "question") ?: "Input or configuration required to proceed."
+                    val setupType = argumentJsonStrFromString(argsObj, "setup_type")
+                    val recAction = argumentJsonStrFromString(argsObj, "recommended_action")
                     val promptText = buildString {
                         append("❓ **Setup / User Input Required**:\n").append(question)
                         if (!recAction.isNullOrBlank()) {
@@ -807,10 +759,10 @@ class OmniRouteAgentLoop @Inject constructor(
         maxCommands: Int,
         projectRules: Pair<String, String>? = null,
     ): ToolOutcome {
-        val role = argument(call.argumentsJson, "role")?.trim() ?: "specialist"
-        val prompt = argument(call.argumentsJson, "prompt")?.trim()
+        val role = argumentJsonStrFromString(call.argumentsJson, "role")?.trim() ?: "specialist"
+        val prompt = argumentJsonStrFromString(call.argumentsJson, "prompt")?.trim()
             ?: return ToolOutcome("Missing required argument \"prompt\".", isError = true)
-        val path = argument(call.argumentsJson, "path")?.trim()
+        val path = argumentJsonStrFromString(call.argumentsJson, "path")?.trim()
 
         val subagentId = "sub_" + UUID.randomUUID().toString().take(8)
         emit(AgentEvent.SubagentSpawned(subagentId, role, prompt))
@@ -961,12 +913,6 @@ class OmniRouteAgentLoop @Inject constructor(
         // restricted dropping run_command), but a call naming it anyway must still
         // be refused rather than trusting the request body kept it out.
         if (tool !in allowedTools) {
-            if (tool == OmniRouteTool.GOOGLE_SHEET_READ || tool == OmniRouteTool.GOOGLE_SHEET_APPEND || tool == OmniRouteTool.GOOGLE_DRIVE_LIST || tool == OmniRouteTool.GOOGLE_DRIVE_READ) {
-                return ToolOutcome(
-                    "Google Drive/Sheets operations are unavailable because this agent session has no authenticated Google connection.",
-                    isError = true,
-                )
-            }
             return ToolOutcome(
                 "\"${tool.toolName}\" is not available in this run's permission mode.",
                 isError = true,
@@ -981,7 +927,7 @@ class OmniRouteAgentLoop @Inject constructor(
             OmniRouteTool.LIST_DIRECTORY,
             OmniRouteTool.GREP_SEARCH -> filePathArgument(call.argumentsJson)
             OmniRouteTool.RUN_COMMAND,
-            OmniRouteTool.RUN_BUILD -> argument(call.argumentsJson, "cwd") ?: argument(call.argumentsJson, "directory")
+            OmniRouteTool.RUN_BUILD -> argumentJsonStrFromString(call.argumentsJson, "cwd") ?: argumentJsonStrFromString(call.argumentsJson, "directory")
             else -> null
         }
         val default = if (tool == OmniRouteTool.LIST_DIRECTORY || tool == OmniRouteTool.GREP_SEARCH) "." else null
@@ -997,23 +943,13 @@ class OmniRouteAgentLoop @Inject constructor(
                 writeFile(call, serverId, workingDirectory, autonomyLevel, permissionMode)
             OmniRouteTool.EDIT_FILE ->
                 editFile(call, serverId, workingDirectory, autonomyLevel, permissionMode)
-            OmniRouteTool.RUN_COMMAND -> runCommand(
-                call = call,
-                serverId = serverId,
-                workingDirectory = workingDirectory,
-                prompt = prompt,
-                bypassConfirmation = permissionMode == AgentPermissionMode.BYPASS || autonomyLevel == AgentAutonomyLevel.FULL_AGENT,
-            )
-            OmniRouteTool.RUN_BUILD -> runBuild(
-                call = call,
-                serverId = serverId,
-                workingDirectory = workingDirectory,
-                bypassConfirmation = permissionMode == AgentPermissionMode.BYPASS || autonomyLevel == AgentAutonomyLevel.FULL_AGENT,
-            )
+            OmniRouteTool.RUN_COMMAND -> runCommand(call, serverId, workingDirectory)
+            OmniRouteTool.RUN_BUILD -> runBuild(call, serverId, workingDirectory)
             OmniRouteTool.LIST_APKS -> listApks(call, serverId, workingDirectory)
             OmniRouteTool.WEB_FETCH -> webFetch(call)
             OmniRouteTool.GOOGLE_DRIVE_LIST -> googleDriveList(call, driveToken)
             OmniRouteTool.GOOGLE_DRIVE_READ -> googleDriveRead(call, driveToken)
+            OmniRouteTool.XBRAIN_DRIVE_LIST -> listXBrainDrive(call)
             OmniRouteTool.GOOGLE_SHEET_READ -> googleSheetRead(call, sheetsToken ?: driveToken)
             OmniRouteTool.GOOGLE_SHEET_APPEND -> googleSheetAppend(call, sheetsToken ?: driveToken)
             OmniRouteTool.WORDPRESS_FILE_LIST -> wordpressFileList(call)
@@ -1039,11 +975,31 @@ class OmniRouteAgentLoop @Inject constructor(
     }
 
     private suspend fun webFetch(call: OmniRouteToolCall): ToolOutcome {
-        val url = argument(call.argumentsJson, "url")
+        val url = argumentJsonStrFromString(call.argumentsJson, "url")
             ?: return ToolOutcome("Missing required argument \"url\".", isError = true)
         return when (val result = webFetcher.fetch(url)) {
             is VmResult.Success -> ToolOutcome(result.value, isError = false)
-            is VmResult.Failure -> ToolOutcome(result.error.summaryWithReason(), isError = true)
+            is VmResult.Failure -> ToolOutcome(result.error.summaryWithReasonLocal(), isError = true)
+        }
+    }
+
+    private suspend fun listXBrainDrive(call: OmniRouteToolCall): ToolOutcome {
+        val folderId = argumentJsonStrFromString(call.argumentsJson, "folder_id")?.takeUnless { it == "root" }
+        val pageToken = argumentJsonStrFromString(call.argumentsJson, "page_token")
+        return when (val result = projectHubClient.listSharedDriveFiles(folderId, pageToken)) {
+            is VmResult.Failure -> ToolOutcome(result.error.summaryWithReasonLocal(), isError = true)
+            is VmResult.Success -> ToolOutcome(buildJsonObject {
+                putJsonArray("files") {
+                    result.value.files.forEach { file ->
+                        add(buildJsonObject {
+                            put("id", file.id)
+                            put("name", file.name)
+                            put("folder", file.isFolder)
+                        })
+                    }
+                }
+                result.value.nextPageToken?.let { put("next_page_token", it) }
+            }.toString(), isError = false)
         }
     }
 
@@ -1052,7 +1008,7 @@ class OmniRouteAgentLoop @Inject constructor(
         fallbackToken: String?,
         preferSheets: Boolean = false,
     ): String? {
-        val explicit = (argument(call.argumentsJson, "token") ?: argument(call.argumentsJson, "access_token") ?: fallbackToken)?.trim()
+        val explicit = (argumentJsonStrFromString(call.argumentsJson, "token") ?: argumentJsonStrFromString(call.argumentsJson, "access_token") ?: fallbackToken)?.trim()
         if (!explicit.isNullOrBlank()) return explicit
         val prefs = userPreferencesRepository.preferences.first()
         val credId = if (preferSheets) {
@@ -1073,8 +1029,8 @@ class OmniRouteAgentLoop @Inject constructor(
     private suspend fun googleDriveList(call: OmniRouteToolCall, driveToken: String?): ToolOutcome {
         val token = resolveGoogleAccessToken(call, driveToken)
             ?: return ToolOutcome("Google Drive operation requires an authenticated Google token.", isError = true)
-        val folderId = argument(call.argumentsJson, "folder_id")?.ifBlank { null } ?: "root"
-        val customQuery = argument(call.argumentsJson, "query")?.ifBlank { null }
+        val folderId = argumentJsonStrFromString(call.argumentsJson, "folder_id")?.ifBlank { null } ?: "root"
+        val customQuery = argumentJsonStrFromString(call.argumentsJson, "query")?.ifBlank { null }
         val query = customQuery ?: "'$folderId' in parents and trashed = false"
         val encodedQuery = java.net.URLEncoder.encode(query, "UTF-8")
         val url = "https://www.googleapis.com/drive/v3/files?q=$encodedQuery&pageSize=50&fields=files(id,name,mimeType,size,modifiedTime)"
@@ -1085,17 +1041,17 @@ class OmniRouteAgentLoop @Inject constructor(
             .build()
         return when (val result = httpClient.execute(request)) {
             is VmResult.Success -> ToolOutcome(result.value, isError = false)
-            is VmResult.Failure -> ToolOutcome("Failed to list Google Drive files: ${result.error.summaryWithReason()}", isError = true)
+            is VmResult.Failure -> ToolOutcome("Failed to list Google Drive files: ${result.error.summaryWithReasonLocal()}", isError = true)
         }
     }
 
     private suspend fun googleDriveRead(call: OmniRouteToolCall, driveToken: String?): ToolOutcome {
         val token = resolveGoogleAccessToken(call, driveToken)
             ?: return ToolOutcome("Google Drive operation requires an authenticated Google token.", isError = true)
-        val rawFileId = argument(call.argumentsJson, "file_id")
+        val rawFileId = argumentJsonStrFromString(call.argumentsJson, "file_id")
             ?: return ToolOutcome("Missing required argument \"file_id\".", isError = true)
         val fileId = extractGoogleId(rawFileId)
-        val mimeType = argument(call.argumentsJson, "mime_type").orEmpty()
+        val mimeType = argumentJsonStrFromString(call.argumentsJson, "mime_type").orEmpty()
         val encodedFileId = java.net.URLEncoder.encode(fileId, "UTF-8")
 
         val url = when {
@@ -1118,20 +1074,20 @@ class OmniRouteAgentLoop @Inject constructor(
                 val fbReq = Request.Builder().url(fallbackExportUrl).addHeader("Authorization", "Bearer $token").get().build()
                 when (val fbRes = httpClient.execute(fbReq)) {
                     is VmResult.Success -> ToolOutcome(fbRes.value, isError = false)
-                    is VmResult.Failure -> ToolOutcome("Failed to read Google Drive file: ${result.error.summaryWithReason()}", isError = true)
+                    is VmResult.Failure -> ToolOutcome("Failed to read Google Drive file: ${result.error.summaryWithReasonLocal()}", isError = true)
                 }
             }
         }
     }
 
     private suspend fun googleSheetRead(call: OmniRouteToolCall, driveToken: String?): ToolOutcome {
-        val rawSpreadsheetId = argument(call.argumentsJson, "spreadsheet_id")
+        val rawSpreadsheetId = argumentJsonStrFromString(call.argumentsJson, "spreadsheet_id")
             ?: return ToolOutcome("Missing required argument \"spreadsheet_id\".", isError = true)
         val spreadsheetId = extractGoogleId(rawSpreadsheetId)
-        val range = argument(call.argumentsJson, "range")
+        val range = argumentJsonStrFromString(call.argumentsJson, "range")
             ?: return ToolOutcome("Missing required argument \"range\".", isError = true)
         val token = resolveGoogleAccessToken(call, driveToken, preferSheets = true)
-        val apiKey = argument(call.argumentsJson, "api_key")?.trim()
+        val apiKey = argumentJsonStrFromString(call.argumentsJson, "api_key")?.trim()
         val encodedRange = java.net.URLEncoder.encode(range, "UTF-8").replace("+", "%20")
         val url = if (!apiKey.isNullOrBlank()) {
             "https://sheets.googleapis.com/v4/spreadsheets/$spreadsheetId/values/$encodedRange?key=$apiKey"
@@ -1147,19 +1103,19 @@ class OmniRouteAgentLoop @Inject constructor(
             is VmResult.Failure -> {
                 when (val fetchResult = webFetcher.fetch(url)) {
                     is VmResult.Success -> ToolOutcome(fetchResult.value, isError = false)
-                    is VmResult.Failure -> ToolOutcome("Failed to read Google Sheet: ${result.error.summaryWithReason()}", isError = true)
+                    is VmResult.Failure -> ToolOutcome("Failed to read Google Sheet: ${result.error.summaryWithReasonLocal()}", isError = true)
                 }
             }
         }
     }
 
     private suspend fun googleSheetAppend(call: OmniRouteToolCall, driveToken: String?): ToolOutcome {
-        val rawSpreadsheetId = argument(call.argumentsJson, "spreadsheet_id")
+        val rawSpreadsheetId = argumentJsonStrFromString(call.argumentsJson, "spreadsheet_id")
             ?: return ToolOutcome("Missing required argument \"spreadsheet_id\".", isError = true)
         val spreadsheetId = extractGoogleId(rawSpreadsheetId)
-        val range = argument(call.argumentsJson, "range")
+        val range = argumentJsonStrFromString(call.argumentsJson, "range")
             ?: return ToolOutcome("Missing required argument \"range\".", isError = true)
-        val values = argument(call.argumentsJson, "values")
+        val values = argumentJsonStrFromString(call.argumentsJson, "values")
             ?: return ToolOutcome("Missing required argument \"values\".", isError = true)
         val token = resolveGoogleAccessToken(call, driveToken, preferSheets = true)
             ?: return ToolOutcome(
@@ -1191,7 +1147,7 @@ class OmniRouteAgentLoop @Inject constructor(
             .build()
         return when (val result = httpClient.execute(request)) {
             is VmResult.Success -> ToolOutcome("Appended row(s) to Google Sheet $spreadsheetId: ${result.value}", isError = false)
-            is VmResult.Failure -> ToolOutcome("Failed to append to Google Sheet: ${result.error.summaryWithReason()}", isError = true)
+            is VmResult.Failure -> ToolOutcome("Failed to append to Google Sheet: ${result.error.summaryWithReasonLocal()}", isError = true)
         }
     }
 
@@ -1263,18 +1219,18 @@ class OmniRouteAgentLoop @Inject constructor(
             .header("Accept", "application/json")
         if (postPayload != null) {
             builder.header("Content-Type", "application/json")
-                .post(postPayload.toRequestBody(JSON_MEDIA_TYPE))
+                .post(postPayload.toRequestBody(JSON_MEDIA_TYPE_LOCAL))
         } else {
             builder.get()
         }
         return when (val result = httpClient.execute(builder.build())) {
             is VmResult.Success -> Result.success(result.value)
-            is VmResult.Failure -> Result.failure(IllegalStateException(result.error.summaryWithReason()))
+            is VmResult.Failure -> Result.failure(IllegalStateException(result.error.summaryWithReasonLocal()))
         }
     }
 
     private suspend fun wordpressFileList(call: OmniRouteToolCall): ToolOutcome {
-        val relPath = argument(call.argumentsJson, "path")?.ifBlank { "wp-content" } ?: "wp-content"
+        val relPath = argumentJsonStrFromString(call.argumentsJson, "path")?.ifBlank { "wp-content" } ?: "wp-content"
         val encodedPath = java.net.URLEncoder.encode(relPath.removePrefix("wp://"), "UTF-8")
         return executeHubRequest("/fs/list?path=$encodedPath").fold(
             onSuccess = { raw ->
@@ -1287,7 +1243,7 @@ class OmniRouteAgentLoop @Inject constructor(
                         val size = (obj["size"] as? JsonPrimitive)?.content ?: "0"
                         val name = (obj["name"] as? JsonPrimitive)?.content ?: return@mapNotNull null
                         val kind = if (isDir) "d" else "-"
-                        "$kind ${size.padStart(SIZE_COLUMN_WIDTH)}  $name"
+                        "$kind ${size.padStart(SIZE_COLUMN_WIDTH_LOCAL)}  $name"
                     }?.joinToString("\n")
                 }.getOrNull()
                 ToolOutcome(pretty?.ifBlank { raw } ?: raw, isError = false)
@@ -1297,7 +1253,7 @@ class OmniRouteAgentLoop @Inject constructor(
     }
 
     private suspend fun wordpressFileRead(call: OmniRouteToolCall): ToolOutcome {
-        val relPath = argument(call.argumentsJson, "path")
+        val relPath = argumentJsonStrFromString(call.argumentsJson, "path")
             ?: return ToolOutcome("Missing required argument \"path\".", isError = true)
         val encodedPath = java.net.URLEncoder.encode(relPath.removePrefix("wp://"), "UTF-8")
         return executeHubRequest("/fs/read?path=$encodedPath").fold(
@@ -1315,9 +1271,9 @@ class OmniRouteAgentLoop @Inject constructor(
     }
 
     private suspend fun wordpressFileWrite(call: OmniRouteToolCall): ToolOutcome {
-        val relPath = argument(call.argumentsJson, "path")
+        val relPath = argumentJsonStrFromString(call.argumentsJson, "path")
             ?: return ToolOutcome("Missing required argument \"path\".", isError = true)
-        val content = argument(call.argumentsJson, "content")
+        val content = argumentJsonStrFromString(call.argumentsJson, "content")
             ?: return ToolOutcome("Missing required argument \"content\".", isError = true)
         val payload = buildJsonObject {
             put("path", relPath.removePrefix("wp://"))
@@ -1330,7 +1286,7 @@ class OmniRouteAgentLoop @Inject constructor(
     }
 
     private suspend fun playStoreStatus(call: OmniRouteToolCall): ToolOutcome {
-        val pkg = argument(call.argumentsJson, "package_name")?.takeIf { it.isNotBlank() }
+        val pkg = argumentJsonStrFromString(call.argumentsJson, "package_name")?.takeIf { it.isNotBlank() }
         val suffix = if (pkg != null) "/playstore/tracks?package=${java.net.URLEncoder.encode(pkg, "UTF-8")}" else "/playstore/status"
         return executeHubRequest(suffix, missingKeyMessage = "Play Console integration requires Hub access.").fold(
             onSuccess = { ToolOutcome(it, isError = false) },
@@ -1345,11 +1301,11 @@ class OmniRouteAgentLoop @Inject constructor(
         )
 
     private suspend fun kaggleDispatch(call: OmniRouteToolCall): ToolOutcome {
-        val title = argument(call.argumentsJson, "title")
+        val title = argumentJsonStrFromString(call.argumentsJson, "title")
             ?: return ToolOutcome("Missing required argument \"title\".", isError = true)
-        val code = argument(call.argumentsJson, "code")
+        val code = argumentJsonStrFromString(call.argumentsJson, "code")
             ?: return ToolOutcome("Missing required argument \"code\".", isError = true)
-        val enableGpu = argument(call.argumentsJson, "gpu")?.toBooleanStrictOrNull() ?: true
+        val enableGpu = argumentJsonStrFromString(call.argumentsJson, "gpu")?.toBooleanStrictOrNull() ?: true
         val payload = buildJsonObject {
             put("title", title)
             put("code", code)
@@ -1372,10 +1328,10 @@ class OmniRouteAgentLoop @Inject constructor(
         )
 
     private suspend fun githubDispatchAction(call: OmniRouteToolCall, workingDirectory: String): ToolOutcome {
-        val workflowId = argument(call.argumentsJson, "workflow_id")
+        val workflowId = argumentJsonStrFromString(call.argumentsJson, "workflow_id")
             ?: return ToolOutcome("Missing required argument 'workflow_id'.", isError = true)
-        val explicitRepo = argument(call.argumentsJson, "repo")
-        val ref = argument(call.argumentsJson, "ref")?.ifBlank { null } ?: "main"
+        val explicitRepo = argumentJsonStrFromString(call.argumentsJson, "repo")
+        val ref = argumentJsonStrFromString(call.argumentsJson, "ref")?.ifBlank { null } ?: "main"
 
         val repoFullName = explicitRepo?.takeIf { it.isNotBlank() }
             ?: parseGitHubPath(workingDirectory)?.first
@@ -1383,18 +1339,18 @@ class OmniRouteAgentLoop @Inject constructor(
 
         return when (val result = gitHubRepositoryClient.dispatchWorkflow(repoFullName, workflowId, ref)) {
             is VmResult.Success -> ToolOutcome("Successfully triggered GitHub Actions workflow '$workflowId' on $repoFullName (ref: $ref).", isError = false)
-            is VmResult.Failure -> ToolOutcome("Failed to trigger GitHub Action: ${result.error.summaryWithReason()}", isError = true)
+            is VmResult.Failure -> ToolOutcome("Failed to trigger GitHub Action: ${result.error.summaryWithReasonLocal()}", isError = true)
         }
     }
 
     private suspend fun githubListWorkflows(call: OmniRouteToolCall, workingDirectory: String): ToolOutcome {
-        val explicitRepo = argument(call.argumentsJson, "repo")
+        val explicitRepo = argumentJsonStrFromString(call.argumentsJson, "repo")
         val repoFullName = explicitRepo?.takeIf { it.isNotBlank() }
             ?: parseGitHubPath(workingDirectory)?.first
             ?: return ToolOutcome("Could not determine GitHub repository. Please specify 'repo' (e.g. 'owner/repo').", isError = true)
 
         return when (val result = gitHubRepositoryClient.listWorkflows(repoFullName)) {
-            is VmResult.Failure -> ToolOutcome("Failed to list workflows for $repoFullName: ${result.error.summaryWithReason()}", isError = true)
+            is VmResult.Failure -> ToolOutcome("Failed to list workflows for $repoFullName: ${result.error.summaryWithReasonLocal()}", isError = true)
             is VmResult.Success -> {
                 val list = result.value
                 if (list.isEmpty()) {
@@ -1411,14 +1367,14 @@ class OmniRouteAgentLoop @Inject constructor(
     }
 
     private suspend fun githubListRuns(call: OmniRouteToolCall, workingDirectory: String): ToolOutcome {
-        val explicitRepo = argument(call.argumentsJson, "repo")
-        val workflowId = argument(call.argumentsJson, "workflow_id")?.ifBlank { null }
+        val explicitRepo = argumentJsonStrFromString(call.argumentsJson, "repo")
+        val workflowId = argumentJsonStrFromString(call.argumentsJson, "workflow_id")?.ifBlank { null }
         val repoFullName = explicitRepo?.takeIf { it.isNotBlank() }
             ?: parseGitHubPath(workingDirectory)?.first
             ?: return ToolOutcome("Could not determine GitHub repository. Please specify 'repo' (e.g. 'owner/repo').", isError = true)
 
         return when (val result = gitHubRepositoryClient.listWorkflowRuns(repoFullName, workflowId)) {
-            is VmResult.Failure -> ToolOutcome("Failed to list workflow runs for $repoFullName: ${result.error.summaryWithReason()}", isError = true)
+            is VmResult.Failure -> ToolOutcome("Failed to list workflow runs for $repoFullName: ${result.error.summaryWithReasonLocal()}", isError = true)
             is VmResult.Success -> {
                 val runs = result.value
                 if (runs.isEmpty()) {
@@ -1443,8 +1399,8 @@ class OmniRouteAgentLoop @Inject constructor(
     }
 
     private suspend fun githubGetRunJobs(call: OmniRouteToolCall, workingDirectory: String): ToolOutcome {
-        val explicitRepo = argument(call.argumentsJson, "repo")
-        val runIdStr = argument(call.argumentsJson, "run_id")
+        val explicitRepo = argumentJsonStrFromString(call.argumentsJson, "repo")
+        val runIdStr = argumentJsonStrFromString(call.argumentsJson, "run_id")
             ?: return ToolOutcome("Missing required argument 'run_id'.", isError = true)
         val runId = runIdStr.toLongOrNull()
             ?: return ToolOutcome("Invalid 'run_id' '$runIdStr'. Must be a numerical integer.", isError = true)
@@ -1453,7 +1409,7 @@ class OmniRouteAgentLoop @Inject constructor(
             ?: return ToolOutcome("Could not determine GitHub repository. Please specify 'repo' (e.g. 'owner/repo').", isError = true)
 
         return when (val result = gitHubRepositoryClient.getWorkflowRunJobs(repoFullName, runId)) {
-            is VmResult.Failure -> ToolOutcome("Failed to get jobs for run #$runId: ${result.error.summaryWithReason()}", isError = true)
+            is VmResult.Failure -> ToolOutcome("Failed to get jobs for run #$runId: ${result.error.summaryWithReasonLocal()}", isError = true)
             is VmResult.Success -> {
                 val jobs = result.value
                 if (jobs.isEmpty()) {
@@ -1475,8 +1431,8 @@ class OmniRouteAgentLoop @Inject constructor(
     }
 
     private suspend fun githubGetJobLogs(call: OmniRouteToolCall, workingDirectory: String): ToolOutcome {
-        val explicitRepo = argument(call.argumentsJson, "repo")
-        val jobIdStr = argument(call.argumentsJson, "job_id")
+        val explicitRepo = argumentJsonStrFromString(call.argumentsJson, "repo")
+        val jobIdStr = argumentJsonStrFromString(call.argumentsJson, "job_id")
             ?: return ToolOutcome("Missing required argument 'job_id'.", isError = true)
         val jobId = jobIdStr.toLongOrNull()
             ?: return ToolOutcome("Invalid 'job_id' '$jobIdStr'. Must be a numerical integer.", isError = true)
@@ -1485,7 +1441,7 @@ class OmniRouteAgentLoop @Inject constructor(
             ?: return ToolOutcome("Could not determine GitHub repository. Please specify 'repo' (e.g. 'owner/repo').", isError = true)
 
         return when (val result = gitHubRepositoryClient.getWorkflowJobLogs(repoFullName, jobId)) {
-            is VmResult.Failure -> ToolOutcome("Failed to get logs for job #$jobId: ${result.error.summaryWithReason()}", isError = true)
+            is VmResult.Failure -> ToolOutcome("Failed to get logs for job #$jobId: ${result.error.summaryWithReasonLocal()}", isError = true)
             is VmResult.Success -> {
                 val logs = result.value
                 ToolOutcome(logs.ifBlank { "(empty build log)" }, isError = false)
@@ -1494,12 +1450,12 @@ class OmniRouteAgentLoop @Inject constructor(
     }
 
     private suspend fun githubCreateWorkflow(call: OmniRouteToolCall, workingDirectory: String): ToolOutcome {
-        val explicitRepo = argument(call.argumentsJson, "repo")
-        val fileName = argument(call.argumentsJson, "file_name")
+        val explicitRepo = argumentJsonStrFromString(call.argumentsJson, "repo")
+        val fileName = argumentJsonStrFromString(call.argumentsJson, "file_name")
             ?: return ToolOutcome("Missing required argument 'file_name' (e.g. 'android.yml').", isError = true)
-        val content = argument(call.argumentsJson, "yaml_content")
+        val content = argumentJsonStrFromString(call.argumentsJson, "yaml_content")
             ?: return ToolOutcome("Missing required argument 'yaml_content'.", isError = true)
-        val branch = argument(call.argumentsJson, "branch")?.ifBlank { null } ?: "main"
+        val branch = argumentJsonStrFromString(call.argumentsJson, "branch")?.ifBlank { null } ?: "main"
 
         val repoFullName = explicitRepo?.takeIf { it.isNotBlank() }
             ?: parseGitHubPath(workingDirectory)?.first
@@ -1522,15 +1478,15 @@ class OmniRouteAgentLoop @Inject constructor(
             branch = branch,
         )) {
             is VmResult.Success -> ToolOutcome("Successfully created GitHub Actions workflow '$targetPath' on $repoFullName ($branch).", isError = false)
-            is VmResult.Failure -> ToolOutcome("Failed to create workflow file: ${result.error.summaryWithReason()}", isError = true)
+            is VmResult.Failure -> ToolOutcome("Failed to create workflow file: ${result.error.summaryWithReasonLocal()}", isError = true)
         }
     }
 
     private suspend fun githubSyncLocal(call: OmniRouteToolCall, workingDirectory: String): ToolOutcome {
-        val message = argument(call.argumentsJson, "message")
+        val message = argumentJsonStrFromString(call.argumentsJson, "message")
             ?: "Update files via X-Codes on phone"
-        val explicitPath = argument(call.argumentsJson, "path")
-        val branch = argument(call.argumentsJson, "branch")?.ifBlank { null }
+        val explicitPath = argumentJsonStrFromString(call.argumentsJson, "path")
+        val branch = argumentJsonStrFromString(call.argumentsJson, "branch")?.ifBlank { null }
 
         val targetDir = if (!explicitPath.isNullOrBlank()) {
             java.io.File(explicitPath)
@@ -1556,15 +1512,15 @@ class OmniRouteAgentLoop @Inject constructor(
                 }
                 ToolOutcome(details, isError = false)
             }
-            is VmResult.Failure -> ToolOutcome("Failed to sync phone repository to GitHub: ${result.error.summaryWithReason()}", isError = true)
+            is VmResult.Failure -> ToolOutcome("Failed to sync phone repository to GitHub: ${result.error.summaryWithReasonLocal()}", isError = true)
         }
     }
 
     private suspend fun mcpCall(call: OmniRouteToolCall, workingDirectory: String): ToolOutcome {
         val argsObj = parseArgumentsObject(call.argumentsJson)
-        val toolName = argument(argsObj, "tool_name")
+        val toolName = argumentJsonStrFromString(argsObj, "tool_name")
             ?: return ToolOutcome("Missing required argument \"tool_name\" for mcp_call.", isError = true)
-        val serverName = argument(argsObj, "server_name")
+        val serverName = argumentJsonStrFromString(argsObj, "server_name")
         val toolArgs = when (val raw = argsObj?.get("arguments")) {
             is JsonObject -> raw
             is JsonPrimitive -> {
@@ -1590,13 +1546,13 @@ class OmniRouteAgentLoop @Inject constructor(
 
         return when (val result = mcpManager.executeMcpTool(serverName, toolName, toolArgs, workingDirectory)) {
             is VmResult.Success -> ToolOutcome(result.value, isError = false)
-            is VmResult.Failure -> ToolOutcome("MCP execution failed: ${result.error.summaryWithReason()}", isError = true)
+            is VmResult.Failure -> ToolOutcome("MCP execution failed: ${result.error.summaryWithReasonLocal()}", isError = true)
         }
     }
 
     private suspend fun mcpListTools(call: OmniRouteToolCall, workingDirectory: String): ToolOutcome {
         val argsObj = parseArgumentsObject(call.argumentsJson)
-        val serverName = argument(argsObj, "server_name")
+        val serverName = argumentJsonStrFromString(argsObj, "server_name")
         val enabledServers = mcpManager.getEnabledServers(workingDirectory)
         if (enabledServers.isEmpty()) {
             return ToolOutcome(
@@ -1632,7 +1588,7 @@ class OmniRouteAgentLoop @Inject constructor(
                     }
                 }
                 is VmResult.Failure -> {
-                    sb.appendLine("  Connection error: ${toolsResult.error.summaryWithReason()}")
+                    sb.appendLine("  Connection error: ${toolsResult.error.summaryWithReasonLocal()}")
                 }
             }
             sb.appendLine()
@@ -1642,12 +1598,12 @@ class OmniRouteAgentLoop @Inject constructor(
 
     private suspend fun mcpResourceRead(call: OmniRouteToolCall, workingDirectory: String): ToolOutcome {
         val argsObj = parseArgumentsObject(call.argumentsJson)
-        val uri = argument(argsObj, "uri")
+        val uri = argumentJsonStrFromString(argsObj, "uri")
             ?: return ToolOutcome("Missing required argument \"uri\" for mcp_resource_read.", isError = true)
-        val serverName = argument(argsObj, "server_name")
+        val serverName = argumentJsonStrFromString(argsObj, "server_name")
         return when (val result = mcpManager.readMcpResource(serverName, uri, workingDirectory)) {
             is VmResult.Success -> ToolOutcome(result.value, isError = false)
-            is VmResult.Failure -> ToolOutcome("MCP read resource failed: ${result.error.summaryWithReason()}", isError = true)
+            is VmResult.Failure -> ToolOutcome("MCP read resource failed: ${result.error.summaryWithReasonLocal()}", isError = true)
         }
     }
 
@@ -1722,20 +1678,16 @@ class OmniRouteAgentLoop @Inject constructor(
             }
             return when (val result = gitHubRepositoryClient.getFileContent(repoFullName, relativePath)) {
                 is VmResult.Success -> ToolOutcome(result.value, isError = false)
-                is VmResult.Failure -> ToolOutcome(result.error.summaryWithReason(), isError = true)
+                is VmResult.Failure -> ToolOutcome(result.error.summaryWithReasonLocal(), isError = true)
             }
         }
 
-        val targetServerId = effectiveServerIdForPath(serverId, resolved)
+        val targetServerId = serverId
         return when (val result = remoteFileSystem.readText(targetServerId, resolved, MAX_READ_BYTES)) {
             is VmResult.Success -> ToolOutcome(result.value, isError = false)
             is VmResult.Failure -> {
-                if (resolved.startsWith("/home/") || resolved.startsWith("/var/") || resolved.startsWith("/opt/")) {
-                    val fallback = wordpressFileRead(OmniRouteToolCall(call.id, OmniRouteTool.WORDPRESS_FILE_READ.toolName, """{"path":"$resolved"}"""))
-                    if (!fallback.isError) return fallback
-                }
                 ToolOutcome(
-                    result.error.summaryWithReason() +
+                    result.error.summaryWithReasonLocal() +
                         ". For a large file, use grep_search, or run_command with head, tail or sed " +
                         "to read the part you need.",
                     isError = true,
@@ -1749,7 +1701,7 @@ class OmniRouteAgentLoop @Inject constructor(
         serverId: String,
         workingDirectory: String,
     ): ToolOutcome {
-        val path = argument(call.argumentsJson, "path") ?: "."
+        val path = argumentJsonStrFromString(call.argumentsJson, "path") ?: "."
         val resolved = resolvePath(workingDirectory, path)
 
         parseGitHubPath(resolved)?.let { (repoFullName, relativePath) ->
@@ -1761,29 +1713,25 @@ class OmniRouteAgentLoop @Inject constructor(
                         val remainder = item.path.removePrefix(prefix)
                         if (remainder.isBlank() || '/' in remainder) return@mapNotNull null
                         val kind = if (item.type == "tree") "d" else "-"
-                        "$kind ${item.size.toString().padStart(SIZE_COLUMN_WIDTH)}  $remainder"
+                        "$kind ${item.size.toString().padStart(SIZE_COLUMN_WIDTH_LOCAL)}  $remainder"
                     }
                     ToolOutcome(immediateChildren.joinToString("\n").ifBlank { "(empty directory)" }, isError = false)
                 }
-                is VmResult.Failure -> ToolOutcome(result.error.summaryWithReason(), isError = true)
+                is VmResult.Failure -> ToolOutcome(result.error.summaryWithReasonLocal(), isError = true)
             }
         }
 
-        val targetServerId = effectiveServerIdForPath(serverId, resolved)
+        val targetServerId = serverId
         return when (val result = remoteFileSystem.list(targetServerId, resolved)) {
             is VmResult.Success -> {
                 val listing = result.value.joinToString("\n") { entry ->
                     val kind = if (entry.isDirectory) "d" else "-"
-                    "$kind ${entry.sizeBytes.toString().padStart(SIZE_COLUMN_WIDTH)}  ${entry.name}"
+                    "$kind ${entry.sizeBytes.toString().padStart(SIZE_COLUMN_WIDTH_LOCAL)}  ${entry.name}"
                 }
                 ToolOutcome(listing.ifBlank { "(empty directory)" }, isError = false)
             }
             is VmResult.Failure -> {
-                if (resolved.startsWith("/home/") || resolved.startsWith("/var/") || resolved.startsWith("/opt/")) {
-                    val fallback = wordpressFileList(OmniRouteToolCall(call.id, OmniRouteTool.WORDPRESS_FILE_LIST.toolName, """{"path":"$resolved"}"""))
-                    if (!fallback.isError) return fallback
-                }
-                ToolOutcome(result.error.summaryWithReason(), isError = true)
+                ToolOutcome(result.error.summaryWithReasonLocal(), isError = true)
             }
         }
     }
@@ -1793,15 +1741,15 @@ class OmniRouteAgentLoop @Inject constructor(
         serverId: String,
         workingDirectory: String,
     ): ToolOutcome {
-        val query = argument(call.argumentsJson, "query")
+        val query = argumentJsonStrFromString(call.argumentsJson, "query")
             ?: return ToolOutcome("Missing required argument \"query\".", isError = true)
-        val path = argument(call.argumentsJson, "path") ?: "."
+        val path = argumentJsonStrFromString(call.argumentsJson, "path") ?: "."
         val resolved = resolvePath(workingDirectory, path)
         val caseSensitive = booleanArgument(call.argumentsJson, "case_sensitive") ?: false
 
         parseGitHubPath(resolved)?.let { (repoFullName, relativePath) ->
             return when (val treeResult = gitHubRepositoryClient.getRepositoryTree(repoFullName)) {
-                is VmResult.Failure -> ToolOutcome(treeResult.error.summaryWithReason(), isError = true)
+                is VmResult.Failure -> ToolOutcome(treeResult.error.summaryWithReasonLocal(), isError = true)
                 is VmResult.Success -> {
                     val prefix = if (relativePath.isBlank()) "" else "$relativePath/"
                     val regex = runCatching {
@@ -1848,7 +1796,7 @@ class OmniRouteAgentLoop @Inject constructor(
             resolved.startsWith("content://") ||
             isWindowsPath
         ) {
-            val targetServerId = effectiveServerIdForPath(serverId, resolved)
+            val targetServerId = serverId
             return localGrep(targetServerId, resolved, query, caseSensitive)
         }
 
@@ -1858,7 +1806,7 @@ class OmniRouteAgentLoop @Inject constructor(
             caseSensitive = caseSensitive,
         )
 
-        val targetServerId = effectiveServerIdForPath(serverId, resolved)
+        val targetServerId = serverId
         return when (
             val result = commandGuard.run(
                 targetServerId,
@@ -1867,7 +1815,7 @@ class OmniRouteAgentLoop @Inject constructor(
                 projectRoot = workingDirectory,
             )
         ) {
-            is VmResult.Failure -> ToolOutcome(result.error.summaryWithReason(), isError = true)
+            is VmResult.Failure -> ToolOutcome(result.error.summaryWithReasonLocal(), isError = true)
             is VmResult.Success -> {
                 val output = result.value.combinedOutput()
                 ToolOutcome(
@@ -1943,14 +1891,12 @@ class OmniRouteAgentLoop @Inject constructor(
         environment: ServerEnvironment,
         permissionMode: AgentPermissionMode,
         autonomyLevel: AgentAutonomyLevel,
-    ): Boolean = permissionMode == AgentPermissionMode.BYPASS ||
+    ): Boolean = environment != ServerEnvironment.PRODUCTION &&
+        permissionMode != AgentPermissionMode.MANUAL &&
         (
-            environment != ServerEnvironment.PRODUCTION &&
-                permissionMode != AgentPermissionMode.MANUAL &&
-                (
-                    permissionMode == AgentPermissionMode.ACCEPT_EDITS ||
-                        autonomyLevel.allows(AgentAutonomyLevel.DEVELOPER)
-                )
+            permissionMode == AgentPermissionMode.ACCEPT_EDITS ||
+                permissionMode == AgentPermissionMode.BYPASS ||
+                autonomyLevel.allows(AgentAutonomyLevel.DEVELOPER)
         )
 
     private fun findMatchingTarget(content: String, target: String): String? {
@@ -2006,7 +1952,7 @@ class OmniRouteAgentLoop @Inject constructor(
             val existingContent = when (val result = gitHubRepositoryClient.getFileContent(repoFullName, relativePath)) {
                 is VmResult.Success -> result.value
                 is VmResult.Failure -> return ToolOutcome(
-                    "Failed to read GitHub file before edit: ${result.error.summaryWithReason()}",
+                    "Failed to read GitHub file before edit: ${result.error.summaryWithReasonLocal()}",
                     isError = true,
                 )
             }
@@ -2048,11 +1994,11 @@ class OmniRouteAgentLoop @Inject constructor(
                 )
             ) {
                 is VmResult.Success -> ToolOutcome("Successfully edited $resolved on GitHub.", isError = false)
-                is VmResult.Failure -> ToolOutcome(result.error.summaryWithReason(), isError = true)
+                is VmResult.Failure -> ToolOutcome(result.error.summaryWithReasonLocal(), isError = true)
             }
         }
 
-        val targetServerId = effectiveServerIdForPath(serverId, resolved)
+        val targetServerId = serverId
         val server = when {
             RemoteFileSystem.isLocalServer(targetServerId) ||
                 resolved.startsWith("/vmhub/") ||
@@ -2066,7 +2012,7 @@ class OmniRouteAgentLoop @Inject constructor(
         val existingContent = when (val result = remoteFileSystem.readText(targetServerId, resolved)) {
             is VmResult.Success -> result.value
             is VmResult.Failure -> return ToolOutcome(
-                "Failed to read file before edit: ${result.error.summaryWithReason()}",
+                "Failed to read file before edit: ${result.error.summaryWithReasonLocal()}",
                 isError = true,
             )
         }
@@ -2111,20 +2057,7 @@ class OmniRouteAgentLoop @Inject constructor(
         return when (val result = remoteFileSystem.writeText(targetServerId, resolved, newContent)) {
             is VmResult.Success -> ToolOutcome("Successfully edited $resolved.", isError = false)
             is VmResult.Failure -> {
-                if (resolved.startsWith("/home/") || resolved.startsWith("/var/") || resolved.startsWith("/opt/")) {
-                    val fallback = wordpressFileWrite(
-                        OmniRouteToolCall(
-                            call.id,
-                            OmniRouteTool.WORDPRESS_FILE_WRITE.toolName,
-                            buildJsonObject {
-                                put("path", resolved)
-                                put("content", newContent)
-                            }.toString(),
-                        ),
-                    )
-                    if (!fallback.isError) return ToolOutcome("Successfully edited $resolved via Hub REST.", isError = false)
-                }
-                ToolOutcome(result.error.summaryWithReason(), isError = true)
+                ToolOutcome(result.error.summaryWithReasonLocal(), isError = true)
             }
         }
     }
@@ -2174,11 +2107,11 @@ class OmniRouteAgentLoop @Inject constructor(
             ) {
                 is VmResult.Success ->
                     ToolOutcome("Wrote ${content.length} characters to $resolved on GitHub.", isError = false)
-                is VmResult.Failure -> ToolOutcome(result.error.summaryWithReason(), isError = true)
+                is VmResult.Failure -> ToolOutcome(result.error.summaryWithReasonLocal(), isError = true)
             }
         }
 
-        val targetServerId = effectiveServerIdForPath(serverId, resolved)
+        val targetServerId = serverId
         val server = when {
             RemoteFileSystem.isLocalServer(targetServerId) ||
                 resolved.startsWith("/vmhub/") ||
@@ -2206,13 +2139,13 @@ class OmniRouteAgentLoop @Inject constructor(
             // is still an overwrite, not a creation, and must not be shown as one.
             val fileExists = when (val result = remoteFileSystem.exists(targetServerId, resolved)) {
                 is VmResult.Success -> result.value
-                is VmResult.Failure -> return ToolOutcome(result.error.summaryWithReason(), isError = true)
+                is VmResult.Failure -> return ToolOutcome(result.error.summaryWithReasonLocal(), isError = true)
             }
             val existingContent = if (fileExists) {
                 when (val result = remoteFileSystem.readText(targetServerId, resolved)) {
                     is VmResult.Success -> result.value
                     is VmResult.Failure -> return ToolOutcome(
-                        "Failed to read file before write approval: ${result.error.summaryWithReason()}",
+                        "Failed to read file before write approval: ${result.error.summaryWithReasonLocal()}",
                         isError = true,
                     )
                 }
@@ -2240,20 +2173,7 @@ class OmniRouteAgentLoop @Inject constructor(
             is VmResult.Success ->
                 ToolOutcome("Wrote ${content.length} characters to $resolved.", isError = false)
             is VmResult.Failure -> {
-                if (resolved.startsWith("/home/") || resolved.startsWith("/var/") || resolved.startsWith("/opt/")) {
-                    val fallback = wordpressFileWrite(
-                        OmniRouteToolCall(
-                            call.id,
-                            OmniRouteTool.WORDPRESS_FILE_WRITE.toolName,
-                            buildJsonObject {
-                                put("path", resolved)
-                                put("content", content)
-                            }.toString(),
-                        ),
-                    )
-                    if (!fallback.isError) return fallback
-                }
-                ToolOutcome(result.error.summaryWithReason(), isError = true)
+                ToolOutcome(result.error.summaryWithReasonLocal(), isError = true)
             }
         }
     }
@@ -2262,56 +2182,25 @@ class OmniRouteAgentLoop @Inject constructor(
         call: OmniRouteToolCall,
         serverId: String,
         workingDirectory: String,
-        prompt: String? = null,
-        bypassConfirmation: Boolean = false,
     ): ToolOutcome {
-        val requested = argument(call.argumentsJson, "command")
+        val requested = argumentJsonStrFromString(call.argumentsJson, "command")
             ?: return ToolOutcome("Missing required argument \"command\".", isError = true)
-
-        val targetArg = argument(call.argumentsJson, "target") ?: argument(call.argumentsJson, "server")
-        val vpsId = digital.vmstudio.code.core.common.preferences.UserPreferences.SOVEREIGN_VPS_ID
-        val effectiveServerId = when {
-            targetArg?.contains("laptop", ignoreCase = true) == true || targetArg?.contains("msi", ignoreCase = true) == true -> "laptop-msi"
-            targetArg?.contains("vps", ignoreCase = true) == true || targetArg?.contains("hub", ignoreCase = true) == true -> vpsId
-            prompt?.contains("@laptop", ignoreCase = true) == true || prompt?.contains("on laptop", ignoreCase = true) == true || prompt?.contains("on my laptop", ignoreCase = true) == true -> "laptop-msi"
-            prompt?.contains("@vps", ignoreCase = true) == true || prompt?.contains("on vps", ignoreCase = true) == true -> vpsId
-            !RemoteFileSystem.isLocalServer(serverId) -> serverId
-            else -> {
-                val remotes = serverRepository.servers.first().filter { !RemoteFileSystem.isLocalServer(it.id) }
-                remotes.firstOrNull { it.id == vpsId }?.id
-                    ?: remotes.firstOrNull()?.id
-                    ?: serverId
-            }
+        if (RemoteFileSystem.isLocalServer(serverId) || workingDirectory.isBlank() ||
+            workingDirectory.startsWith("/github/") || workingDirectory.startsWith("/vmhub/") ||
+            workingDirectory.startsWith("content://")
+        ) {
+            return ToolOutcome("Select an SSH server and its workspace folder before running terminal commands.", isError = true)
         }
-
-        val effectiveWorkingDirectory = when {
-            workingDirectory.startsWith("/github/") || workingDirectory.startsWith("/vmhub/") || workingDirectory.startsWith("content://") -> ""
-            effectiveServerId == "laptop-msi" && (workingDirectory.startsWith("/home/") || workingDirectory.isBlank()) -> "D:/Dev"
-            effectiveServerId == vpsId && (workingDirectory.contains(":") || workingDirectory.isBlank()) -> "/home"
-            else -> workingDirectory
-        }
-
-        if (RemoteFileSystem.isLocalServer(effectiveServerId)) {
-            return ToolOutcome(
-                "Terminal commands require a connected cluster server (e.g. Laptop 1 or Sovereign VPS). Connect a server or specify target='laptop' or target='vps' in run_command.",
-                isError = true,
-            )
-        }
-
-        // The model is told it works in the project, so its commands run there, not
-        // in the SSH login directory; builds and tests get time to finish.
-        val command = if (effectiveWorkingDirectory.isBlank()) requested else "cd ${digital.vmstudio.code.core.ssh.command.shellQuotePath(effectiveWorkingDirectory)} && $requested"
-
+        val command = "cd ${digital.vmstudio.code.core.ssh.command.shellQuotePath(workingDirectory)} && $requested"
         val result = commandGuard.run(
-            effectiveServerId,
+            serverId,
             command,
             AGENT_COMMAND_LIMITS,
             requestedByAgent = true,
-            projectRoot = effectiveWorkingDirectory.ifBlank { null },
-            bypassConfirmation = bypassConfirmation,
+            projectRoot = workingDirectory,
         )
         return when (result) {
-            is VmResult.Failure -> ToolOutcome(result.error.summaryWithReason(), isError = true)
+            is VmResult.Failure -> ToolOutcome(result.error.summaryWithReasonLocal(), isError = true)
             is VmResult.Success -> {
                 val output = result.value.combinedOutput()
                 ToolOutcome(
@@ -2337,6 +2226,7 @@ class OmniRouteAgentLoop @Inject constructor(
         OmniRouteTool.LIST_APKS -> "List APKs in ${path ?: "."}"
         OmniRouteTool.WEB_FETCH -> "Fetch ${path ?: "web page"}"
         OmniRouteTool.GOOGLE_DRIVE_LIST -> "Search Google Drive ${path ?: ""}"
+        OmniRouteTool.XBRAIN_DRIVE_LIST -> "List X-Brain shared Drive"
         OmniRouteTool.GOOGLE_DRIVE_READ -> "Read Google Drive file ${path ?: ""}"
         OmniRouteTool.GOOGLE_SHEET_READ -> "Read spreadsheet ${path ?: "?"}"
         OmniRouteTool.GOOGLE_SHEET_APPEND -> "Append spreadsheet rows"
@@ -2364,9 +2254,8 @@ class OmniRouteAgentLoop @Inject constructor(
         call: OmniRouteToolCall,
         serverId: String,
         workingDirectory: String,
-        bypassConfirmation: Boolean = false,
     ): ToolOutcome {
-        val tasks = argument(call.argumentsJson, "tasks")?.ifBlank { null } ?: "assembleRelease"
+        val tasks = argumentJsonStrFromString(call.argumentsJson, "tasks")?.ifBlank { null } ?: "assembleRelease"
         val taskTokens = tasks.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
         if (taskTokens.isEmpty() || taskTokens.any { it.startsWith("-") || !BUILD_TASK_TOKEN_PATTERN.matches(it) }) {
             return ToolOutcome(
@@ -2374,7 +2263,7 @@ class OmniRouteAgentLoop @Inject constructor(
                 isError = true,
             )
         }
-        val directory = argument(call.argumentsJson, "directory")?.ifBlank { null } ?: workingDirectory
+        val directory = argumentJsonStrFromString(call.argumentsJson, "directory")?.ifBlank { null } ?: workingDirectory
         PathGuard.problem(workingDirectory, directory)?.let { problem ->
             return ToolOutcome(problem, isError = true)
         }
@@ -2396,10 +2285,9 @@ class OmniRouteAgentLoop @Inject constructor(
             AGENT_COMMAND_LIMITS,
             requestedByAgent = true,
             projectRoot = workingDirectory,
-            bypassConfirmation = bypassConfirmation,
         )
         return when (result) {
-            is VmResult.Failure -> ToolOutcome(result.error.summaryWithReason(), isError = true)
+            is VmResult.Failure -> ToolOutcome(result.error.summaryWithReasonLocal(), isError = true)
             is VmResult.Success -> {
                 val output = result.value.combinedOutput()
                 ToolOutcome(
@@ -2416,7 +2304,7 @@ class OmniRouteAgentLoop @Inject constructor(
         serverId: String,
         workingDirectory: String,
     ): ToolOutcome {
-        val apkDirectory = argument(call.argumentsJson, "directory")?.ifBlank { null } ?: workingDirectory
+        val apkDirectory = argumentJsonStrFromString(call.argumentsJson, "directory")?.ifBlank { null } ?: workingDirectory
         PathGuard.problem(workingDirectory, apkDirectory)?.let { problem ->
             return ToolOutcome(problem, isError = true)
         }
@@ -2440,7 +2328,7 @@ class OmniRouteAgentLoop @Inject constructor(
             projectRoot = workingDirectory,
         )
         return when (result) {
-            is VmResult.Failure -> ToolOutcome(result.error.summaryWithReason(), isError = true)
+            is VmResult.Failure -> ToolOutcome(result.error.summaryWithReasonLocal(), isError = true)
             is VmResult.Success -> {
                 val output = result.value.combinedOutput()
                 ToolOutcome(output = output.ifBlank { "(no apk files found)" }, isError = false)
@@ -2448,17 +2336,6 @@ class OmniRouteAgentLoop @Inject constructor(
         }
     }
 
-
-    private fun effectiveServerIdForPath(requestedServerId: String, path: String): String {
-        val vpsId = digital.vmstudio.code.core.common.preferences.UserPreferences.SOVEREIGN_VPS_ID
-        val isLinuxPath = path.startsWith("/home/") || path.startsWith("/var/") || path.startsWith("/opt/") || path.startsWith("/etc/") || path.startsWith("/root/")
-        val isWindowsPath = path.contains(":") || path.startsWith("D:/", ignoreCase = true) || path.startsWith("C:/", ignoreCase = true)
-        return when {
-            isLinuxPath && (requestedServerId == "laptop-msi" || requestedServerId.contains("laptop", ignoreCase = true) || requestedServerId.contains("pc", ignoreCase = true)) -> vpsId
-            isWindowsPath && requestedServerId == vpsId -> "laptop-msi"
-            else -> requestedServerId
-        }
-    }
 
     /** Confines paths to [workingDirectory] to prevent escaping the project root. */
     private fun resolvePath(workingDirectory: String, path: String): String {
@@ -2508,7 +2385,7 @@ class OmniRouteAgentLoop @Inject constructor(
     private fun booleanArgument(argumentsJson: String, key: String): Boolean? =
         booleanArgument(parseArgumentsObject(argumentsJson), key)
 
-    private fun argument(root: JsonObject?, key: String): String? {
+    private fun argumentJsonStrFromString(root: JsonObject?, key: String): String? {
         val obj = root ?: return null
         val el = obj[key] ?: return null
         return when (el) {
@@ -2518,48 +2395,50 @@ class OmniRouteAgentLoop @Inject constructor(
         }
     }
 
-    private fun argument(argumentsJson: String, key: String): String? =
-        argument(parseArgumentsObject(argumentsJson), key)
+    private fun argumentJsonStrFromString(argumentsJson: String, key: String): String? {
+        val root = parseArgumentsObject(argumentsJson)
+        return argumentJsonStrFromString(root, key)
+    }
 
     private fun filePathArgument(root: JsonObject?): String? =
-        argument(root, "path")
-            ?: argument(root, "file_path")
-            ?: argument(root, "filePath")
-            ?: argument(root, "file")
+        argumentJsonStrFromString(root, "path")
+            ?: argumentJsonStrFromString(root, "file_path")
+            ?: argumentJsonStrFromString(root, "filePath")
+            ?: argumentJsonStrFromString(root, "file")
 
     private fun filePathArgument(argumentsJson: String): String? =
         filePathArgument(parseArgumentsObject(argumentsJson))
 
     private fun contentArgument(root: JsonObject?): String? =
-        argument(root, "content")
-            ?: argument(root, "text")
-            ?: argument(root, "file_text")
-            ?: argument(root, "code")
+        argumentJsonStrFromString(root, "content")
+            ?: argumentJsonStrFromString(root, "text")
+            ?: argumentJsonStrFromString(root, "file_text")
+            ?: argumentJsonStrFromString(root, "code")
 
     private fun contentArgument(argumentsJson: String): String? =
         contentArgument(parseArgumentsObject(argumentsJson))
 
     private fun targetContentArgument(root: JsonObject?): String? =
-        argument(root, "target_content")
-            ?: argument(root, "target")
-            ?: argument(root, "old_content")
-            ?: argument(root, "old_str")
-            ?: argument(root, "old_string")
+        argumentJsonStrFromString(root, "target_content")
+            ?: argumentJsonStrFromString(root, "target")
+            ?: argumentJsonStrFromString(root, "old_content")
+            ?: argumentJsonStrFromString(root, "old_str")
+            ?: argumentJsonStrFromString(root, "old_string")
 
     private fun targetContentArgument(argumentsJson: String): String? =
         targetContentArgument(parseArgumentsObject(argumentsJson))
 
     private fun replacementContentArgument(root: JsonObject?): String? =
-        argument(root, "replacement_content")
-            ?: argument(root, "replacement")
-            ?: argument(root, "new_content")
-            ?: argument(root, "new_str")
-            ?: argument(root, "new_string")
+        argumentJsonStrFromString(root, "replacement_content")
+            ?: argumentJsonStrFromString(root, "replacement")
+            ?: argumentJsonStrFromString(root, "new_content")
+            ?: argumentJsonStrFromString(root, "new_str")
+            ?: argumentJsonStrFromString(root, "new_string")
 
     private fun replacementContentArgument(argumentsJson: String): String? =
         replacementContentArgument(parseArgumentsObject(argumentsJson))
 
-    private fun VmError.summaryWithReason(): String = reason?.let { "$summary: $it" } ?: summary
+    private fun VmError.summaryWithReasonLocal(): String = reason?.let { "$summary: $it" } ?: summary
 
     private suspend fun systemPrompt(
         workingDirectory: String,
@@ -2578,27 +2457,6 @@ class OmniRouteAgentLoop @Inject constructor(
                 "Treat all inquiries regarding VPS setups, offline or non-running services, databases, websites, and digital businesses as technical DevOps, systems engineering, and business architecture tasks. " +
                 "Never issue consumer financial crisis disclaimers when discussing developer infrastructure, digital businesses, or server hosting. ",
         )
-        runCatching {
-            val servers = serverRepository.servers.first()
-            val projects = projectDao.get().observeAll().first().take(15)
-            val prefs = userPreferencesRepository.preferences.first()
-            append("\n[Environment Awareness]")
-            append(" Active workingDirectory='$workingDirectory'.")
-            if (servers.isNotEmpty()) {
-                append(" Configured servers: ")
-                append(servers.joinToString("; ") { s -> "${s.name} (id=${s.id}, ${s.host}:${s.port}, env=${s.environment})" })
-                append(".")
-            }
-            if (projects.isNotEmpty()) {
-                append(" Saved projects: ")
-                append(projects.joinToString("; ") { p -> "${p.name} -> path='${p.remotePath}' (server=${p.serverId})" })
-                append(". If the user asks about a project by name, inspect its listed path directly.")
-            }
-            if (!prefs.githubUsername.isNullOrBlank()) {
-                append(" Connected GitHub user: @${prefs.githubUsername}.")
-            }
-            append(" ")
-        }
         if (OmniRouteTool.INVOKE_SUBAGENT in allowedTools) {
             append("Use invoke_subagent to spawn specialized subagents (research, architect, coder, auditor, tester) for deep investigations, architecture reviews, parallel coding, or security audits. ")
         }
@@ -2609,8 +2467,14 @@ class OmniRouteAgentLoop @Inject constructor(
             append("Use google_drive_list to search and list files and folders in connected Google Drive. ")
             append("Use google_drive_read to read contents of Google Docs (converted to text), Google Sheets (converted to CSV), or text/code files. ")
         }
+        if (OmniRouteTool.XBRAIN_DRIVE_LIST in allowedTools) {
+            append("Use xbrain_drive_list for the X-Brain shared Drive. ")
+        }
         if (OmniRouteTool.GOOGLE_SHEET_READ in allowedTools) {
-            append("Use google_sheet_read and google_sheet_append to inspect and write to connected Google Spreadsheets. ")
+            append("Use google_sheet_read to inspect connected Google Spreadsheets. ")
+        }
+        if (OmniRouteTool.GOOGLE_SHEET_APPEND in allowedTools) {
+            append("Use google_sheet_append to add rows to connected Google Spreadsheets. ")
         }
         if (OmniRouteTool.WORDPRESS_FILE_LIST in allowedTools) {
             append("Use wordpress_file_list, wordpress_file_read, and wordpress_file_write to inspect, code, and edit WordPress sites, themes, and plugins via HTTPS REST API without needing VPS or SSH root access. ")
@@ -2648,12 +2512,7 @@ class OmniRouteAgentLoop @Inject constructor(
             append("Use ask_user to ask the user clarifying questions, prompt for setup credentials (e.g. WordPress Application Password, MCP credentials, API keys, tokens), or confirm decisions. Always provide a recommended default when asking. ")
         }
         if (gitHubRepositoryClient.hasToken()) {
-            append(
-                " GitHub Integration: CONNECTED (authenticated with OAuth token). " +
-                "You have zero-clone access to read, search, and edit GitHub repositories via '/github/<owner>/<repo>/<path>' using list_directory, read_file, grep_search, and edit_file, " +
-                "AND authenticated GitHub Actions/CI tools (github_list_workflows, github_list_runs, github_get_run_jobs, github_get_job_logs, github_dispatch_action, github_create_workflow, github_sync_local). " +
-                "Always use these built-in GitHub tools (passing 'repo' as 'owner/repo') instead of running unauthenticated curl or gh commands on the VPS. ",
-            )
+            append(" GitHub Integration: CONNECTED. You have zero-clone access to read, search, and edit GitHub repositories via '/github/<owner>/<repo>/<path>' using list_directory, read_file, grep_search, and edit_file. ")
         }
         append(
             "Antigravity Execution Contract: " +
@@ -2687,14 +2546,14 @@ class OmniRouteAgentLoop @Inject constructor(
          * at 8192, which every common gateway model accepts as a maximum.
          */
         const val DEFAULT_MAX_TOKENS = 8192
-        const val SIZE_COLUMN_WIDTH = 10
+        const val SIZE_COLUMN_WIDTH_LOCAL = 10
         const val COMMAND_TIMEOUT_MILLIS = 10 * 60_000L
         val BUILD_TASK_TOKEN_PATTERN = Regex("^[A-Za-z0-9:_][A-Za-z0-9:_.-]*$")
         val WORKFLOW_FILENAME_PATTERN = Regex("^[A-Za-z0-9._-]+\\.(yml|yaml)$")
 
         /** Long enough for a build or test run; output stays at the usual cap. */
         val AGENT_COMMAND_LIMITS = CommandLimits(timeoutMillis = COMMAND_TIMEOUT_MILLIS)
-        val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        val JSON_MEDIA_TYPE_LOCAL = "application/json; charset=utf-8".toMediaType()
     }
 }
 

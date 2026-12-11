@@ -36,7 +36,16 @@ espresso = "3.7.0"
 androidxTestRunner = "1.7.0"
 turbine = "1.2.1"
 mockk = "1.14.2"
+mockito = "5.14.2"
 detekt = "1.23.8"
+# Observability
+otel = "1.47.0"
+otelExporterOtlp = "1.47.0"
+otelExporterPrometheus = "0.9.1"
+otelSemconv = "1.45.0"
+otelInstrumentationOkhttp = "2.34.0-alpha"
+prometheus = "0.16.0"
+micrometer = "1.13.0"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -105,6 +114,21 @@ androidx-test-runner = { group = "androidx.test", name = "runner", version.ref =
 turbine = { group = "app.cash.turbine", name = "turbine", version.ref = "turbine" }
 mockk = { group = "io.mockk", name = "mockk", version.ref = "mockk" }
 mockk-android = { group = "io.mockk", name = "mockk-android", version.ref = "mockk" }
+mockito = { group = "org.mockito", name = "mockito-core", version.ref = "mockito" }
+mockito-android = { group = "org.mockito", name = "mockito-android", version.ref = "mockito" }
+
+# Observability
+otel-api = { group = "io.opentelemetry", name = "opentelemetry-api", version.ref = "otel" }
+otel-sdk = { group = "io.opentelemetry", name = "opentelemetry-sdk", version.ref = "otel" }
+otel-sdk-extension-autoconfigure = { group = "io.opentelemetry", name = "opentelemetry-sdk-extension-autoconfigure", version.ref = "otel" }
+otel-exporter-otlp = { group = "io.opentelemetry", name = "opentelemetry-exporter-otlp", version.ref = "otelExporterOtlp" }
+otel-exporter-prometheus = { group = "io.opentelemetry", name = "opentelemetry-exporters-prometheus", version.ref = "otelExporterPrometheus" }
+otel-semconv = { group = "io.opentelemetry.semconv", name = "opentelemetry-semconv", version.ref = "otelSemconv" }
+otel-instrumentation-okhttp = { group = "io.opentelemetry.instrumentation", name = "opentelemetry-okhttp-3.0", version.ref = "otelInstrumentationOkhttp" }
+prometheus-client = { group = "io.prometheus", name = "simpleclient", version.ref = "prometheus" }
+prometheus-common = { group = "io.prometheus", name = "prometheus-common", version.ref = "prometheus" }
+micrometer-core = { group = "io.micrometer", name = "micrometer-core", version.ref = "micrometer" }
+micrometer-registry-prometheus = { group = "io.micrometer", name = "micrometer-registry-prometheus", version.ref = "micrometer" }
 
 # Consumed by build-logic so convention plugins can apply the catalog's
 # plugin versions without duplicating them.

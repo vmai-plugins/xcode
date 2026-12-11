@@ -6,12 +6,14 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import digital.vmstudio.code.core.common.preferences.UserPreferencesRepository
+import digital.vmstudio.code.core.common.result.VmResult
 import digital.vmstudio.code.core.connectors.google.GoogleDriveOAuthState
 import digital.vmstudio.code.core.git.GitHubAuthCoordinator
 import digital.vmstudio.code.core.git.GitHubAuthState
 import digital.vmstudio.code.core.security.model.Secret
 import digital.vmstudio.code.core.security.model.SecretType
 import digital.vmstudio.code.core.security.store.SecureCredentialStore
+import digital.vmstudio.code.core.security.store.HubCredentialManager
 import digital.vmstudio.code.core.ui.component.openOAuthBrowser
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -27,6 +29,7 @@ class AuthViewModel @Inject constructor(
     private val googleAuthClient: digital.vmstudio.code.core.connectors.google.GoogleAuthClient,
     private val projectHubClient: digital.vmstudio.code.core.project.VmProjectHubClient,
     private val credentialStore: SecureCredentialStore,
+    private val hubCredentialManager: HubCredentialManager,
     private val driveOAuthState: GoogleDriveOAuthState,
     private val gitHubAuthCoordinator: GitHubAuthCoordinator,
 ) : ViewModel() {
@@ -134,6 +137,11 @@ class AuthViewModel @Inject constructor(
                                             avatarUrl = result.value.avatarUrl,
                                         )
                                         preferencesRepository.setHasSignedIn(true)
+                                        when (val legacyCleanup = hubCredentialManager.clear()) {
+                                            is digital.vmstudio.code.core.common.result.VmResult.Success -> Unit
+                                            is digital.vmstudio.code.core.common.result.VmResult.Failure ->
+                                                Log.w(TAG, "Legacy Hub key cleanup failed: ${legacyCleanup.error.summary}")
+                                        }
                                         if (previousId != null && previousId != stored.value.id) {
                                             when (val deleted = credentialStore.delete(previousId)) {
                                                 is digital.vmstudio.code.core.common.result.VmResult.Success -> Unit
@@ -147,7 +155,37 @@ class AuthViewModel @Inject constructor(
                                             isSignedIn = true,
                                         )
                                         viewModelScope.launch {
-                                            runCatching { projectHubClient.syncHubCredentialsAndVps() }
+                                            val syncResult = runCatching {
+                                                when (val accountSync = projectHubClient.syncHubCredentialsAndVps()) {
+                                                    is digital.vmstudio.code.core.common.result.VmResult.Failure ->
+                                                        "X-Brain sync is pending: ${accountSync.error.summary}"
+                                                    is digital.vmstudio.code.core.common.result.VmResult.Success -> {
+                                                        when (val projects = projectHubClient.syncUniversalProjects()) {
+                                                            is digital.vmstudio.code.core.common.result.VmResult.Failure ->
+                                                                "X-Brain account connected, but projects could not sync: ${projects.error.summary}"
+                                                            is digital.vmstudio.code.core.common.result.VmResult.Success -> {
+                                                                when (val chats = projectHubClient.syncAllChatsFromServer(force = true)) {
+                                                                    is digital.vmstudio.code.core.common.result.VmResult.Failure ->
+                                                                        "X-Brain account and projects connected; chat sync is pending: ${chats.error.summary}"
+                                                                    is digital.vmstudio.code.core.common.result.VmResult.Success -> {
+                                                                        when (val uploaded = projectHubClient.syncAllChatsToServer()) {
+                                                                            is digital.vmstudio.code.core.common.result.VmResult.Failure ->
+                                                                                "X-Brain account connected; local chats could not upload: ${uploaded.error.summary}"
+                                                                            is digital.vmstudio.code.core.common.result.VmResult.Success -> null
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }.getOrElse { exception ->
+                                                "Signed in, but X-Brain sync is pending: ${exception.localizedMessage ?: "temporary connection issue"}"
+                                            }
+                                            if (syncResult != null) {
+                                                _uiState.value = _uiState.value.copy(error = syncResult)
+                                                Log.w(TAG, syncResult)
+                                            }
                                         }
                                     }
                                     is digital.vmstudio.code.core.common.result.VmResult.Failure -> {
@@ -202,44 +240,29 @@ class AuthViewModel @Inject constructor(
                 when (val result = googleAuthClient.exchangeCodeForWorkspaceSession(code, state)) {
                     is digital.vmstudio.code.core.common.result.VmResult.Success -> {
                         val session = result.value
-                        val secretValue = session.refreshToken ?: session.accessToken
-                        val tokenSecret = Secret.of(secretValue)
+                        val tokenSecret = Secret.of(session.refreshToken ?: session.accessToken)
                         try {
-                            val secretType = if (session.refreshToken != null) {
-                                SecretType.OAUTH_REFRESH_TOKEN
-                            } else {
-                                SecretType.OAUTH_ACCESS_TOKEN
-                            }
-                            when (
-                                val stored = credentialStore.put(
-                                    type = secretType,
-                                    label = "Google Workspace token",
-                                    secret = tokenSecret,
-                                )
-                            ) {
+                            val secretType = if (session.refreshToken != null) SecretType.OAUTH_REFRESH_TOKEN else SecretType.OAUTH_ACCESS_TOKEN
+                            when (val stored = credentialStore.put(type = secretType, label = "Google Workspace token", secret = tokenSecret)) {
                                 is digital.vmstudio.code.core.common.result.VmResult.Success -> {
                                     val previous = preferencesRepository.preferences.first()
                                     if (session.refreshToken != null) {
                                         preferencesRepository.setGoogleDriveRefreshTokenCredential(stored.value.id)
                                         preferencesRepository.setGoogleDriveTokenCredential(null)
                                     } else {
+                                        preferencesRepository.setGoogleDriveRefreshTokenCredential(null)
                                         preferencesRepository.setGoogleDriveTokenCredential(stored.value.id)
                                     }
-                                    preferencesRepository.setUserProfile(
-                                        email = session.profile.email,
-                                        name = session.profile.name ?: session.profile.email.substringBefore('@'),
-                                        avatarUrl = session.profile.picture,
-                                        idToken = null,
-                                    )
-                                    preferencesRepository.setHasSignedIn(true)
                                     listOfNotNull(
                                         previous.googleDriveRefreshTokenCredentialId,
                                         previous.googleDriveTokenCredentialId,
                                     ).distinct().filter { it != stored.value.id }.forEach { previousId ->
                                         runCatching { credentialStore.delete(previousId) }
                                     }
-                                    _uiState.value = _uiState.value.copy(isLoading = false, error = null, isSignedIn = true)
-                                    driveOAuthState.updateStatus("Google Workspace connected (Drive, Sheets & Gmail ready).")
+                                    // Workspace OAuth grants Drive/Sheets access; it does not create
+                                    // the separate VM Project Hub session used for account sync.
+                                    _uiState.value = _uiState.value.copy(isLoading = false, error = null)
+                                    driveOAuthState.updateStatus("Google sign-in complete. Run Test connection to verify Drive access.")
                                 }
                                 is digital.vmstudio.code.core.common.result.VmResult.Failure -> {
                                     _uiState.value = _uiState.value.copy(
@@ -271,6 +294,25 @@ class AuthViewModel @Inject constructor(
                 driveOAuthState.updateStatus(
                     "Google Workspace connection failed: ${exception.localizedMessage ?: "Unexpected error"}",
                 )
+            }
+        }
+    }
+
+    fun signInWithToken(input: String) {
+        val token = input.trim()
+        if (token.isBlank() || _uiState.value.isLoading) return
+        _uiState.value = _uiState.value.copy(isLoading = true, error = null)
+        viewModelScope.launch {
+            val result = when (val checked = projectHubClient.testHubKey(token)) {
+                is VmResult.Failure -> checked
+                is VmResult.Success -> hubCredentialManager.store(token)
+            }
+            when (result) {
+                is VmResult.Failure -> _uiState.value = _uiState.value.copy(isLoading = false, error = result.error.summary)
+                is VmResult.Success -> {
+                    preferencesRepository.setHasSignedIn(true)
+                    _uiState.value = _uiState.value.copy(isLoading = false, isSignedIn = true)
+                }
             }
         }
     }

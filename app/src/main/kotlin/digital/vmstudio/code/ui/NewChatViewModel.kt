@@ -17,7 +17,7 @@ sealed interface NewChatTarget {
     /** A general chat: no server saved yet, or the last chat had no project. */
     data object General : NewChatTarget
 
-    data class Server(val serverId: String) : NewChatTarget
+    data class Server(val serverId: String, val path: String?) : NewChatTarget
 }
 
 /**
@@ -35,11 +35,16 @@ class NewChatViewModel @Inject constructor(
         serverRepository.servers,
         preferences.preferences,
     ) { servers, prefs ->
-        val latest = servers.maxByOrNull { it.lastConnectedAtMillis }
-        if (latest == null || prefs.lastChatGeneral) {
+        val selectedId = prefs.lastChatServerId?.takeIf { id ->
+            id == digital.vmstudio.code.core.sftp.fs.RemoteFileSystem.LOCAL_SERVER_ID || servers.any { it.id == id }
+        } ?: if (prefs.lastChatServerId == null) {
+            servers.firstOrNull { it.id == prefs.autoConnectServerId }?.id
+                ?: servers.filter { it.lastConnectedAtMillis > 0 }.maxByOrNull { it.lastConnectedAtMillis }?.id
+        } else null
+        if (selectedId == null || prefs.lastChatGeneral) {
             NewChatTarget.General
         } else {
-            NewChatTarget.Server(latest.id)
+            NewChatTarget.Server(selectedId, prefs.lastFolders[selectedId])
         }
     }
         .stateIn(

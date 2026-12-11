@@ -7,6 +7,7 @@ android {
 }
 
 dependencies {
+    implementation(libs.compose.material.icons.extended)
     implementation(projects.core.ai)
     implementation(projects.core.connectors)
     implementation(projects.core.database)

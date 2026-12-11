@@ -8,8 +8,7 @@ name: Nightly APK
 # of compiling the app a second time. A manual run (workflow_dispatch) has no
 # build to reuse, so it compiles.
 #
-# Marked as a pre-release under the moving `nightly` tag: the in-app updater only
-# reads full releases, so this never shows up as an update prompt.
+# The moving `nightly` tag is for manual installs of the separate debug package.
 
 on:
   workflow_run:

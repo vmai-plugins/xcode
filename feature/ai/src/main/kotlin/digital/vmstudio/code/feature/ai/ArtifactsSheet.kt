@@ -9,7 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -21,7 +21,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Difference
 import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -30,8 +29,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,21 +54,56 @@ data class SessionArtifact(
     val isReverted: Boolean = false,
 )
 
-/**
- * Deliverables & Artifacts Sheet:
- * Presents all files generated, created, or modified by AI agent tool calls in the current session.
- * Provides 1-tap Diff review and Editor opening, matching Antigravity and Teamily AI UX.
- */
+/** Shows recorded command results and file edits alongside the latest request. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ArtifactsSheet(
     artifacts: List<SessionArtifact>,
+    task: String?,
+    commands: List<TranscriptItem.ToolCall>,
+    isRunning: Boolean,
+    projectName: String?,
+    checklist: List<String>,
+    onSaveChecklist: ((List<String>) -> Unit)?,
+    onRerunCheck: ((String) -> Unit)?,
+    onDraftFix: (String) -> Unit,
     onOpenDiff: (String) -> Unit,
     onOpenFile: (String) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var checklistDraft by rememberSaveable(projectName) { mutableStateOf<String?>(null) }
+    checklistDraft?.let { draft ->
+        val entries = draft.lineSequence().map(String::trim).filter(String::isNotEmpty).distinct().toList()
+        val valid = entries.size <= 20 && entries.all { it.length <= 512 }
+        AlertDialog(
+            onDismissRequest = { checklistDraft = null },
+            title = { Text("Edit verification checklist") },
+            text = {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { if (it.length <= 12_000) checklistDraft = it },
+                    label = { Text("One command per line") },
+                    supportingText = { Text("Up to 20 commands, 512 characters each.") },
+                    isError = !valid,
+                    minLines = 3,
+                    maxLines = 8,
+                )
+            },
+            confirmButton = {
+                TextButton(enabled = valid, onClick = {
+                    onSaveChecklist?.invoke(entries)
+                    checklistDraft = null
+                }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { checklistDraft = null }) { Text("Cancel") } },
+        )
+    }
+    val (checks, otherCommands) = remember(commands) {
+        commands.map { command -> command to command.command?.let(::checkKind) }
+            .partition { (_, kind) -> kind != null }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -70,113 +112,104 @@ internal fun ArtifactsSheet(
         shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
         modifier = modifier,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 32.dp),
-        ) {
-            // Header
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Task Review", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = "Close") }
+            }
+            HorizontalDivider()
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth().heightIn(max = 560.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 12.dp),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(MaterialTheme.colorScheme.tertiaryContainer),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Inventory2,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onTertiaryContainer,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                    Column {
-                        Text(
-                            text = "Deliverables & Artifacts",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = if (artifacts.isEmpty()) {
-                                "No file modifications yet"
-                            } else {
-                                "${artifacts.size} files generated / edited"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                if (task != null) {
+                    item {
+                        Text("Latest request", style = MaterialTheme.typography.titleSmall)
+                        Text(task, maxLines = 5, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Default.Close, contentDescription = "Close")
+                item {
+                    if (projectName != null) {
+                        Text("$projectName checklist", style = MaterialTheme.typography.titleSmall)
+                        if (onSaveChecklist != null) {
+                            TextButton(enabled = !isRunning, onClick = { checklistDraft = checklist.joinToString("\n") }) {
+                                Text(if (checklist.isEmpty()) "Add expected checks" else "Edit checklist")
+                            }
+                        }
+                        if (checklist.isNotEmpty() && onRerunCheck == null) {
+                            Text("Run checks from a conversation in the project's SSH workspace.")
+                        }
+                    }
+                }
+                items(checklist, key = { "expected-$it" }) { expected ->
+                    val evidence = latestCheckEvidence(expected, commands)
+                    val outcome = evidence?.let { commandOutcome(it, isRunning).label } ?: "Missing · no matching command"
+                    Text(digital.vmstudio.code.core.common.log.SecretRedactor.redact(expected), fontFamily = FontFamily.Monospace)
+                    Text(outcome, style = MaterialTheme.typography.labelMedium)
+                    if (onRerunCheck != null) {
+                        TextButton(enabled = !isRunning, onClick = { onRerunCheck(expected) }) {
+                            Text(if (evidence == null) "Run check" else "Rerun check")
+                        }
+                    }
+                }
+                item {
+                    Text("Verification · latest turn", style = MaterialTheme.typography.titleSmall)
+                    if (checks.isEmpty()) Text("No verification checks recorded.")
+                }
+                items(checks, key = { "check-" + it.first.id }) { (command, kind) ->
+                    ReviewCommandRow(command, isRunning, onDraftFix, kind)
+                }
+                if (otherCommands.isNotEmpty()) {
+                    item { Text("Other commands", style = MaterialTheme.typography.titleSmall) }
+                    items(otherCommands, key = { "command-" + it.first.id }) { (command, _) ->
+                        ReviewCommandRow(command, isRunning, onDraftFix, kind = null)
+                    }
+                }
+                item {
+                    Text("Files edited in this chat", style = MaterialTheme.typography.titleSmall)
+                    if (artifacts.isEmpty()) Text("No file edits recorded.")
+                }
+                items(artifacts, key = { "file-" + it.filePath }) { artifact ->
+                    ArtifactCard(
+                        artifact = artifact,
+                        onOpenDiff = { onDismiss(); onOpenDiff(artifact.filePath) },
+                        onOpenFile = { onDismiss(); onOpenFile(artifact.filePath) },
+                    )
                 }
             }
+        }
+    }
+}
 
-            HorizontalDivider(
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
-                thickness = 1.dp,
-            )
-
-            if (artifacts.isEmpty()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 48.dp, horizontal = 24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Code,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                        modifier = Modifier.size(48.dp),
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = "No artifacts generated yet",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Files modified or created by AI agent tools will be aggregated here.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                    )
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(artifacts, key = { it.filePath }) { artifact ->
-                        ArtifactCard(
-                            artifact = artifact,
-                            onOpenDiff = {
-                                onDismiss()
-                                onOpenDiff(artifact.filePath)
-                            },
-                            onOpenFile = {
-                                onDismiss()
-                                onOpenFile(artifact.filePath)
-                            },
-                        )
-                    }
+@Composable
+private fun ReviewCommandRow(
+    tool: TranscriptItem.ToolCall,
+    isRunning: Boolean,
+    onDraftFix: (String) -> Unit,
+    kind: CheckKind?,
+) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val command = digital.vmstudio.code.core.common.log.SecretRedactor.redact(tool.command)
+    val outcome = commandOutcome(tool, isRunning)
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(12.dp)) {
+            Text(listOfNotNull(kind?.label, outcome.label).joinToString(" · "), style = MaterialTheme.typography.labelMedium)
+            Text(command, fontFamily = FontFamily.Monospace, maxLines = if (expanded) Int.MAX_VALUE else 2,
+                overflow = TextOverflow.Ellipsis)
+            TextButton(onClick = { expanded = !expanded }) {
+                Text(if (expanded) "Hide details" else "Show command & output")
+            }
+            if (expanded) {
+                val output = digital.vmstudio.code.core.common.log.SecretRedactor.redact(tool.output)
+                Text(output.take(12_000).ifBlank { "No output recorded." }, fontFamily = FontFamily.Monospace)
+                if (output.length > 12_000) Text("Output shortened.")
+                if (!isRunning && outcome == CommandOutcome.FAILED) {
+                    TextButton(onClick = { onDraftFix(command) }) { Text("Draft a fix request") }
                 }
             }
         }

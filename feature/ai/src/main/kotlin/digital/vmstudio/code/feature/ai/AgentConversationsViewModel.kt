@@ -7,6 +7,8 @@ import digital.vmstudio.code.core.ai.execution.AgentExecutionCoordinator
 import digital.vmstudio.code.core.ai.repository.AgentConversationRepository
 import digital.vmstudio.code.core.common.error.VmError
 import digital.vmstudio.code.core.common.result.VmResult
+import digital.vmstudio.code.core.project.ProjectRepository
+import digital.vmstudio.code.core.ssh.repository.ServerRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -27,6 +29,7 @@ data class ConversationSummary(
     /** Present when the backend can continue this conversation rather than restart. */
     val isResumable: Boolean,
     val isRunning: Boolean = false,
+    val projectName: String? = null,
 )
 
 data class AgentConversationsUiState(
@@ -34,6 +37,7 @@ data class AgentConversationsUiState(
     val chatColors: Map<String, String> = emptyMap(),
     val isLoading: Boolean = true,
     val error: VmError? = null,
+    val serverNames: Map<String, String> = emptyMap(),
 )
 
 /**
@@ -49,6 +53,8 @@ class AgentConversationsViewModel @Inject constructor(
     private val projectHubClient: digital.vmstudio.code.core.project.VmProjectHubClient,
     private val userPreferences: digital.vmstudio.code.core.common.preferences.UserPreferencesRepository,
     private val executionCoordinator: AgentExecutionCoordinator,
+    projects: ProjectRepository,
+    servers: ServerRepository,
 ) : ViewModel() {
 
     private val error = MutableStateFlow<VmError?>(null)
@@ -62,7 +68,9 @@ class AgentConversationsViewModel @Inject constructor(
         executionCoordinator.runningConversations,
         userPreferences.preferences.map { it.chatColors },
         error,
-    ) { list, runningSet, colors, currentError ->
+        combine(projects.observeAll(), servers.servers, ::Pair),
+    ) { list, runningSet, colors, currentError, (savedProjects, savedServers) ->
+        val projectNames = savedProjects.associate { (it.serverId to it.remotePath) to it.name }
         val summaries = list.map { conversation ->
             ConversationSummary(
                 id = conversation.id,
@@ -73,6 +81,7 @@ class AgentConversationsViewModel @Inject constructor(
                 totalTokens = conversation.promptTokens + conversation.completionTokens,
                 isResumable = conversation.isResumable,
                 isRunning = conversation.id in runningSet,
+                projectName = projectNames[conversation.serverId to conversation.workingDirectory],
             )
         }
         AgentConversationsUiState(
@@ -80,6 +89,7 @@ class AgentConversationsViewModel @Inject constructor(
             chatColors = colors,
             isLoading = false,
             error = currentError,
+            serverNames = savedServers.associate { it.id to it.name },
         )
     }.stateIn(
         scope = viewModelScope,
@@ -93,9 +103,12 @@ class AgentConversationsViewModel @Inject constructor(
 
     private fun syncWithHubInternal(force: Boolean) {
         viewModelScope.launch {
-            when (val res = projectHubClient.syncAllChatsFromServer(force = force)) {
-                is VmResult.Failure -> error.value = res.error
-                is VmResult.Success -> Unit
+            when (val downloaded = projectHubClient.syncAllChatsFromServer(force = force)) {
+                is VmResult.Failure -> error.value = downloaded.error
+                is VmResult.Success -> when (val uploaded = if (force) projectHubClient.syncAllChatsToServer() else VmResult.Success(Unit)) {
+                    is VmResult.Failure -> error.value = uploaded.error
+                    is VmResult.Success -> error.value = null
+                }
             }
         }
     }

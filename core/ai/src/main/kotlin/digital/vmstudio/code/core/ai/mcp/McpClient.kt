@@ -29,6 +29,7 @@ class McpClient @Inject constructor(
     private val httpClient: VmHttpClient,
 ) {
     private val json = VmLenientJsonWithDefaults
+    private val sessionIds = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     /**
      * Queries an MCP server for its list of available tools.
@@ -320,6 +321,10 @@ class McpClient @Inject constructor(
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json, text/event-stream")
                 .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+
+            sessionIds[server.id]?.takeIf { it.isNotBlank() }?.let { sid ->
+                builder.header("Mcp-Session-Id", sid)
+            }
 
             if (!resolvedApiKey.isNullOrBlank()) {
                 val key = resolvedApiKey.trim().replace("\r", "").replace("\n", "")

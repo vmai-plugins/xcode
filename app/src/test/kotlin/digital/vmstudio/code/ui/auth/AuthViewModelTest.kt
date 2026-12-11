@@ -160,7 +160,9 @@ class AuthViewModelTest {
 
         coVerify(exactly = 0) { projectHubClient.exchangeGoogleAuthorizationCode(any(), any()) }
         coVerify(exactly = 1) { preferencesRepository.setGoogleDriveRefreshTokenCredential("drive-cred-1") }
-        assertTrue(viewModel.uiState.value.isSignedIn)
+        coVerify(exactly = 0) { preferencesRepository.setUserProfile(any(), any(), any(), any()) }
+        coVerify(exactly = 0) { preferencesRepository.setHasSignedIn(true) }
+        assertFalse(viewModel.uiState.value.isSignedIn)
     }
 
     @Test

@@ -256,17 +256,17 @@ internal fun ServersContent(
             },
             onRescan = onStartRadarScan,
             onQuickAdd = { host, port ->
-                val existing = state.servers.firstOrNull { it.host == host.ip }
+                val existing = state.servers.firstOrNull { it.host == host.ip && it.port == port.port }
                 if (existing != null) {
                     showRadarDialog = false
                     onOpenServer(existing.id)
                 } else {
                     showRadarDialog = false
                     quickConnectTarget = QuickConnectTarget(
-                        name = host.hostname ?: "Node ${host.ip}",
+                        name = if (port.port == 8022) "Termux phone ${host.ip}" else host.hostname ?: "Node ${host.ip}",
                         host = host.ip,
                         port = port.port,
-                        username = "tripc",
+                        username = if (port.port == 8022) "" else "tripc",
                     )
                 }
             },
@@ -374,7 +374,7 @@ private fun PhoneVpsBanner(
             }
 
             Text(
-                text = "Run Linux, Node.js, Python, Git & AI bash commands right on this Android phone via Termux OpenSSH (127.0.0.1:8022).",
+                text = "Run Linux, Node.js, Python, Git & AI commands on this phone via Termux (127.0.0.1:8022). To connect to another phone, scan its LAN SSH service below.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -413,7 +413,7 @@ private fun PhoneVpsBanner(
             ) {
                 Icon(Icons.Default.Radar, contentDescription = null, modifier = Modifier.size(15.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("Scan LAN / Tailscale (Dev Radar)", fontSize = 12.sp)
+                Text("Scan local network (Dev Radar)", fontSize = 12.sp)
             }
         }
     }
@@ -473,7 +473,7 @@ private fun RadarScanDialog(
                 }
 
                 Text(
-                    text = if (isScanning) "Scanning local Wi-Fi & Tailscale for SSH, Ollama, ADB, and dev servers..."
+                    text = if (isScanning) "Scanning this network for SSH, X-Server, Ollama, ADB, and dev servers..."
                            else "Scan complete. Found ${discoveredHosts.size} active devices on your network:",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -487,7 +487,7 @@ private fun RadarScanDialog(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = if (isScanning) "Probing ports..." else "No active services found on subnet.",
+                            text = if (isScanning) "Checking discovered network addresses..." else "No supported services found. Check that both phones are on the same Wi-Fi and the server is running.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -588,7 +588,7 @@ private fun DiscoveredHostCard(
 
                         if (port.category == ServiceCategory.SSH) {
                             Text(
-                                text = "Pair",
+                                text = "Connect",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = Color(0xFF22C55E),

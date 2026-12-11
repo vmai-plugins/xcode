@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Source
@@ -534,6 +535,21 @@ internal fun ProjectMentionSheet(
                             color = Color(0xFFA5D6A7),
                             modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
                         )
+                    }
+                    if (onOpenConnectors != null) {
+                        item {
+                            MentionItemRow(
+                                icon = Icons.Default.Extension,
+                                title = "Connectors",
+                                subtitle = "Choose and configure tools available to this chat",
+                                badge = "Tools",
+                                onClick = {
+                                    haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                                    onDismiss()
+                                    onOpenConnectors()
+                                },
+                            )
+                        }
                     }
                     item {
                         MentionItemRow(

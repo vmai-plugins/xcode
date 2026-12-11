@@ -195,8 +195,6 @@ class OmniRouteProvider @Inject constructor(
         }
         val dialect = dialectCache[baseUrl] ?: dialectFor(baseUrl, key, model)
 
-        val effectiveWorkDir = config.workingDirectory.ifBlank { "/" }
-        val effectiveConfig = if (config.workingDirectory.isBlank()) config.copy(workingDirectory = effectiveWorkDir) else config
         val canUseTools = settings.aiToolsEnabled
 
         // auto/best-free is a conversational combo where targets do not guarantee tool calling.
@@ -214,7 +212,7 @@ class OmniRouteProvider @Inject constructor(
         wakeLockManager.acquire()
         try {
             if (canUseTools) {
-                runToolAgent(baseUrl, key, dialect, effectiveModel, effectiveFallback, effectiveConfig, settings.agentAutonomyLevel)
+                runToolAgent(baseUrl, key, dialect, effectiveModel, effectiveFallback, config, settings.agentAutonomyLevel)
             } else {
                 runPlainChat(baseUrl, key, dialect, model, effectiveFallback, config)
             }
@@ -581,9 +579,10 @@ class OmniRouteProvider @Inject constructor(
                 is VmResult.Failure -> return if (ids.isEmpty()) current else collected()
                 is VmResult.Success -> current.value
             }
-            ids += ChatStreamDecoder.parseModels(body)
-            free += GatewayModelPricing.parseFreeModels(body)
-            val cursor = ChatStreamDecoder.nextModelsCursor(body) ?: return collected()
+            val parsed = ChatStreamDecoder.parseModelPage(body) ?: return collected()
+            ids += parsed.chatIds
+            free += parsed.freeIds
+            val cursor = parsed.nextCursor ?: return collected()
             page = httpClient.execute(request(dialect, cursor), retry)
         }
         return collected()

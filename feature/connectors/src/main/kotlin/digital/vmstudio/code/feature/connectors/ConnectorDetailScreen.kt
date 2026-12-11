@@ -133,6 +133,7 @@ fun ConnectorDetailScreen(
                         ConnectorStatus.ERROR -> "Error"
                         ConnectorStatus.DISCONNECTED -> "Disconnected"
                         ConnectorStatus.NOT_CONFIGURED -> "Not configured"
+                        ConnectorStatus.CONFIGURED -> "Configured"
                     }
                     Text(
                         text = "Status: $statusText",

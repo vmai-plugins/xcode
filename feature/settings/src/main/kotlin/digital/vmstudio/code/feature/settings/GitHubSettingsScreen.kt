@@ -368,6 +368,12 @@ fun GitHubSettingsScreen(
         // --- 2. Hero Cloud APK Builder Card ---
         item {
             val targetRepoName = state.selectedRepo?.fullName ?: state.repositories.firstOrNull()?.fullName
+            val apkWorkflow = state.workflows.firstOrNull { workflow ->
+                workflow.state.equals("active", ignoreCase = true) &&
+                    workflow.path.substringAfterLast('/').let { it.equals("build.yml", true) || it.equals("android.yml", true) }
+            }
+            val canDispatchApkBuild = state.hasToken && !state.isLoading &&
+                targetRepoName != null && state.isAndroidProject == true && apkWorkflow != null
             Surface(
                 shape = RoundedCornerShape(18.dp),
                 color = MaterialTheme.colorScheme.surfaceContainer,
@@ -422,10 +428,10 @@ fun GitHubSettingsScreen(
                         // Status pill
                         Surface(
                             shape = RoundedCornerShape(20.dp),
-                            color = if (state.hasToken) VmTheme.colors.successContainer else VmTheme.colors.warningContainer,
+                            color = if (canDispatchApkBuild) VmTheme.colors.successContainer else VmTheme.colors.warningContainer,
                             border = BorderStroke(
                                 1.dp,
-                                if (state.hasToken) VmTheme.colors.success.copy(alpha = 0.4f) else VmTheme.colors.warning.copy(alpha = 0.4f),
+                                if (canDispatchApkBuild) VmTheme.colors.success.copy(alpha = 0.4f) else VmTheme.colors.warning.copy(alpha = 0.4f),
                             ),
                         ) {
                             Row(
@@ -437,20 +443,26 @@ fun GitHubSettingsScreen(
                                     modifier = Modifier
                                         .size(7.dp)
                                         .clip(CircleShape)
-                                        .background(if (state.hasToken) VmTheme.colors.success else VmTheme.colors.warning),
+                                        .background(if (canDispatchApkBuild) VmTheme.colors.success else VmTheme.colors.warning),
                                 )
                                 Text(
-                                    text = if (state.hasToken) "CI/CD Active" else "Auth Needed",
+                                    text = when {
+                                        !state.hasToken -> "Auth Needed"
+                                        state.isAndroidProject == null -> "Checking repo"
+                                        state.isAndroidProject == false -> "Not Android"
+                                        apkWorkflow == null -> "No APK workflow"
+                                        else -> "Build ready"
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = if (state.hasToken) VmTheme.colors.onSuccessContainer else VmTheme.colors.onWarningContainer,
+                                    color = if (canDispatchApkBuild) VmTheme.colors.onSuccessContainer else VmTheme.colors.onWarningContainer,
                                 )
                             }
                         }
                     }
 
                     Text(
-                        text = "Dispatches builds directly to GitHub Actions runners. Automatically compiles debug/release APKs and test suites without draining your phone's battery or memory.",
+                        text = "Runs the repository's Android build workflow on GitHub-hosted runners. Run status and job steps appear below.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         lineHeight = 18.sp,
@@ -463,8 +475,11 @@ fun GitHubSettingsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .clickable(enabled = state.hasToken && !state.isLoading && targetRepoName != null) {
-                                viewModel.triggerBuild(repo = targetRepoName) { _, message ->
+                            .clickable(enabled = canDispatchApkBuild) {
+                                viewModel.triggerBuild(
+                                    workflowFileName = apkWorkflow?.path?.substringAfterLast('/'),
+                                    repo = targetRepoName,
+                                ) { _, message ->
                                     Toast.makeText(context, message, Toast.LENGTH_LONG).show()
                                 }
                             },
@@ -491,15 +506,21 @@ fun GitHubSettingsScreen(
                                 Icon(
                                     imageVector = Icons.Default.PlayArrow,
                                     contentDescription = null,
-                                    tint = if (state.hasToken && targetRepoName != null) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    tint = if (canDispatchApkBuild) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(18.dp),
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Text(
-                                    if (targetRepoName != null) "Dispatch Cloud APK Build ($targetRepoName)" else "Select a Repository First",
+                                    when {
+                                        !state.hasToken -> "Connect GitHub to run builds"
+                                        state.isAndroidProject == null -> "Checking repository build files"
+                                        state.isAndroidProject == false -> "Selected repository is not an Android project"
+                                        apkWorkflow == null -> "No active build.yml or android.yml workflow"
+                                        else -> "Run Android build · ${apkWorkflow.name}"
+                                    },
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
-                                    color = if (state.hasToken && targetRepoName != null) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = if (canDispatchApkBuild) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                         }
@@ -561,8 +582,37 @@ fun GitHubSettingsScreen(
                             }
                         }
 
+                        state.actionsMessage?.let { message ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.errorContainer,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = "Could not load Actions data",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                    )
+                                    Text(
+                                        text = message,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                    )
+                                    androidx.compose.material3.TextButton(
+                                        onClick = { viewModel.loadActionsForRepo(selectedRepo.fullName) },
+                                        enabled = !state.isLoadingActions,
+                                    ) { Text("Retry") }
+                                }
+                            }
+                        }
+
                         // Workflows section
-                        if (state.workflows.isEmpty() && !state.isLoadingActions) {
+                        if (state.workflows.isEmpty() && !state.isLoadingActions && state.actionsMessage == null) {
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -577,7 +627,7 @@ fun GitHubSettingsScreen(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
-                                    Surface(
+                                    if (state.isAndroidProject == true) Surface(
                                         shape = RoundedCornerShape(8.dp),
                                         color = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier
@@ -600,6 +650,16 @@ fun GitHubSettingsScreen(
                                                 color = MaterialTheme.colorScheme.onPrimary,
                                             )
                                         }
+                                    } else {
+                                        Text(
+                                            text = if (state.isAndroidProject == false) {
+                                                "No Android Gradle wrapper found at the repository root. Use a workflow for this repository's language/build system."
+                                            } else {
+                                                "Could not verify Android build files. Check repository access and refresh."
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
                                     }
                                 }
                             }
@@ -687,7 +747,7 @@ fun GitHubSettingsScreen(
                                         .clip(RoundedCornerShape(10.dp))
                                         .clickable {
                                             if (isInspected) {
-                                                viewModel.inspectRun(selectedRepo.fullName, -1L)
+                                                viewModel.clearInspectedRun()
                                             } else {
                                                 viewModel.inspectRun(selectedRepo.fullName, run.id)
                                             }

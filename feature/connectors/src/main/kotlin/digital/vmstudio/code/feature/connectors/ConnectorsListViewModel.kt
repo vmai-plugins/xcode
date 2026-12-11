@@ -5,9 +5,6 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import digital.vmstudio.code.core.connectors.ConnectorRegistry
 import digital.vmstudio.code.core.connectors.ConnectorStatus
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -30,7 +27,6 @@ data class ConnectorListItem(
     val description: String,
     val status: ConnectorStatus,
     val isConfigured: Boolean,
-    val hasOneClickOAuth: Boolean,
     val capabilities: List<String>,
 )
 
@@ -49,38 +45,24 @@ class ConnectorsListViewModel @Inject constructor(
     fun refresh() {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, error = null) }
-            try {
-                val items = coroutineScope {
-                    registry.connectors.map { connector ->
-                        async {
-                            val liveStatus = runCatching { connector.status() }
-                                .getOrDefault(ConnectorStatus.ERROR)
-                            ConnectorListItem(
-                                id = connector.info.id,
-                                name = connector.info.name,
-                                category = connector.info.category.name.replace('_', ' '),
-                                description = connector.info.description,
-                                status = liveStatus,
-                                isConfigured = liveStatus != ConnectorStatus.NOT_CONFIGURED,
-                                hasOneClickOAuth = connector.info.primaryOAuthLabel != null,
-                                capabilities = connector.info.capabilities.map { cap -> cap.name.replace('_', ' ') },
-                            )
-                        }
-                    }.awaitAll()
-                }
-                _uiState.update {
-                    it.copy(
-                        connectors = items,
-                        isLoading = false,
-                    )
-                }
-            } catch (e: Exception) {
-                _uiState.update {
-                    it.copy(
-                        isLoading = false,
-                        error = e.message ?: "Failed to load connectors",
-                    )
-                }
+            val connectors = registry.connectors
+            val items = connectors.map { connector ->
+                val status = connector.status()
+                ConnectorListItem(
+                    id = connector.info.id,
+                    name = connector.info.name,
+                    category = connector.info.category.name,
+                    description = connector.info.description,
+                    status = status,
+                    isConfigured = status != ConnectorStatus.NOT_CONFIGURED,
+                    capabilities = connector.info.capabilities.map { it.name },
+                )
+            }
+            _uiState.update {
+                it.copy(
+                    connectors = items,
+                    isLoading = false,
+                )
             }
         }
     }

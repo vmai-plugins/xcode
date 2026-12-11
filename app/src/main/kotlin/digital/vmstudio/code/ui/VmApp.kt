@@ -2,6 +2,7 @@ package digital.vmstudio.code.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -43,6 +44,8 @@ import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.NavigationDrawerItemDefaults
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.PermanentDrawerSheet
 import androidx.compose.material3.PermanentNavigationDrawer
 import androidx.compose.material3.Scaffold
@@ -83,6 +86,19 @@ import kotlinx.coroutines.launch
 
 private const val DRAWER_RECENT_CHATS = 50
 
+private data class WorkspaceShortcut(
+    val destination: VmDestination,
+    val label: String,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+)
+
+private val workspaceShortcuts = listOf(
+    WorkspaceShortcut(VmDestination.Servers, "Targets", Icons.Default.Dns),
+    WorkspaceShortcut(VmDestination.Projects, "Projects", Icons.Default.Folder),
+    WorkspaceShortcut(VmDestination.Files, "Files", Icons.Default.FolderOpen),
+    WorkspaceShortcut(VmDestination.Connectors, "Connectors", Icons.Default.Extension),
+)
+
 @Composable
 fun VmApp(
     isOnline: Boolean,
@@ -91,13 +107,25 @@ fun VmApp(
     navController: NavHostController = rememberNavController(),
     conversationsViewModel: AgentConversationsViewModel = hiltViewModel(),
     appViewModel: VmAppViewModel = hiltViewModel(),
+    openHubTasks: Boolean = false,
+    onHubTasksOpened: () -> Unit = {},
 ) {
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     val currentConversationId = backStackEntry?.arguments
         ?.getString(VmDestination.AgentConversation.ARG_CONVERSATION_ID)
 
+    androidx.compose.runtime.LaunchedEffect(openHubTasks, currentRoute) {
+        if (openHubTasks && currentRoute != null) {
+            if (currentRoute != VmDestination.Tasks.route) {
+                navController.navigate(VmDestination.Tasks.route) { launchSingleTop = true }
+            }
+            onHubTasksOpened()
+        }
+    }
+
     val conversations by conversationsViewModel.uiState.collectAsStateWithLifecycle()
+    val preferences by appViewModel.preferences.collectAsStateWithLifecycle()
 
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
@@ -166,6 +194,8 @@ fun VmApp(
                                 onNewChat = { navigateToNewChat(navController) },
                                 onSelectChat = { id -> switchToChat(id) },
                                 onNavigate = { openTopLevel(it) },
+                                pinnedRoutes = preferences.pinnedWorkspaceRoutes,
+                                onTogglePin = appViewModel::toggleWorkspacePin,
                             )
                         }
                     },
@@ -196,6 +226,8 @@ fun VmApp(
                                 onNewChat = { closeDrawerAndRun { navigateToNewChat(navController) } },
                                 onSelectChat = { id -> closeDrawerAndRun { switchToChat(id) } },
                                 onNavigate = { openTopLevel(it) },
+                                pinnedRoutes = preferences.pinnedWorkspaceRoutes,
+                                onTogglePin = appViewModel::toggleWorkspacePin,
                             )
                         }
                     },
@@ -221,7 +253,32 @@ private fun AppMainContent(
     hasCompletedOnboarding: Boolean,
     appViewModel: VmAppViewModel,
 ) {
-    Scaffold(modifier = Modifier.fillMaxSize()) { padding ->
+    val preferences by appViewModel.preferences.collectAsStateWithLifecycle()
+    val entry by navController.currentBackStackEntryAsState()
+    val route = entry?.destination?.route
+    val pinned = workspaceShortcuts.filter { it.destination.route in preferences.pinnedWorkspaceRoutes }
+    Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        bottomBar = {
+            if (pinned.isNotEmpty() && route != null && route in VmDestination.DRAWER_ROUTES && route != VmDestination.NewChat.route) {
+                NavigationBar {
+                    pinned.forEach { shortcut ->
+                        NavigationBarItem(
+                            selected = route == shortcut.destination.route,
+                            onClick = {
+                                navController.navigate(shortcut.destination.route) {
+                                    popUpTo(shortcut.destination.route) { inclusive = true }
+                                    launchSingleTop = true
+                                }
+                            },
+                            icon = { Icon(shortcut.icon, contentDescription = null) },
+                            label = { Text(shortcut.label) },
+                        )
+                    }
+                }
+            }
+        },
+    ) { padding ->
         Box(modifier = Modifier.padding(padding).consumeWindowInsets(padding)) {
             VmNavHost(
                 navController = navController,
@@ -287,9 +344,23 @@ private fun ColumnScope.VmDrawerContent(
     onNewChat: () -> Unit,
     onSelectChat: (String) -> Unit,
     onNavigate: (VmDestination) -> Unit,
+    pinnedRoutes: Set<String>,
+    onTogglePin: (String) -> Unit,
 ) {
     DrawerWorkspaceHeader(onNewChat = onNewChat)
-    DrawerQuickHubRow(currentRoute = currentRoute, onNavigate = onNavigate)
+    NavigationDrawerItem(
+        label = { Text("Agent workspace") },
+        selected = currentRoute == VmDestination.Chats.route,
+        onClick = { onNavigate(VmDestination.Chats) },
+        modifier = Modifier.padding(horizontal = 12.dp),
+    )
+    DrawerQuickHubRow(currentRoute, pinnedRoutes, onNavigate, onTogglePin)
+    Text(
+        "Touch and hold a shortcut to pin or unpin it.",
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
     DrawerNavigationItems(
         currentConversationId = currentConversationId,
         conversations = conversations,
@@ -305,7 +376,9 @@ private fun ColumnScope.VmDrawerContent(
 @Composable
 private fun DrawerQuickHubRow(
     currentRoute: String?,
+    pinnedRoutes: Set<String>,
     onNavigate: (VmDestination) -> Unit,
+    onTogglePin: (String) -> Unit,
 ) {
     Row(
         modifier = Modifier
@@ -313,51 +386,45 @@ private fun DrawerQuickHubRow(
             .padding(horizontal = 14.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        DrawerHubPill(
-            label = "Phone/VPS",
-            icon = Icons.Default.Dns,
-            selected = currentRoute == VmDestination.Servers.route,
-            onClick = { onNavigate(VmDestination.Servers) },
-            modifier = Modifier.weight(1f),
-        )
-        DrawerHubPill(
-            label = "Projects",
-            icon = Icons.Default.Folder,
-            selected = currentRoute == VmDestination.Projects.route,
-            onClick = { onNavigate(VmDestination.Projects) },
-            modifier = Modifier.weight(1f),
-        )
-        DrawerHubPill(
-            label = "Files",
-            icon = Icons.Default.FolderOpen,
-            selected = currentRoute == VmDestination.Files.route,
-            onClick = { onNavigate(VmDestination.Files) },
-            modifier = Modifier.weight(1f),
-        )
-        DrawerHubPill(
-            label = "MCP",
-            icon = Icons.Default.Extension,
-            selected = currentRoute == VmDestination.Connectors.route,
-            onClick = { onNavigate(VmDestination.Connectors) },
-            modifier = Modifier.weight(1f),
-        )
+        workspaceShortcuts.forEach { shortcut ->
+            DrawerHubPill(
+                label = shortcut.label,
+                icon = shortcut.icon,
+                selected = currentRoute == shortcut.destination.route,
+                isPinned = shortcut.destination.route in pinnedRoutes,
+                onClick = { onNavigate(shortcut.destination) },
+                onTogglePin = { onTogglePin(shortcut.destination.route) },
+                modifier = Modifier.weight(1f),
+            )
+        }
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun DrawerHubPill(
     label: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     selected: Boolean,
+    isPinned: Boolean,
     onClick: () -> Unit,
+    onTogglePin: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Surface(
         shape = RoundedCornerShape(10.dp),
-        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+        color = when {
+            selected -> MaterialTheme.colorScheme.primaryContainer
+            isPinned -> MaterialTheme.colorScheme.secondaryContainer
+            else -> MaterialTheme.colorScheme.surfaceContainerHigh
+        },
         modifier = modifier
             .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick),
+            .combinedClickable(
+                onClick = onClick,
+                onLongClickLabel = if (isPinned) "Unpin $label" else "Pin $label",
+                onLongClick = onTogglePin,
+            ),
     ) {
         Column(
             modifier = Modifier.padding(vertical = 6.dp, horizontal = 4.dp),

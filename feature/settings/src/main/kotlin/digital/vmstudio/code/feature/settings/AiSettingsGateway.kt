@@ -209,20 +209,31 @@ internal fun AiGatewaySection(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    "Gateway Connectivity",
+                    "Provider Diagnostics",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
-                state.health?.let { health ->
-                    if (health.isAvailable) {
-                        Text(
-                            text = "${health.availableModels.size} models synced",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = VmTheme.colors.success,
-                            fontWeight = FontWeight.SemiBold,
-                        )
+            }
+
+            state.health?.let { health ->
+                health.latencyMillis?.let { latency ->
+                    Text("Catalog response · ${latency} ms", style = MaterialTheme.typography.bodySmall)
+                }
+                health.diagnosis?.let { diagnosis ->
+                    Text(diagnosis, style = MaterialTheme.typography.bodySmall)
+                }
+                if (health.availableModels.isNotEmpty() || health.specialtyModelCounts.isNotEmpty()) {
+                    Text("Advertised models", style = MaterialTheme.typography.labelLarge)
+                    Text("Chat · ${health.availableModels.size}", style = MaterialTheme.typography.bodySmall)
+                    health.specialtyModelCounts.toSortedMap().forEach { (category, count) ->
+                        Text("$category · $count", style = MaterialTheme.typography.bodySmall)
                     }
+                    Text(
+                        "A model can appear in several categories. Generation availability requires a live request.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
 

@@ -37,7 +37,7 @@ class HubConnectorTest {
         assertEquals(ConnectorStatus.NOT_CONFIGURED, connector.status())
 
         coEvery { hubClient.getEffectiveHubKey() } returns "hub-session-token"
-        assertEquals(ConnectorStatus.CONNECTED, connector.status())
+        assertEquals(ConnectorStatus.CONFIGURED, connector.status())
 
         val fakeUri = mockk<Uri>()
         every { fakeUri.toString() } returns "https://accounts.google.com/o/oauth2/v2/auth?state=sign_in.1"

@@ -76,6 +76,7 @@ class VoiceManager @Inject constructor(
     private var tempAudioFile: File? = null
     private var speechJob: Job? = null
     private var speechRecognizer: SpeechRecognizer? = null
+    private var recognitionGeneration = 0
     private var isTtsInitialized = false
     @Volatile private var finalUtteranceId: String? = null
     @Volatile private var hasExplicitVoiceSelection = false
@@ -574,87 +575,157 @@ val wakeWordDetected: StateFlow<Boolean> = _wakeWordDetected.asStateFlow()
                 return@runOnMainThread
             }
 
-            // Keep CPU & Wi-Fi alive so speech recognition survives screen lock / Doze.
-            voiceWakeLockManager.acquire()
-
             try {
+                // Tear down first. stopListening releases the previous session's
+                // locks, so acquiring before this call immediately released them.
                 stopListening()
                 // Barge-in: stop any ongoing TTS when user begins speaking
                 stopSpeaking()
                 _wakeWordDetected.value = false
-
-                speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context).apply {
-                    setRecognitionListener(object : RecognitionListener {
-                        override fun onReadyForSpeech(params: Bundle?) {
-                            _isListening.value = true
-                        }
-
-                        override fun onBeginningOfSpeech() {
-                            // Interrupt TTS mid-utterance so the user can barge in
-                            stopSpeaking()
-                        }
-                        override fun onRmsChanged(rmsdB: Float) {}
-                        override fun onBufferReceived(buffer: ByteArray?) {}
-
-                        override fun onEndOfSpeech() {
-                            _isListening.value = false
-                        }
-
-                        override fun onError(error: Int) {
-                            _isListening.value = false
-                            voiceWakeLockManager.release()
-                            val message = when (error) {
-                                SpeechRecognizer.ERROR_AUDIO -> "Audio recording error"
-                                SpeechRecognizer.ERROR_CLIENT -> "Client speech error"
-                                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Insufficient permissions"
-                                SpeechRecognizer.ERROR_NETWORK -> "Network error"
-                                SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Network timeout"
-                                SpeechRecognizer.ERROR_NO_MATCH -> "No speech recognized"
-                                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Recognizer is busy"
-                                SpeechRecognizer.ERROR_SERVER -> "Server error"
-                                SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Speech timeout"
-                                else -> "Speech recognition error ($error)"
-                            }
-                            onError(message)
-                        }
-
-                        override fun onResults(results: Bundle?) {
-                            _isListening.value = false
-                            voiceWakeLockManager.release()
-                            val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                            val text = matches?.firstOrNull()
-                            if (!text.isNullOrBlank()) {
-                                _lastRecognizedText.value = text
-                                onResult(text)
-                            }
-                        }
-
-                        override fun onPartialResults(partialResults: Bundle?) {
-                            val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                            val partial = matches?.firstOrNull()
-                            partial?.let { _lastRecognizedText.value = it }
-                            // Wake-word detection via partial results
-                            val trimmed = partial?.lowercase()?.trim() ?: return
-                            if (!trimmed.contains(WAKE_WORD)) return
-                            _wakeWordDetected.value = true
-                            stopListening()
-                            onResult(trimmed.removePrefix(WAKE_WORD).trim())
-                        }
-
-                        override fun onEvent(eventType: Int, params: Bundle?) {}
-                    })
-                }
-
                 val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                    putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false)
                 }
-                speechRecognizer?.startListening(intent)
+                _lastRecognizedText.value = null
+                voiceWakeLockManager.acquire()
+                val generation = ++recognitionGeneration
+                startRecognizer(generation, intent, preferOnDevice = false, onResult, onError)
             } catch (e: Exception) {
                 _isListening.value = false
+                voiceWakeLockManager.release()
                 onError("Failed to start speech recognizer: ${e.message}")
             }
+        }
+    }
+
+    private fun startRecognizer(
+        generation: Int,
+        intent: Intent,
+        preferOnDevice: Boolean,
+        onResult: (String) -> Unit,
+        onError: (String) -> Unit,
+    ) {
+        if (generation != recognitionGeneration) return
+        try {
+            val recognizer = if (
+                preferOnDevice &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+            ) {
+                SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+            } else {
+                SpeechRecognizer.createSpeechRecognizer(context)
+            }
+            speechRecognizer = recognizer
+            recognizer.setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {
+                    if (generation == recognitionGeneration) _isListening.value = true
+                }
+
+                override fun onBeginningOfSpeech() {
+                    if (generation == recognitionGeneration) stopSpeaking()
+                }
+
+                override fun onRmsChanged(rmsdB: Float) = Unit
+                override fun onBufferReceived(buffer: ByteArray?) = Unit
+
+                override fun onEndOfSpeech() {
+                    if (generation == recognitionGeneration) _isListening.value = false
+                }
+
+                override fun onError(error: Int) {
+                    if (generation != recognitionGeneration) return
+                    _isListening.value = false
+
+                    val canFallbackOnDevice =
+                        !preferOnDevice &&
+                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                            (error == SpeechRecognizer.ERROR_SERVER_DISCONNECTED ||
+                                error == SpeechRecognizer.ERROR_NETWORK) &&
+                            runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(context) }.getOrDefault(false)
+                    if (canFallbackOnDevice) {
+                        VmLog.i(LogCategory.VOICE, TAG, "Speech service disconnected; retrying with on-device recognition")
+                        destroySpeechRecognizer()
+                        startRecognizer(generation, intent, preferOnDevice = true, onResult, onError)
+                        return
+                    }
+
+                    finishRecognition(generation)
+                    onError(speechErrorMessage(error))
+                }
+
+                override fun onResults(results: Bundle?) {
+                    if (generation != recognitionGeneration) return
+                    val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                    finishRecognition(generation)
+                    if (!text.isNullOrBlank()) {
+                        _lastRecognizedText.value = text
+                        onResult(text)
+                    } else {
+                        onError("No speech was recognized. Try again in a quieter place.")
+                    }
+                }
+
+                override fun onPartialResults(partialResults: Bundle?) {
+                    if (generation != recognitionGeneration) return
+                    val partial = partialResults
+                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull()
+                        ?: return
+                    _lastRecognizedText.value = partial
+                    val trimmed = partial.lowercase().trim()
+                    val wakeIndex = trimmed.indexOf(WAKE_WORD)
+                    if (wakeIndex < 0) return
+                    val command = trimmed.substring(wakeIndex + WAKE_WORD.length).trim()
+                    _wakeWordDetected.value = true
+                    finishRecognition(generation)
+                    onResult(command)
+                }
+
+                override fun onEvent(eventType: Int, params: Bundle?) = Unit
+            })
+            recognizer.startListening(intent)
+            _isListening.value = true
+        } catch (error: Exception) {
+            if (generation == recognitionGeneration) {
+                finishRecognition(generation)
+                onError("Speech service could not start. Check that a voice recognition service is installed and try again.")
+                VmLog.w(LogCategory.VOICE, TAG, "Failed to start speech recognizer", error)
+            }
+        }
+    }
+
+    private fun finishRecognition(generation: Int) {
+        if (generation != recognitionGeneration) return
+        recognitionGeneration++
+        _isListening.value = false
+        destroySpeechRecognizer()
+        voiceWakeLockManager.release()
+    }
+
+    private fun destroySpeechRecognizer() {
+        val current = speechRecognizer
+        speechRecognizer = null
+        runCatching { current?.cancel() }
+        runCatching { current?.destroy() }
+    }
+
+    private fun speechErrorMessage(error: Int): String = when (error) {
+        SpeechRecognizer.ERROR_AUDIO -> "Microphone audio failed. Check that another app is not using the microphone."
+        SpeechRecognizer.ERROR_CLIENT -> "Voice input was interrupted. Tap the microphone to try again."
+        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission is required for voice input."
+        SpeechRecognizer.ERROR_NETWORK -> "Voice service is unavailable. Check your connection and try again."
+        SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Voice recognition timed out. Check your connection and try again."
+        SpeechRecognizer.ERROR_NO_MATCH -> "No speech was recognized. Try again in a quieter place."
+        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Voice recognition is busy. Wait a moment and try again."
+        SpeechRecognizer.ERROR_SERVER -> "The speech service failed. Try again in a moment."
+        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "I didn’t hear anything. Tap the microphone and speak when it is ready."
+        else -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && error == SpeechRecognizer.ERROR_SERVER_DISCONNECTED) {
+            "The speech service disconnected. The on-device retry was unavailable; check your speech-services app and try again."
+        } else {
+            "Speech recognition failed (code $error). Check your speech-services app and try again."
         }
     }
 
@@ -683,9 +754,8 @@ val wakeWordDetected: StateFlow<Boolean> = _wakeWordDetected.asStateFlow()
     fun stopListening() {
         runOnMainThread {
             try {
-                speechRecognizer?.stopListening()
-                speechRecognizer?.destroy()
-                speechRecognizer = null
+                recognitionGeneration++
+                destroySpeechRecognizer()
                 _isListening.value = false
                 // Release CPU/Wi-Fi lock when listening ends
                 voiceWakeLockManager.release()

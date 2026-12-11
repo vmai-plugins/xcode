@@ -435,6 +435,12 @@ class GitHubRepositoryClient @Inject constructor(
                 is VmResult.Failure -> response
                 is VmResult.Success -> {
                     val json = org.json.JSONObject(response.value)
+                    if (json.optBoolean("truncated")) {
+                        return VmResult.Failure(VmError.Network(
+                            summary = "GitHub returned an incomplete repository tree",
+                            suggestedAction = "Open a specific folder in GitHub or use a checked-out repository.",
+                        ))
+                    }
                     val treeArray = json.optJSONArray("tree") ?: JSONArray()
                     val items = mutableListOf<GitHubTreeItem>()
                     for (i in 0 until treeArray.length()) {
@@ -574,6 +580,13 @@ class GitHubRepositoryClient @Inject constructor(
         ref: String = "main",
         inputs: Map<String, String> = emptyMap(),
     ): VmResult<Unit> {
+        if (!repoFullName.matches(Regex("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"))) {
+            return VmResult.Failure(VmError.Validation(summary = "Choose a valid GitHub repository"))
+        }
+        val targetWorkflow = workflowFileName.substringAfterLast('/')
+        if (!targetWorkflow.matches(Regex("[A-Za-z0-9_.-]+"))) {
+            return VmResult.Failure(VmError.Validation(summary = "Choose a valid workflow file"))
+        }
         val secret = when (val result = readToken()) {
             is VmResult.Success -> result.value
             is VmResult.Failure -> return result
@@ -588,52 +601,41 @@ class GitHubRepositoryClient @Inject constructor(
                     ),
                 )
             }
-            // Candidate targets: Android repositories commonly name their workflow android.yml, build.yml, or release.yml
-            val baseName = workflowFileName.substringAfterLast('/')
-            val workflowCandidates = listOf(baseName, "android.yml", "build.yml", "ci.yml", "release.yml", "nightly.yml", "main.yml").distinct()
-            val refCandidates = listOf(ref, "main", "master").distinct()
+            val url = "https://api.github.com/repos/$repoFullName/actions/workflows/$targetWorkflow/dispatches"
+            val bodyJson = org.json.JSONObject().apply {
+                put("ref", ref)
+                if (inputs.isNotEmpty()) {
+                    val inObj = org.json.JSONObject()
+                    for ((key, value) in inputs) inObj.put(key, value)
+                    put("inputs", inObj)
+                }
+            }.toString()
+            val request = Request.Builder()
+                .url(url)
+                .post(bodyJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .header("Authorization", "Bearer $token")
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .build()
 
-            var lastFailure: VmResult.Failure? = null
-            for (targetRef in refCandidates) {
-                for (target in workflowCandidates) {
-                    val url = "https://api.github.com/repos/$repoFullName/actions/workflows/$target/dispatches"
-                    val bodyJson = org.json.JSONObject().apply {
-                        put("ref", targetRef)
-                        if (inputs.isNotEmpty()) {
-                            val inObj = org.json.JSONObject()
-                            for ((k, v) in inputs) inObj.put(k, v)
-                            put("inputs", inObj)
-                        }
-                    }.toString()
-
-                    val request = Request.Builder()
-                        .url(url)
-                        .post(bodyJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
-                        .header("Authorization", "Bearer $token")
-                        .header("Accept", "application/vnd.github+json")
-                        .header("X-GitHub-Api-Version", "2022-11-28")
-                        .build()
-
-                    when (val response = httpClient.execute(request, RetryPolicy.NONE)) {
-                        is VmResult.Success -> return VmResult.Success(Unit)
-                        is VmResult.Failure -> {
-                            lastFailure = response
-                            if (response.error is VmError.Authentication) {
-                                return response
-                            }
-                        }
-                    }
+            when (val response = httpClient.execute(request, RetryPolicy.NONE)) {
+                is VmResult.Success -> return VmResult.Success(Unit)
+                is VmResult.Failure -> {
+                    if (response.error is VmError.Authentication) return response
+                    return VmResult.Failure(
+                        VmError.Network(
+                            summary = "Could not dispatch '$targetWorkflow' on $repoFullName",
+                            reason = response.error.summary,
+                            suggestedAction = when ((response.error as? VmError.Network)?.statusCode) {
+                                404 -> "Check that this workflow exists, supports workflow_dispatch, and the selected branch exists."
+                                403 -> "Check the token's Actions permissions and the repository's workflow access settings."
+                                else -> "Check the workflow's workflow_dispatch trigger and the selected branch."
+                            },
+                            statusCode = (response.error as? VmError.Network)?.statusCode,
+                        ),
+                    )
                 }
             }
-            val baseError = lastFailure?.error
-            VmResult.Failure(
-                VmError.Network(
-                    summary = "Could not dispatch cloud build on GitHub Actions",
-                    reason = (baseError as? VmError.Network)?.reason ?: baseError?.summary ?: "GitHub API returned an error.",
-                    suggestedAction = "Ensure your GitHub repository has an active GitHub Actions workflow and your token has 'workflow' scope.",
-                    statusCode = (baseError as? VmError.Network)?.statusCode,
-                ),
-            )
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (exception: Exception) {
@@ -952,6 +954,25 @@ class GitHubRepositoryClient @Inject constructor(
 
     /** Commits a production-ready Android CI/CD workflow YAML to .github/workflows/android.yml. */
     suspend fun createDefaultAndroidWorkflow(repoFullName: String, branch: String = "main"): VmResult<Unit> {
+        val tree = when (val result = getRepositoryTree(repoFullName, branch)) {
+            is VmResult.Failure -> return result
+            is VmResult.Success -> result.value
+        }
+        val rootFiles = tree.asSequence()
+            .filter { it.type == "blob" && '/' !in it.path }
+            .map { it.path }
+            .toSet()
+        if ("gradlew" !in rootFiles || rootFiles.none {
+                it in setOf("settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts")
+            }
+        ) {
+            return VmResult.Failure(
+                VmError.Validation(
+                    summary = "This repository is not an Android/Gradle project",
+                    suggestedAction = "Select a repository with a root Gradle wrapper and build files, or configure a workflow for this repository's language.",
+                ),
+            )
+        }
         val workflowYaml = """
             name: Android CI / CD Build
 
@@ -980,7 +1001,7 @@ class GitHubRepositoryClient @Inject constructor(
                     uses: gradle/actions/setup-gradle@v3
 
                   - name: Make gradlew executable
-                    run: chmod +x ./gradlew
+                    run: test -f ./gradlew || { echo "::error::Gradle wrapper is missing at the repository root"; exit 1; }; chmod +x ./gradlew
 
                   - name: Build Debug APK
                     run: ./gradlew assembleDebug --no-daemon --stacktrace

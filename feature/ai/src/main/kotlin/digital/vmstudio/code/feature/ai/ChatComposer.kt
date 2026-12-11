@@ -2,15 +2,8 @@ package digital.vmstudio.code.feature.ai
 
 import android.Manifest
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
-import android.media.AudioDeviceInfo
-import android.media.AudioManager
-import android.os.Build
 import android.net.Uri
-import android.provider.Settings
-import android.speech.RecognizerIntent
-import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
@@ -58,7 +51,6 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -75,6 +67,7 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -147,6 +140,8 @@ internal fun ModernComposer(
     onOpenFiles: (() -> Unit)? = null,
     onTriggerCloudBuild: (() -> Unit)? = null,
     onOpenConnectors: (() -> Unit)? = null,
+    agentToolsEnabled: Boolean = false,
+    onAgentToolsEnabledChange: (Boolean) -> Unit = {},
     onOpenAntigravity: (() -> Unit)? = null,
     activeAntigravitySessionId: String? = null,
     onClearAntigravitySession: (() -> Unit)? = null,
@@ -173,100 +168,51 @@ internal fun ModernComposer(
     var showPromptLibrary by remember { mutableStateOf(false) }
     var lastClearedText by remember { mutableStateOf<String?>(null) }
     var showVoiceRefineChip by remember { mutableStateOf(false) }
+    var voiceError by remember { mutableStateOf<String?>(null) }
+    val isVoiceListening by voiceManager.isListening.collectAsState()
+    val voiceTranscript by voiceManager.lastRecognizedText.collectAsState()
 
     // Detect if user is actively typing a mention (e.g. "@", "@web", @"My Proj")
     val activeMentionQuery by remember(textState) {
         derivedStateOf {
             val currentText = textState.text
             val lastAt = currentText.lastIndexOf('@')
-            if (lastAt >= 0) {
-                val afterAt = currentText.substring(lastAt + 1)
-                if (!afterAt.contains(' ') && !afterAt.contains('\n') && !afterAt.contains('"')) {
-                    afterAt
-                } else null
-            } else null
+            if (lastAt < 0 || (lastAt > 0 && !currentText[lastAt - 1].isWhitespace())) return@derivedStateOf null
+            val afterAt = currentText.substring(lastAt + 1)
+            if (afterAt.startsWith('"')) {
+                val closingQuote = afterAt.indexOf('"', startIndex = 1)
+                if (closingQuote >= 0) null else afterAt.drop(1)
+            } else if (afterAt.any(Char::isWhitespace)) {
+                null
+            } else {
+                afterAt
+            }
         }
     }
 
     val context = LocalContext.current
 
-    val speechLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult(),
-    ) { result ->
-        try {
-            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                audioManager?.clearCommunicationDevice()
-            }
-            @Suppress("DEPRECATION")
-            audioManager?.isBluetoothScoOn = false
-            audioManager?.mode = AudioManager.MODE_NORMAL
-        } catch (_: Exception) {}
-
-        if (result.resultCode == android.app.Activity.RESULT_OK) {
-            val spokenText = result.data
-                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-                ?.firstOrNull()
-            if (!spokenText.isNullOrBlank()) {
-                val updated = if (textState.text.isBlank()) spokenText else "${textState.text} $spokenText"
-                textState.text = updated
-                showVoiceRefineChip = true
-            }
-        }
-    }
-
-    val launchSpeech: () -> Unit = {
-        try {
-            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val hasBtPerm = ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.BLUETOOTH_CONNECT,
-                ) == PackageManager.PERMISSION_GRANTED
-                if (hasBtPerm) {
-                    val btDevice = audioManager?.availableCommunicationDevices?.firstOrNull {
-                        it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                            it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
-                    }
-                    if (btDevice != null) {
-                        audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-                        audioManager.setCommunicationDevice(btDevice)
-                    }
-                }
-            } else {
-                @Suppress("DEPRECATION")
-                audioManager?.mode = AudioManager.MODE_IN_COMMUNICATION
-                @Suppress("DEPRECATION")
-                audioManager?.startBluetoothSco()
-                @Suppress("DEPRECATION")
-                audioManager?.isBluetoothScoOn = true
-            }
-
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(
-                    RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                    RecognizerIntent.LANGUAGE_MODEL_FREE_FORM,
-                )
-                putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak instructions for AI (Bluetooth enabled)…")
-            }
-            speechLauncher.launch(intent)
-        } catch (_: Exception) {
-            Toast.makeText(context, "Speech recognition is not available", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    var showMicPermissionDialog by remember { mutableStateOf(false) }
-
-    val audioPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions(),
-    ) { permissions ->
-        val audioGranted = permissions[Manifest.permission.RECORD_AUDIO] == true
-        if (audioGranted) {
-            launchSpeech()
+    val startVoiceCapture: () -> Unit = {
+        if (voiceManager.isListening.value) {
+            voiceManager.stopListening()
         } else {
-            showMicPermissionDialog = true
-            Toast.makeText(context, "Microphone permission is required for voice prompts", Toast.LENGTH_SHORT).show()
+            voiceError = null
+            voiceManager.startListening(
+                onResult = { text ->
+                    if (!text.isNullOrBlank()) {
+                        textState.text = if (textState.text.isBlank()) text else "${textState.text} $text"
+                        showVoiceRefineChip = true
+                    }
+                },
+                onError = { error -> voiceError = error },
+            )
         }
+    }
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) startVoiceCapture()
+        else voiceError = "Microphone permission is needed for voice input."
     }
 
     Column(
@@ -274,6 +220,43 @@ internal fun ModernComposer(
             .fillMaxWidth()
             .padding(horizontal = spacing.md, vertical = 2.dp),
     ) {
+        if (isVoiceListening || !voiceError.isNullOrBlank()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = if (isVoiceListening) Icons.Default.Mic else Icons.Default.Close,
+                    contentDescription = null,
+                    tint = if (isVoiceListening) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = if (isVoiceListening) {
+                        "Listening${voiceTranscript?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()}"
+                    } else {
+                        voiceError.orEmpty()
+                    },
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isVoiceListening) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                TextButton(
+                    onClick = {
+                        if (isVoiceListening) voiceManager.stopListening() else startVoiceCapture()
+                    },
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                ) {
+                    Text(if (isVoiceListening) "Stop" else "Try again")
+                }
+            }
+        }
+
         // Attachments
         AttachmentChips(attachments = attachments, onRemove = onRemoveAttachment)
 
@@ -579,6 +562,16 @@ internal fun ModernComposer(
                         onClick = { replaceAtTag("@actions ") },
                     )
                 }
+                if ((query.isBlank() || "connector".contains(query, ignoreCase = true) || "tools".contains(query, ignoreCase = true)) && onOpenConnectors != null) {
+                    MentionChip(
+                        label = "Connectors",
+                        icon = Icons.Default.Extension,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenConnectors()
+                        },
+                    )
+                }
 
                 MentionChip(
                     label = "⋯ All",
@@ -637,7 +630,7 @@ internal fun ModernComposer(
                 onModelChange = onModelChange,
                 onSync = onSyncModels,
             )
-            if (workingDirectory.isNotBlank()) {
+            run {
                 val isGitHubContext = workingDirectory.startsWith("/github/")
                 val contextLabel = if (isGitHubContext) {
                     "🐙 ${workingDirectory.removePrefix("/github/").trim('/')}"
@@ -646,14 +639,18 @@ internal fun ModernComposer(
                 }
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = if (isGitHubContext) {
+                    color = if (workingDirectory.isBlank()) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                    } else if (isGitHubContext) {
                         MaterialTheme.colorScheme.tertiary.copy(alpha = 0.14f)
                     } else {
                         MaterialTheme.colorScheme.surfaceContainerHigh
                     },
                     border = BorderStroke(
                         1.dp,
-                        if (isGitHubContext) {
+                        if (workingDirectory.isBlank()) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                        } else if (isGitHubContext) {
                             MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f)
                         } else {
                             MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
@@ -667,15 +664,74 @@ internal fun ModernComposer(
                         },
                 ) {
                     Text(
-                        text = contextLabel,
+                        text = if (workingDirectory.isBlank()) "Choose project" else contextLabel,
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = if (isGitHubContext) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = when {
+                            workingDirectory.isBlank() -> MaterialTheme.colorScheme.onPrimaryContainer
+                            isGitHubContext -> MaterialTheme.colorScheme.tertiary
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                         maxLines = 1,
                         softWrap = false,
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                         modifier = Modifier
                             .widthIn(max = 156.dp)
                             .padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
+            }
+            if (onOpenConnectors != null) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(enabled = !isRunning) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenConnectors()
+                        },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(Icons.Default.Extension, contentDescription = null, modifier = Modifier.size(13.dp), tint = MaterialTheme.colorScheme.primary)
+                        Text("Connectors", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = if (agentToolsEnabled) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(
+                    1.dp,
+                    if (agentToolsEnabled) MaterialTheme.colorScheme.tertiary.copy(alpha = 0.5f)
+                    else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                ),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(enabled = !isRunning) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onAgentToolsEnabledChange(!agentToolsEnabled)
+                    },
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        Icons.Default.Code,
+                        contentDescription = null,
+                        modifier = Modifier.size(13.dp),
+                        tint = if (agentToolsEnabled) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = if (agentToolsEnabled) "Agent tools on" else "Agent tools off",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (agentToolsEnabled) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
@@ -881,26 +937,10 @@ internal fun ModernComposer(
             onDetach = onDetach,
             onRecallLastPrompt = onRecallLastPrompt,
             onLaunchMic = {
-                val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.BLUETOOTH_CONNECT)
-                } else {
-                    arrayOf(Manifest.permission.RECORD_AUDIO)
-                }
                 if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                    voiceManager.startListening(
-                        onResult = { text ->
-                            if (!text.isNullOrBlank()) {
-                                val updated = if (textState.text.isBlank()) text else "${textState.text} $text"
-                                textState.text = updated
-                                showVoiceRefineChip = true
-                            }
-                        },
-                        onError = { error ->
-                            Toast.makeText(context, error, Toast.LENGTH_SHORT).show()
-                        },
-                    )
+                    startVoiceCapture()
                 } else {
-                    audioPermissionLauncher.launch(perms)
+                    audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                 }
             },
             onClearedDraft = { lastClearedText = it },
@@ -955,46 +995,6 @@ internal fun ModernComposer(
         )
     }
 
-    if (showMicPermissionDialog) {
-        AlertDialog(
-            onDismissRequest = { showMicPermissionDialog = false },
-            title = {
-                Text(
-                    text = "Microphone Permission Required",
-                    style = MaterialTheme.typography.titleMedium,
-                )
-            },
-            text = {
-                Text(
-                    text = "X-Codes needs microphone permission to record and transcribe your voice prompts. Please tap 'Open Settings' and enable Microphone under Permissions.",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showMicPermissionDialog = false
-                        try {
-                            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                                data = Uri.fromParts("package", context.packageName, null)
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }
-                            context.startActivity(intent)
-                        } catch (_: Exception) {
-                            Toast.makeText(context, "Please open Android Settings > Apps > X-Codes > Permissions to enable Microphone", Toast.LENGTH_LONG).show()
-                        }
-                    },
-                ) {
-                    Text("Open Settings")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showMicPermissionDialog = false }) {
-                    Text("Cancel")
-                }
-            },
-        )
-    }
 }
 
 @Composable
@@ -1175,22 +1175,6 @@ private fun ComposerInputCapsule(
                         )
                     }
                 }
-                IconButton(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onLaunchMic()
-                    },
-                    modifier = Modifier.size(30.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Mic,
-                        contentDescription = "Voice input",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-
-
                 Surface(
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -1219,8 +1203,8 @@ private fun ComposerInputCapsule(
                     modifier = Modifier
                         .size(36.dp)
                         .clip(CircleShape)
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        .clickable(enabled = enabled) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onLaunchMic()
                         },
                 ) {

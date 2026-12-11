@@ -7,6 +7,7 @@ import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import digital.vmstudio.code.background.AgentRunService
+import digital.vmstudio.code.background.VoiceListeningService
 import digital.vmstudio.code.core.ai.background.AgentExecutionKeepAlive
 import digital.vmstudio.code.core.voice.VoiceExecutionKeepAlive
 import javax.inject.Singleton
@@ -35,11 +36,11 @@ object AgentExecutionModule {
         @ApplicationContext context: Context,
     ): VoiceExecutionKeepAlive = object : VoiceExecutionKeepAlive {
         override fun onListeningStarted() {
-            AgentRunService.startExecution(context)
+            VoiceListeningService.start(context)
         }
 
         override fun onListeningStopped() {
-            AgentRunService.stopExecution(context)
+            VoiceListeningService.stop(context)
         }
     }
 }

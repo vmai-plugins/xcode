@@ -77,6 +77,10 @@ enum class OmniRouteTool(val toolName: String, val description: String) {
         "google_drive_read",
         "Read contents of a Google Drive file, code file, or export a Google Doc/Sheet to text/markdown/CSV. Requires file_id.",
     ),
+    XBRAIN_DRIVE_LIST(
+        "xbrain_drive_list",
+        "List folders and files in the X-Brain shared Drive. Omit folder_id for the shared root.",
+    ),
     INVOKE_SUBAGENT(
         "invoke_subagent",
         "Launch an autonomous specialized subagent in the background or parallel loop (e.g. role='research', 'architect', 'coder', 'auditor', 'tester'). The subagent performs the given prompt and returns its findings and execution report.",
@@ -338,6 +342,13 @@ private fun OmniRouteTool.parametersSchema(): JsonObject = when (this) {
             }
         }
         putJsonArray("required") { }
+    }
+    OmniRouteTool.XBRAIN_DRIVE_LIST -> buildJsonObject {
+        put("type", "object")
+        putJsonObject("properties") {
+            putJsonObject("folder_id") { put("type", "string") }
+            putJsonObject("page_token") { put("type", "string") }
+        }
     }
     OmniRouteTool.GOOGLE_DRIVE_READ -> buildJsonObject {
         put("type", "object")

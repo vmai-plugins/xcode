@@ -15,6 +15,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
 import java.util.UUID
@@ -35,6 +37,7 @@ class McpManager @Inject constructor(
 
     private val json = VmLenientJsonWithDefaults
     private val toolsCache = ConcurrentHashMap<String, CachedTools>()
+    private val configMutex = Mutex()
 
     val servers: Flow<List<McpServerConfig>> = preferencesRepository.preferences.map { prefs ->
         parseServers(prefs.mcpServersJson)
@@ -46,16 +49,16 @@ class McpManager @Inject constructor(
     }
 
     suspend fun getEnabledServers(projectPath: String? = null): List<McpServerConfig> {
+        fun normalizePath(path: String?) = path?.trim()?.replace('\\', '/')?.trimEnd('/')?.takeIf { it.isNotEmpty() }
+        val requestedPath = normalizePath(projectPath)
         return getServers().filter { server ->
-            server.isEnabled && (
-                server.projectPath.isNullOrBlank() ||
-                    projectPath.isNullOrBlank() ||
-                    server.projectPath.trim() == projectPath.trim()
-            )
+            val scopedPath = normalizePath(server.projectPath)
+            server.isEnabled && (scopedPath == null || requestedPath == scopedPath ||
+                requestedPath?.startsWith("$scopedPath/") == true)
         }
     }
 
-    suspend fun addOrUpdateServer(config: McpServerConfig): VmResult<Unit> = vmCatching {
+    suspend fun addOrUpdateServer(config: McpServerConfig): VmResult<Unit> = configMutex.withLock { vmCatching {
         val current = getServers().toMutableList()
         val existing = current.firstOrNull { it.id == config.id }
         val rawNewKey = config.apiKey?.trim()?.takeIf { it.isNotBlank() }
@@ -97,25 +100,31 @@ class McpManager @Inject constructor(
         }
         toolsCache.remove(sanitizedConfig.id)
         preferencesRepository.setMcpServersJson(json.encodeToString(current))
-    }
+    } }
 
-    suspend fun removeServer(id: String): VmResult<Unit> = vmCatching {
+    suspend fun removeServer(id: String): VmResult<Unit> = configMutex.withLock {
         val all = getServers()
-        all.firstOrNull { it.id == id }?.apiKeyCredentialId?.let { credId ->
-            runCatching { credentialStore.delete(credId) }
+        val credentialId = all.firstOrNull { it.id == id }?.apiKeyCredentialId
+        if (credentialId != null) {
+            when (val deleted = credentialStore.delete(credentialId)) {
+                is VmResult.Failure -> return@withLock deleted
+                is VmResult.Success -> Unit
+            }
         }
-        toolsCache.remove(id)
-        val current = all.filterNot { it.id == id }
-        preferencesRepository.setMcpServersJson(json.encodeToString(current))
+        vmCatching {
+            toolsCache.remove(id)
+            val current = all.filterNot { it.id == id }
+            preferencesRepository.setMcpServersJson(json.encodeToString(current))
+        }
     }
 
-    suspend fun toggleServer(id: String, enabled: Boolean): VmResult<Unit> = vmCatching {
+    suspend fun toggleServer(id: String, enabled: Boolean): VmResult<Unit> = configMutex.withLock { vmCatching {
         toolsCache.remove(id)
         val current = getServers().map {
             if (it.id == id) it.copy(isEnabled = enabled) else it
         }
         preferencesRepository.setMcpServersJson(json.encodeToString(current))
-    }
+    } }
 
     suspend fun testServer(server: McpServerConfig): VmResult<List<McpToolDefinition>> {
         toolsCache.remove(server.id)
@@ -161,8 +170,11 @@ class McpManager @Inject constructor(
         if (credId != null) {
             when (val res = credentialStore.read(credId)) {
                 is VmResult.Success -> {
-                    val value = res.value.useAsString { it }
-                    res.value.wipe()
+                    val value = try {
+                        res.value.useAsString { it }
+                    } finally {
+                        res.value.wipe()
+                    }
                     if (value.isNotBlank()) return value
                 }
                 is VmResult.Failure -> Unit
@@ -213,7 +225,13 @@ class McpManager @Inject constructor(
                     is VmResult.Failure -> false
                 }
             }
-            matching ?: enabled.first()
+            matching ?: return VmResult.Failure(
+                VmError.NotFound(
+                    summary = "MCP tool not found",
+                    reason = "No active server advertises a tool named '$toolName'.",
+                    suggestedAction = "Check the tool name and run a fresh MCP connection test.",
+                ),
+            )
         }
 
         return mcpClient.callTool(targetServer, toolName, arguments, resolveApiKey(targetServer))
@@ -237,9 +255,29 @@ class McpManager @Inject constructor(
 
         val targetServer = if (!serverNameOrId.isNullOrBlank()) {
             enabled.firstOrNull { it.id == serverNameOrId || it.name.equals(serverNameOrId, ignoreCase = true) }
-                ?: enabled.first()
-        } else {
+                ?: return VmResult.Failure(
+                    VmError.NotFound(
+                        summary = "MCP server not found",
+                        reason = "No active server matches '$serverNameOrId'.",
+                        suggestedAction = "Check the server name in Settings > Connectors > MCP.",
+                    ),
+                )
+        } else if (enabled.size == 1) {
             enabled.first()
+        } else {
+            val matching = enabled.firstOrNull { server ->
+                when (val result = mcpClient.listResources(server, resolveApiKey(server))) {
+                    is VmResult.Success -> result.value.any { it.uri == uri }
+                    is VmResult.Failure -> false
+                }
+            }
+            matching ?: return VmResult.Failure(
+                VmError.NotFound(
+                    summary = "MCP resource not found",
+                    reason = "No active server advertises resource '$uri'.",
+                    suggestedAction = "Specify the target server or check its resources/list result.",
+                ),
+            )
         }
 
         return mcpClient.readResource(targetServer, uri, resolveApiKey(targetServer))

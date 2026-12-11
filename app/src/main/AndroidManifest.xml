@@ -4,29 +4,17 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
-    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
-    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 
-    <!-- Re-added with the background agent runs they exist for: the service keeps
-         watching a detached run after the app is closed, and the notification is how
-         its completion reaches the user. Both were removed while unused. -->
+    <!-- Background agent runs: service keeps watching detached runs after app closes,
+         notification is how completion reaches the user. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
-    <!-- POST_NOTIFICATIONS, FOREGROUND_SERVICE, FOREGROUND_SERVICE_DATA_SYNC and
-         WAKE_LOCK were declared ahead of the background-work phase and removed
-         again: nothing requests them, and Play review treats an unused sensitive
-         permission as a defect. They return alongside the foreground service that
-         keeps transfers and agent runs alive while the app is backgrounded. -->
-
-    <!-- The app is distributed as a GitHub release APK, not through the Play
-         Store, so it must be able to launch the package installer itself for the
-         update it downloads. -->
+    <!-- Self-update via GitHub release APK (not Play Store) -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
@@ -68,7 +56,7 @@
         <service
             android:name=".background.AgentRunService"
             android:exported="false"
-            android:foregroundServiceType="dataSync|microphone" />
+            android:foregroundServiceType="dataSync" />
 
         <!-- Grants the package installer temporary read access to a downloaded
              APK under cacheDir, which is otherwise private to this app. -->

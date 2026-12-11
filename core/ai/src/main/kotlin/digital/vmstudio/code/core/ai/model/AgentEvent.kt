@@ -196,6 +196,7 @@ data class AgentRunConfig(
     val squadPreset: AgentSquadPreset = AgentSquadPreset.FULL_STACK,
     val googleDriveToken: String? = null,
     val googleSheetsToken: String? = null,
+    val sharedDriveAvailable: Boolean = false,
 ) {
     companion object {
         /**

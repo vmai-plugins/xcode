@@ -55,6 +55,7 @@ class ConnectorDetailViewModelTest {
             gitHubAuthCoordinator = mockk(relaxed = true),
             mcpManager = mockk(relaxed = true),
             preferencesRepository = mockk(relaxed = true),
+            googleDriveOAuthState = mockk(relaxed = true),
         )
     }
 

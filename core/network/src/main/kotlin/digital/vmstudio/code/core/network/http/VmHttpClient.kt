@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
+import okhttp3.Headers
 import okhttp3.Request
 import okhttp3.Response
 import java.io.File
@@ -54,6 +55,12 @@ class VmHttpClient @Inject constructor(
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
 
+    data class ResponseData(
+        val body: String,
+        val headers: Headers,
+        val statusCode: Int,
+    )
+
     /**
      * Executes a request, retrying transient failures with exponential backoff.
      *
@@ -65,7 +72,17 @@ class VmHttpClient @Inject constructor(
         request: Request,
         policy: RetryPolicy = RetryPolicy(),
         bypassOfflineCheck: Boolean = false,
-    ): VmResult<String> = withContext(ioDispatcher) {
+    ): VmResult<String> = when (val result = executeDetailed(request, policy, bypassOfflineCheck)) {
+        is VmResult.Success -> VmResult.Success(result.value.body)
+        is VmResult.Failure -> result
+    }
+
+    /** Executes a request and preserves response metadata needed by stateful protocols. */
+    suspend fun executeDetailed(
+        request: Request,
+        policy: RetryPolicy = RetryPolicy(),
+        bypassOfflineCheck: Boolean = false,
+    ): VmResult<ResponseData> = withContext(ioDispatcher) {
         if (!bypassOfflineCheck) {
             offlineCheck()?.let { return@withContext VmResult.Failure(it) }
         }
@@ -76,7 +93,9 @@ class VmHttpClient @Inject constructor(
                 val response = runInterruptible { client.newCall(request).execute() }
                 response.use {
                     val body = readBoundedBody(it, MAX_RESPONSE_BYTES)
-                    if (it.isSuccessful) return@withContext VmResult.Success(body)
+                    if (it.isSuccessful) return@withContext VmResult.Success(
+                        ResponseData(body = body, headers = it.headers, statusCode = it.code),
+                    )
 
                     val error = mapHttpError(it, body, request)
                     if (!it.isRetryable(request)) return@withContext VmResult.Failure(error)

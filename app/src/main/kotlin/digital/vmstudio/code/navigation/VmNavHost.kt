@@ -24,6 +24,7 @@ import digital.vmstudio.code.feature.ai.AgentChatScreen
 import digital.vmstudio.code.feature.ai.AgentConversationsScreen
 import digital.vmstudio.code.feature.tasks.TasksScreen
 import digital.vmstudio.code.feature.files.FilesScreen
+import digital.vmstudio.code.feature.files.DriveFilesScreen
 import digital.vmstudio.code.feature.servers.ServerDetailScreen
 import digital.vmstudio.code.feature.servers.ServerEditScreen
 import digital.vmstudio.code.feature.projects.ProjectCreateScreen
@@ -101,10 +102,10 @@ fun VmNavHost(
 
         composable(VmDestination.NewChat.route) {
             NewChatScreen(
-                onOpenChat = { serverId ->
+                onOpenChat = { serverId, path ->
                     // Replace the start screen so Back leaves the app instead of
                     // bouncing through a redirect. No server: a general chat.
-                    val route = serverId?.let(VmDestination.ServerAgent::routeFor)
+                    val route = serverId?.let { VmDestination.ServerAgent.routeFor(it, path) }
                         ?: VmDestination.GeneralChat.route
                     navController.navigate(route) {
                         popUpTo(VmDestination.NewChat.route) { inclusive = true }
@@ -213,6 +214,15 @@ fun VmNavHost(
         }
 
         composable(VmDestination.Files.route) {
+            DriveFilesScreen(
+                onOpenMenu = onOpenMenu,
+                onOpenDeviceFiles = { navController.navigate(VmDestination.DeviceFiles.route) },
+                onConnectDrive = { navController.navigate(VmDestination.ConnectorDetail.routeFor("google-drive")) },
+                onSignInToHub = { navController.navigate(VmDestination.ConnectorDetail.routeFor("vm-hub")) },
+            )
+        }
+
+        composable(VmDestination.DeviceFiles.route) {
             FilesScreen(
                 onNavigateBack = { navController.popBackStack() },
                 onOpenEditor = { serverId, filePath ->
@@ -330,6 +340,13 @@ fun VmNavHost(
                     }
                 },
                 onNewConversation = { navigateToNewChat(navController) },
+                onNewProjectChat = { serverId, path ->
+                    navController.navigate(VmDestination.ServerAgent.routeFor(serverId, path))
+                },
+                onOpenProjects = { navController.navigate(VmDestination.Projects.route) },
+                onOpenServers = { navController.navigate(VmDestination.Servers.route) },
+                onOpenConnectors = { navController.navigate(VmDestination.Connectors.route) },
+                onOpenSettings = { navController.navigate(VmDestination.Settings.route) },
                 onOpenTasks = { navController.navigate(VmDestination.Tasks.route) },
                 onOpenMenu = onOpenMenu,
             )
@@ -468,10 +485,12 @@ fun VmNavHost(
             )
         }
 
-        composable(VmDestination.ConnectorDetail.routeFor(connectorId = "{connectorId}")) { backStackEntry ->
-            val connectorId = backStackEntry.arguments
-                ?.getString(VmDestination.ConnectorDetail.ARG_CONNECTOR_ID)
-                .orEmpty()
+        composable(
+            VmDestination.ConnectorDetail.ROUTE_PATTERN,
+            arguments = listOf(navArgument(VmDestination.ConnectorDetail.ARG_CONNECTOR_ID) { type = NavType.StringType }),
+        ) { entry ->
+            val connectorId = entry.arguments?.getString(VmDestination.ConnectorDetail.ARG_CONNECTOR_ID)
+                ?: return@composable
             digital.vmstudio.code.feature.connectors.ConnectorDetailScreen(
                 connectorId = connectorId,
                 onNavigateBack = { navController.popBackStack() },

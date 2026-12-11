@@ -17,7 +17,8 @@ enum class ServiceCategory {
     AI_INFERENCE,
     WIRELESS_ADB,
     WEB_DEV,
-    CUSTOM
+    CUSTOM,
+    XSERVER,
 }
 
 data class DiscoveredPort(
@@ -33,7 +34,11 @@ data class DiscoveredHost(
     val openPorts: List<DiscoveredPort> = emptyList(),
     val isLocalDevice: Boolean = false
 ) {
-    val isComputeNode: Boolean get() = openPorts.any { it.category == ServiceCategory.SSH || it.category == ServiceCategory.AI_INFERENCE }
+    val isComputeNode: Boolean get() = openPorts.any {
+        it.category == ServiceCategory.SSH ||
+            it.category == ServiceCategory.AI_INFERENCE ||
+            it.category == ServiceCategory.XSERVER
+    }
 }
 
 @Singleton
@@ -45,6 +50,7 @@ class DevRadar @Inject constructor() {
             8022 to ("Termux SSH Server" to ServiceCategory.SSH),
             11434 to ("Ollama AI Engine" to ServiceCategory.AI_INFERENCE),
             5555 to ("Wireless ADB Debugging" to ServiceCategory.WIRELESS_ADB),
+            19091 to ("X-Server Runtime" to ServiceCategory.XSERVER),
             3000 to ("Web Dev Server (Node/React/Next)" to ServiceCategory.WEB_DEV),
             5173 to ("Vite Dev Server" to ServiceCategory.WEB_DEV),
             8080 to ("HTTP Web Server" to ServiceCategory.WEB_DEV),
@@ -129,7 +135,7 @@ class DevRadar @Inject constructor() {
             coroutineScope {
                 val results = chunk.map { ip ->
                     async {
-                        val host = scanHost(ip, listOf(22, 11434, 5555, 3000, 5173))
+                        val host = scanHost(ip, listOf(22, 11434, 5555, 19091, 3000, 5173))
                         if (host != null) {
                             withContext(Dispatchers.Main) {
                                 onHostDiscovered(host)
@@ -179,6 +185,13 @@ class DevRadar @Inject constructor() {
 
                 # Forward to Phone Browser
                 ssh -L ${port.port}:localhost:${port.port} $username@${host.ip}
+            """.trimIndent()
+
+            ServiceCategory.XSERVER -> """
+                # X-Server Runtime
+                https://${host.ip}:19091
+
+                # Certificate and pairing details are shown in X-Server.
             """.trimIndent()
 
             ServiceCategory.CUSTOM -> """

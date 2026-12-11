@@ -41,30 +41,11 @@ class GoogleDriveClient @Inject constructor(
 
         do {
             pageCount++
-            val queryParams = buildList {
-                add("pageSize=$pageSize")
-                add("fields=nextPageToken,files(id,name,mimeType,size,modifiedTime)")
-                query?.let { add("q=${URLEncoder.encode(it, "UTF-8")}") }
-                pageToken?.let { add("pageToken=${URLEncoder.encode(it, "UTF-8")}") }
-            }.joinToString("&")
-            val request = Request.Builder()
-                .url("$DRIVE_API_BASE/files?$queryParams")
-                .header("Authorization", "Bearer $accessToken")
-                .get()
-                .build()
-
-            when (val result = httpClient.execute(request, RetryPolicy())) {
+            when (val result = listFilePage(accessToken, query, pageSize, pageToken)) {
                 is VmResult.Failure -> return result
                 is VmResult.Success -> {
-                    when (val parsed = vmCatching {
-                        json.decodeFromString<GoogleDriveFileListResponse>(result.value)
-                    }) {
-                        is VmResult.Failure -> return parsed
-                        is VmResult.Success -> {
-                            files += parsed.value.files
-                            pageToken = parsed.value.nextPageToken
-                        }
-                    }
+                    files += result.value.files
+                    pageToken = result.value.nextPageToken
                 }
             }
         } while (pageToken != null && files.size < maxFiles && pageCount < 10)
@@ -80,12 +61,38 @@ class GoogleDriveClient @Inject constructor(
         folderId: String? = null,
         pageSize: Int = 50,
     ): VmResult<List<GoogleDriveFile>> {
-        val target = if (folderId.isNullOrBlank() || folderId.equals("root", ignoreCase = true)) {
-            "'root' in parents and trashed = false"
-        } else {
-            "'$folderId' in parents and trashed = false"
+        return listFiles(accessToken = accessToken, query = folderQuery(folderId), pageSize = pageSize, maxFiles = 150)
+    }
+
+    suspend fun listFolderPage(
+        accessToken: String,
+        folderId: String?,
+        pageToken: String? = null,
+    ): VmResult<GoogleDriveFileListResponse> = listFilePage(accessToken, folderQuery(folderId), 50, pageToken)
+
+    private fun folderQuery(folderId: String?): String =
+        "'${folderId?.takeUnless { it.isBlank() || it.equals("root", ignoreCase = true) } ?: "root"}' in parents and trashed = false"
+
+    private suspend fun listFilePage(
+        accessToken: String,
+        query: String?,
+        pageSize: Int,
+        pageToken: String?,
+    ): VmResult<GoogleDriveFileListResponse> {
+        val queryParams = buildList {
+            add("pageSize=$pageSize")
+            add("fields=nextPageToken,files(id,name,mimeType,size,modifiedTime)")
+            query?.let { add("q=${URLEncoder.encode(it, "UTF-8")}") }
+            pageToken?.let { add("pageToken=${URLEncoder.encode(it, "UTF-8")}") }
+        }.joinToString("&")
+        val request = Request.Builder()
+            .url("$DRIVE_API_BASE/files?$queryParams")
+            .header("Authorization", "Bearer $accessToken")
+            .get()
+            .build()
+        return httpClient.execute(request, RetryPolicy()).flatMap { body ->
+            vmCatching { json.decodeFromString<GoogleDriveFileListResponse>(body) }
         }
-        return listFiles(accessToken = accessToken, query = target, pageSize = pageSize, maxFiles = 150)
     }
 
     /**

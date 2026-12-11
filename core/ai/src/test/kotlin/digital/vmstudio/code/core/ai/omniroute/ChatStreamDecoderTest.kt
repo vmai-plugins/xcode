@@ -214,10 +214,11 @@ class ChatStreamDecoderTest {
     fun `a paged model list gives the cursor for the next page`() {
         assertEquals(
             "m20",
-            ChatStreamDecoder.nextModelsCursor("""{"data":[{"id":"m20"}],"has_more":true,"last_id":"m20"}"""),
+            ChatStreamDecoder.parseModelPage("""{"data":[{"id":"m20"}],"has_more":true,"last_id":"m20"}""")?.nextCursor,
         )
-        assertEquals(null, ChatStreamDecoder.nextModelsCursor("""{"data":[{"id":"a"}],"has_more":false}"""))
-        assertEquals(null, ChatStreamDecoder.nextModelsCursor("""{"data":[{"id":"a"}]}"""))
+        assertEquals(null, ChatStreamDecoder.parseModelPage("""{"data":[{"id":"a"}],"has_more":false}""")?.nextCursor)
+        assertEquals(null, ChatStreamDecoder.parseModelPage("""{"data":[{"id":"a"}]}""")?.nextCursor)
+        assertEquals(null, ChatStreamDecoder.parseModelPage("""{"data":[],"has_more":true}"""))
     }
 
     @Test
@@ -227,5 +228,24 @@ class ChatStreamDecoderTest {
                 """{"id":"gpt-4o-mini-tts"},{"id":"deepseek-chat"},{"id":"x","type":"embedding"}]}""",
         )
         assertEquals(listOf("gpt-4o", "deepseek-chat"), models)
+    }
+
+    @Test
+    fun `gateway endpoint declarations distinguish vision chat and specialty models`() {
+        val page = ChatStreamDecoder.parseModelPage(
+            """{"data":[
+                {"id":"vision","supported_endpoints":["chat","images"],"input_modalities":["text","image"]},
+                {"id":"flux-chat","type":"chat"},
+                {"id":"movie","type":"video"},
+                {"id":"song","type":"music"},
+                {"id":"reader","supported_endpoints":["ocr"]},
+                {"id":"response-only","supported_endpoints":["responses"]},
+                {"id":"speech","supported_endpoints":["audio-speech"]}
+            ]}""",
+        )
+        assertEquals(listOf("vision", "flux-chat"), page?.chatIds)
+        assertEquals(setOf("Image generation"), page?.specialtyModels?.get("vision"))
+        assertEquals(setOf("Video generation"), page?.specialtyModels?.get("movie"))
+        assertEquals(setOf("Speech generation"), page?.specialtyModels?.get("speech"))
     }
 }

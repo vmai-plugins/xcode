@@ -83,6 +83,7 @@ sealed interface StoredEntry {
         val argumentsJson: String = "{}",
         val output: String?,
         val isError: Boolean,
+        val completed: Boolean = false,
     ) : StoredEntry
 
     data class Failed(
@@ -205,6 +206,7 @@ class DefaultAgentConversationRepository @Inject constructor(
                             argumentsJson = tool.argumentsJson,
                             output = tool.resultText ?: tool.errorText,
                             isError = tool.status == ToolExecutionStatus.FAILED,
+                            completed = tool.status == ToolExecutionStatus.SUCCEEDED || tool.status == ToolExecutionStatus.FAILED,
                         ),
                     )
                 }

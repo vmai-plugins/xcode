@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -36,6 +37,7 @@ import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -44,6 +46,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -88,6 +91,8 @@ fun SettingsScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val preferences = uiState.preferences
     var showAdvancedTools by remember { mutableStateOf(false) }
+    var settingsQuery by rememberSaveable { mutableStateOf("") }
+    val query = settingsQuery.trim()
 
     LazyColumn(
         modifier = modifier
@@ -99,6 +104,41 @@ fun SettingsScreen(
         ),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        item {
+            OutlinedTextField(
+                value = settingsQuery,
+                onValueChange = { settingsQuery = it },
+                label = { Text("Find a setting or tool") },
+                singleLine = true,
+                trailingIcon = {
+                    if (settingsQuery.isNotEmpty()) {
+                        TextButton(onClick = { settingsQuery = "" }) { Text("Clear") }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        if (query.isNotEmpty()) {
+            val results = listOf(
+                SettingsSearchEntry("AI models & gateway", "Model providers, API and usage", Icons.Default.SmartToy, onOpenAi),
+                SettingsSearchEntry("Agent policy", "Autonomy, permissions and approvals", Icons.Default.Security, onOpenAgent),
+                SettingsSearchEntry("Appearance", "Themes and colors", Icons.Default.Palette, onOpenAppearance),
+                SettingsSearchEntry("Editor & terminal", "Code and shell preferences", Icons.Default.Terminal, onOpenEditor),
+                SettingsSearchEntry("Security", "Hardware keystore and credentials", Icons.Default.Security, onOpenSecurity),
+                SettingsSearchEntry("Projects", "Workspaces and Git", Icons.Default.Folder, onOpenProjects),
+                SettingsSearchEntry("Files", "Workspace browser", Icons.Default.FolderOpen, onOpenFiles),
+                SettingsSearchEntry("Connectors", "Apps, MCP and cloud services", Icons.Default.Code, onOpenConnectors),
+                SettingsSearchEntry("Targets", "Phone, SSH and development servers", Icons.Default.Dns, onOpenServers),
+                SettingsSearchEntry("Cloud build", "GitHub APK builder", Icons.Default.Build, onOpenGitHub),
+                SettingsSearchEntry("Activity timeline", "Recent operations", Icons.Default.History, onOpenActivityTimeline),
+                SettingsSearchEntry("About X-Codes", "App information", Icons.Default.Info, onOpenAbout),
+            ).filter { "${it.title} ${it.description}".contains(query, ignoreCase = true) }
+            if (results.isEmpty()) item { Text("No matching settings") }
+            items(results, key = { it.title }) { result ->
+                ModernSettingsRow(result.title, result.description, result.icon, onClick = result.open)
+            }
+            return@LazyColumn
+        }
         // --- 1. Hero Profile & Gateway Live Status Card ---
         item {
             Surface(
@@ -601,6 +641,13 @@ private fun ModernSettingsRow(
         }
     }
 }
+
+private data class SettingsSearchEntry(
+    val title: String,
+    val description: String,
+    val icon: ImageVector,
+    val open: () -> Unit,
+)
 
 @Composable
 private fun ModernSectionHeader(title: String) {

@@ -42,6 +42,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dagger.hilt.android.AndroidEntryPoint
+import digital.vmstudio.code.background.HubTaskReminderJob
 import digital.vmstudio.code.core.ui.component.VmButton
 import digital.vmstudio.code.core.ui.component.VmButtonStyle
 import digital.vmstudio.code.core.ui.theme.ThemeMode
@@ -53,6 +54,7 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: MainViewModel by viewModels()
     private val authViewModel: digital.vmstudio.code.ui.auth.AuthViewModel by viewModels()
+    private var openHubTasks by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -91,6 +93,8 @@ class MainActivity : ComponentActivity() {
                         VmApp(
                             isOnline = ready.isOnline,
                             hasCompletedOnboarding = ready.preferences.hasCompletedOnboarding,
+                            openHubTasks = openHubTasks,
+                            onHubTasksOpened = { openHubTasks = false },
                         )
                     }
                 } else {
@@ -112,11 +116,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onStart() {
-        super.onStart()
-        viewModel.ensureAutoConnect()
-    }
-
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -124,6 +123,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleDeepLink(intent: android.content.Intent?) {
+        if (intent?.getBooleanExtra(HubTaskReminderJob.OPEN_HUB_TASKS, false) == true) {
+            openHubTasks = true
+            intent.removeExtra(HubTaskReminderJob.OPEN_HUB_TASKS)
+        }
         val uri = intent?.data ?: return
         if (uri.scheme == "vmstudio" && uri.host == "auth") {
             when (uri.path) {
