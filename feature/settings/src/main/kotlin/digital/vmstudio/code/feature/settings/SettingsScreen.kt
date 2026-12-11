@@ -202,10 +202,7 @@ fun SettingsScreen(
 
                         if (preferences.hasSignedIn && !preferences.userEmail.isNullOrBlank()) {
                             TextButton(
-                                onClick = {
-                                    viewModel.signOut()
-                                    onSignOut()
-                                },
+                                onClick = { viewModel.signOut(onSignOut) },
                             ) {
                                 Text("Sign Out", color = MaterialTheme.colorScheme.error)
                             }
