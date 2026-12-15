@@ -12,6 +12,11 @@ import digital.vmstudio.code.core.connectors.ConnectorFieldSpec
 import digital.vmstudio.code.core.connectors.ConnectorRegistry
 import digital.vmstudio.code.core.connectors.ConnectorResult
 import digital.vmstudio.code.core.connectors.ConnectorStatus
+import digital.vmstudio.code.core.connectors.GoogleDriveConnector
+import digital.vmstudio.code.core.connectors.google.GoogleDriveAuthorization
+import digital.vmstudio.code.core.connectors.google.GoogleDriveOAuthState
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.combine
 import digital.vmstudio.code.core.git.GitHubAuthCoordinator
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,6 +44,9 @@ data class ConnectorDetailUiState(
     val mcpServers: List<McpServerConfig> = emptyList(),
     val githubPendingCode: String? = null,
     val githubVerificationUrl: String? = null,
+    val accountConfigured: Boolean = false,
+    val authorizationMessage: String? = null,
+    val authorizationError: String? = null,
     val error: String? = null,
 )
 
@@ -48,6 +56,7 @@ class ConnectorDetailViewModel @Inject constructor(
     private val gitHubAuthCoordinator: GitHubAuthCoordinator,
     private val mcpManager: McpManager,
     private val preferencesRepository: UserPreferencesRepository,
+    private val googleOAuth: GoogleDriveOAuthState,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(ConnectorDetailUiState())
@@ -84,7 +93,8 @@ class ConnectorDetailViewModel @Inject constructor(
             val storedFields = connector.currentFieldValues()
             _uiState.update { current ->
                 current.copy(
-                    status = status,
+                    status = if (current.status == ConnectorStatus.CONNECTING) current.status else status,
+                    accountConfigured = status == ConnectorStatus.CONNECTED,
                     fieldValues = initialDefaults + current.fieldValues + storedFields,
                 )
             }
@@ -94,23 +104,22 @@ class ConnectorDetailViewModel @Inject constructor(
             when (connectorId) {
                 "github" -> {
                     gitHubAuthCoordinator.state.collect { gh ->
+                        val configured = connector.status() == ConnectorStatus.CONNECTED
                         _uiState.update { cur ->
                             cur.copy(
                                 status = when {
                                     gh.isAuthenticating -> ConnectorStatus.CONNECTING
-                                    gh.isConnected -> ConnectorStatus.CONNECTED
+                                    configured -> ConnectorStatus.CONNECTED
                                     gh.error != null -> ConnectorStatus.ERROR
                                     else -> ConnectorStatus.NOT_CONFIGURED
                                 },
                                 githubPendingCode = gh.pendingDeviceAuth?.userCode,
-                                githubVerificationUrl = gh.pendingDeviceAuth?.verificationUrlWithCode,
-                                configResult = gh.statusMessage?.let { msg ->
-                                    ConnectorResult(
-                                        success = gh.error == null,
-                                        message = if (gh.error == null) msg else null,
-                                        error = gh.error?.displayText() ?: if (gh.isConnected) null else msg,
-                                    )
-                                } ?: cur.configResult,
+                                githubVerificationUrl = gh.authorizationUrl ?: gh.pendingDeviceAuth?.verificationUrlWithCode,
+                                accountConfigured = configured,
+                                authorizationMessage = gh.statusMessage.takeIf { gh.isAuthenticating },
+                                authorizationError = gh.error?.displayText(),
+                                fieldValues = if (configured) gh.username?.let { mapOf("username" to it) } ?: cur.fieldValues
+                                else emptyMap(),
                             )
                         }
                     }
@@ -129,7 +138,31 @@ class ConnectorDetailViewModel @Inject constructor(
                         }
                     }
                 }
-                "google-drive", "omniroute" -> {
+                "google-drive" -> {
+                    combine(preferencesRepository.preferences, googleOAuth.state) { _, auth -> auth }.collect { auth ->
+                        val configured = connector.status() == ConnectorStatus.CONNECTED
+                        val account = if (configured) connector.currentFieldValues() else emptyMap()
+                        _uiState.update { cur ->
+                            cur.copy(
+                                status = when (auth) {
+                                    is GoogleDriveAuthorization.InBrowser, GoogleDriveAuthorization.Completing ->
+                                        ConnectorStatus.CONNECTING
+                                    else -> if (configured) ConnectorStatus.CONNECTED else ConnectorStatus.NOT_CONFIGURED
+                                },
+                                accountConfigured = configured,
+                                fieldValues = account,
+                                githubVerificationUrl = (auth as? GoogleDriveAuthorization.InBrowser)?.url,
+                                authorizationMessage = when (auth) {
+                                    is GoogleDriveAuthorization.InBrowser -> "Finish authorization in your browser."
+                                    GoogleDriveAuthorization.Completing -> "Completing Google sign-in…"
+                                    else -> null
+                                },
+                                authorizationError = (auth as? GoogleDriveAuthorization.Failed)?.message,
+                            )
+                        }
+                    }
+                }
+                "omniroute" -> {
                     preferencesRepository.preferences.collect {
                         val liveStatus = connector.status()
                         val storedFields = connector.currentFieldValues()
@@ -153,9 +186,13 @@ class ConnectorDetailViewModel @Inject constructor(
         val connector = registry.find(uiState.value.connectorId.orEmpty()) ?: return
         activeJob?.cancel()
         activeJob = viewModelScope.launch {
-            _uiState.update { it.copy(isConfiguring = true, configResult = null, error = null) }
+            _uiState.update { it.copy(isConfiguring = true, configResult = null, testResult = null, error = null, authorizationError = null) }
             try {
                 val result = connector.startOneClickOAuth(openUrl)
+                if (connector.info.id == "github" || connector.info.id == "google-drive") {
+                    _uiState.update { it.copy(isConfiguring = false) }
+                    return@launch
+                }
                 val status = if (connector.status == ConnectorStatus.CONNECTING) {
                     ConnectorStatus.CONNECTING
                 } else {
@@ -170,18 +207,27 @@ class ConnectorDetailViewModel @Inject constructor(
                         fieldValues = current.fieldValues + refreshedFields,
                     )
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _uiState.update { it.copy(isConfiguring = false, error = e.message) }
             }
         }
     }
 
-    fun cancelGitHubAuth() {
-        gitHubAuthCoordinator.cancelSignIn()
+    fun cancelAuthorization(browserError: String? = null) {
+        when (val connector = registry.find(uiState.value.connectorId.orEmpty())) {
+            is GoogleDriveConnector -> connector.cancelAuthorization(browserError)
+            else -> if (uiState.value.connectorId == "github") gitHubAuthCoordinator.cancelSignIn()
+        }
+        if (browserError != null) _uiState.update { it.copy(error = browserError) }
     }
 
     fun testConnection() {
         val connector = registry.find(uiState.value.connectorId.orEmpty()) ?: return
+        if (connector.info.id in setOf("github", "google-drive") &&
+            (!uiState.value.accountConfigured || uiState.value.status == ConnectorStatus.CONNECTING)
+        ) return
         activeJob?.cancel()
         activeJob = viewModelScope.launch {
             _uiState.update { it.copy(isTesting = true, testResult = null, error = null) }
@@ -192,6 +238,7 @@ class ConnectorDetailViewModel @Inject constructor(
                     it.copy(
                         isTesting = false,
                         testResult = result,
+                        accountConfigured = refreshedStatus == ConnectorStatus.CONNECTED,
                         status = if (result.success) ConnectorStatus.CONNECTED else refreshedStatus.takeUnless { s -> s == ConnectorStatus.CONNECTED } ?: ConnectorStatus.ERROR,
                     )
                 }
@@ -205,7 +252,7 @@ class ConnectorDetailViewModel @Inject constructor(
         val connector = registry.find(uiState.value.connectorId.orEmpty()) ?: return
         activeJob?.cancel()
         activeJob = viewModelScope.launch {
-            _uiState.update { it.copy(isConfiguring = true, configResult = null, error = null) }
+            _uiState.update { it.copy(isConfiguring = true, configResult = null, testResult = null, error = null, authorizationError = null) }
             try {
                 val result = connector.configure(settings)
                 val liveStatus = connector.status()
@@ -257,15 +304,26 @@ class ConnectorDetailViewModel @Inject constructor(
 
     fun disconnect() {
         val connector = registry.find(uiState.value.connectorId.orEmpty()) ?: return
+        if (uiState.value.isConfiguring) return
+        _uiState.update { it.copy(isConfiguring = true, error = null) }
         viewModelScope.launch {
-            val result = connector.disconnect()
-            val refreshed = connector.status()
-            _uiState.update {
-                it.copy(
-                    status = refreshed,
-                    configResult = result,
-                    testResult = null,
-                )
+            try {
+                val result = connector.disconnect()
+                val refreshed = connector.status()
+                _uiState.update {
+                    it.copy(
+                        status = refreshed,
+                        accountConfigured = refreshed == ConnectorStatus.CONNECTED,
+                        configResult = result,
+                        testResult = null,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update { it.copy(error = "Could not disconnect. Try again.") }
+            } finally {
+                _uiState.update { it.copy(isConfiguring = false) }
             }
         }
     }

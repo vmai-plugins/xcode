@@ -29,6 +29,7 @@ data class GitHubAuthState(
     val username: String? = null,
     val repositories: List<GitHubRepository> = emptyList(),
     val pendingDeviceAuth: GitHubDeviceAuth? = null,
+    val authorizationUrl: String? = null,
     val statusMessage: String? = null,
     val error: VmError? = null,
 )
@@ -94,7 +95,8 @@ class GitHubAuthCoordinator @Inject constructor(
                     isAuthenticating = true,
                     pendingDeviceAuth = null,
                     error = null,
-                    statusMessage = "Opening GitHub OAuth…",
+                    authorizationUrl = null,
+                    statusMessage = "Opening GitHub sign-in…",
                 )
             }
             when (val codeResult = githubClient.requestDeviceCode()) {
@@ -103,7 +105,8 @@ class GitHubAuthCoordinator @Inject constructor(
                     _state.update {
                         it.copy(
                             pendingDeviceAuth = auth,
-                            statusMessage = "Approve authorization in your browser (code ${auth.userCode})…",
+                            authorizationUrl = auth.verificationUrlWithCode,
+                            statusMessage = "Approve authorization in your browser.",
                         )
                     }
                     withContext(mainDispatcher) {
@@ -119,7 +122,8 @@ class GitHubAuthCoordinator @Inject constructor(
                             _state.update {
                                 it.copy(
                                     pendingDeviceAuth = null,
-                                    statusMessage = "Authorize X-Codes in your browser to finish GitHub login…",
+                                    authorizationUrl = authUri,
+                                    statusMessage = "Finish authorization in your browser.",
                                 )
                             }
                             withContext(mainDispatcher) {
@@ -240,6 +244,7 @@ class GitHubAuthCoordinator @Inject constructor(
         scope.launch {
             val cleanedCode = code?.trim().orEmpty()
             if (!errorMessage.isNullOrBlank()) {
+                if (!oauthClient.consumeStateIfValid(state)) return@launch
                 pendingDeepLinkState = null
                 authPollingJob?.cancel()
                 val err = VmError.Network(summary = "GitHub authorization failed", reason = errorMessage)
@@ -256,7 +261,7 @@ class GitHubAuthCoordinator @Inject constructor(
             if (cleanedCode.isNotBlank()) {
                 authPollingJob?.cancel()
                 pendingDeepLinkState = null
-                _state.update { it.copy(isAuthenticating = true, statusMessage = "Completing GitHub OAuth sign-in…") }
+                _state.update { it.copy(isAuthenticating = true, authorizationUrl = null, statusMessage = "Completing GitHub sign-in…") }
                 when (val tokenRes = oauthClient.exchangeCodeForAccessToken(cleanedCode, state)) {
                     is VmResult.Failure -> failSignIn(tokenRes.error)
                     is VmResult.Success -> finalizeGitHubToken(tokenRes.value, onSignedIn ?: pendingOnSignedIn)
@@ -314,11 +319,16 @@ class GitHubAuthCoordinator @Inject constructor(
     fun cancelSignIn() {
         authPollingJob?.cancel()
         authPollingJob = null
+        pendingOnSignedIn = null
+        pendingDeepLinkState = null
+        oauthClient.clearPendingFlow()
         _state.update {
             it.copy(
                 isAuthenticating = false,
                 pendingDeviceAuth = null,
+                authorizationUrl = null,
                 statusMessage = null,
+                error = null,
             )
         }
     }
@@ -456,17 +466,15 @@ class GitHubAuthCoordinator @Inject constructor(
         return GitHubConnectionDiagnostics(checks)
     }
 
+    suspend fun disconnect() {
+        cancelSignIn()
+        githubClient.clearToken()
+        _state.value = GitHubAuthState()
+    }
+
     fun signOut(onComplete: (() -> Unit)? = null) {
-        authPollingJob?.cancel()
-        authPollingJob = null
         scope.launch {
-            githubClient.clearToken()
-            _state.update {
-                GitHubAuthState(
-                    isConnected = false,
-                    statusMessage = "Signed out of GitHub",
-                )
-            }
+            disconnect()
             onComplete?.let { cb ->
                 withContext(mainDispatcher) { cb() }
             }

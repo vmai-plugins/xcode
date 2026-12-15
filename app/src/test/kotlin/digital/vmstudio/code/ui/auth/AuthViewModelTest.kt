@@ -176,7 +176,7 @@ class AuthViewModelTest {
         viewModel.handleGoogleAuthCode("drive-code", "drive.xyz")
 
         coVerify(exactly = 0) { projectHubClient.exchangeGoogleAuthorizationCode(any(), any()) }
-        coVerify(exactly = 1) { preferencesRepository.setGoogleDriveRefreshTokenCredential("drive-cred-1") }
+        coVerify(exactly = 1) { preferencesRepository.setGoogleWorkspaceConnection(null, "drive-cred-1", "user@vmstudio.digital") }
         coVerify(exactly = 0) { preferencesRepository.setUserProfile(any(), any(), any(), any()) }
         coVerify(exactly = 0) { preferencesRepository.setHasSignedIn(true) }
         assertFalse(viewModel.uiState.value.isSignedIn)

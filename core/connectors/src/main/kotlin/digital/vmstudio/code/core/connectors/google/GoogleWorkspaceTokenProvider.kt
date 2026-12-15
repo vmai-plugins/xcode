@@ -3,8 +3,6 @@ package digital.vmstudio.code.core.connectors.google
 import digital.vmstudio.code.core.common.error.VmError
 import digital.vmstudio.code.core.common.preferences.UserPreferencesRepository
 import digital.vmstudio.code.core.common.result.VmResult
-import digital.vmstudio.code.core.security.model.Secret
-import digital.vmstudio.code.core.security.model.SecretType
 import digital.vmstudio.code.core.security.store.SecureCredentialStore
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
@@ -56,28 +54,9 @@ class GoogleWorkspaceTokenProvider @Inject constructor(
                 is VmResult.Failure -> return refreshed
             } ?: return VmResult.Failure(VmError.Authentication(summary = "Google returned an empty access token"))
 
-            val accessSecret = Secret.of(token)
-            val saved = try {
-                credentialStore.put(SecretType.OAUTH_ACCESS_TOKEN, "Google Workspace access token", accessSecret)
-            } finally {
-                accessSecret.wipe()
-            }
-            when (saved) {
-                is VmResult.Success -> {
-                    val previousAccessId = prefs.googleDriveTokenCredentialId
-                    preferencesRepository.setGoogleDriveTokenCredential(saved.value.id)
-                    previousAccessId?.takeIf { it != saved.value.id }?.let { credentialStore.delete(it) }
-                }
-                is VmResult.Failure -> return VmResult.Failure(
-                    VmError.Unexpected(
-                        summary = "Google token refreshed but could not be stored securely",
-                        reason = saved.error.summary,
-                    ),
-                )
-            }
             cachedToken = token
             cachedAtMillis = now
-            cachedCredentialIds = "$refreshId:${preferencesRepository.preferences.first().googleDriveTokenCredentialId}"
+            cachedCredentialIds = credentialIds
             return VmResult.Success(token)
         }
 

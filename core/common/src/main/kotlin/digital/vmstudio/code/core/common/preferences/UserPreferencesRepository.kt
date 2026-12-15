@@ -314,6 +314,7 @@ class UserPreferencesRepository @Inject constructor(
             googleIdToken = this[Keys.GOOGLE_ID_TOKEN],
             googleDriveTokenCredentialId = this[Keys.GOOGLE_DRIVE_TOKEN_CREDENTIAL],
             googleDriveRefreshTokenCredentialId = this[Keys.GOOGLE_DRIVE_REFRESH_TOKEN_CREDENTIAL],
+            googleWorkspaceEmail = this[Keys.GOOGLE_WORKSPACE_EMAIL],
             googleSheetsTokenCredentialId = this[Keys.GOOGLE_SHEETS_TOKEN_CREDENTIAL],
             googleSheetsSpreadsheetId = this[Keys.GOOGLE_SHEETS_SPREADSHEET_ID],
             hubApiKeyCredentialId = this[Keys.HUB_API_KEY_CREDENTIAL],
@@ -356,6 +357,15 @@ class UserPreferencesRepository @Inject constructor(
         it.remove(Keys.USER_NAME)
         it.remove(Keys.USER_AVATAR_URL)
         it.remove(Keys.GOOGLE_ID_TOKEN)
+    }
+
+    suspend fun setGoogleWorkspaceConnection(accessId: String?, refreshId: String?, email: String?) = edit {
+        if (accessId == null) it.remove(Keys.GOOGLE_DRIVE_TOKEN_CREDENTIAL)
+        else it[Keys.GOOGLE_DRIVE_TOKEN_CREDENTIAL] = accessId
+        if (refreshId == null) it.remove(Keys.GOOGLE_DRIVE_REFRESH_TOKEN_CREDENTIAL)
+        else it[Keys.GOOGLE_DRIVE_REFRESH_TOKEN_CREDENTIAL] = refreshId
+        if (email.isNullOrBlank()) it.remove(Keys.GOOGLE_WORKSPACE_EMAIL)
+        else it[Keys.GOOGLE_WORKSPACE_EMAIL] = email
     }
 
     suspend fun setGoogleDriveTokenCredential(id: String?) = edit {
@@ -460,6 +470,7 @@ class UserPreferencesRepository @Inject constructor(
         val HUB_BASE_URL = stringPreferencesKey("hub_base_url")
         val BIOMETRIC_LOCK_ENABLED = booleanPreferencesKey("biometric_lock_enabled")
         val GOOGLE_DRIVE_TOKEN_CREDENTIAL = stringPreferencesKey("google_drive_token_credential")
+        val GOOGLE_WORKSPACE_EMAIL = stringPreferencesKey("google_workspace_email")
         val GOOGLE_DRIVE_REFRESH_TOKEN_CREDENTIAL = stringPreferencesKey("google_drive_refresh_token_credential")
         val GOOGLE_SHEETS_TOKEN_CREDENTIAL = stringPreferencesKey("google_sheets_token_credential")
         val GOOGLE_SHEETS_SPREADSHEET_ID = stringPreferencesKey("google_sheets_spreadsheet_id")

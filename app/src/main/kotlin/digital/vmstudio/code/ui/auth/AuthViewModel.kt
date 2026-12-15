@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import digital.vmstudio.code.core.common.preferences.UserPreferencesRepository
 import digital.vmstudio.code.core.common.result.VmResult
+import digital.vmstudio.code.core.connectors.google.GoogleDriveAuthorization
 import digital.vmstudio.code.core.connectors.google.GoogleDriveOAuthState
 import digital.vmstudio.code.core.git.GitHubAuthCoordinator
 import digital.vmstudio.code.core.git.GitHubAuthState
@@ -225,7 +226,10 @@ class AuthViewModel @Inject constructor(
             else -> "Google authorization failed: ${error.take(120)}"
         }
         if (googleAuthClient.isDriveAuthorizationState(state)) {
-            driveOAuthState.updateStatus(message)
+            val cancelled = googleAuthClient.consumeAuthorizationCodeVerifier(state, isDriveFlow = true)
+            if (cancelled is digital.vmstudio.code.core.common.result.VmResult.Success) {
+                driveOAuthState.update(GoogleDriveAuthorization.Failed(message))
+            }
         } else {
             _uiState.value = _uiState.value.copy(isLoading = false, error = message)
         }
@@ -234,24 +238,23 @@ class AuthViewModel @Inject constructor(
     private fun handleGoogleDriveAuthCode(code: String, state: String?) {
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isLoading = true, error = null)
-            driveOAuthState.updateStatus("Completing Google Workspace authorization…")
+            driveOAuthState.update(GoogleDriveAuthorization.Completing)
             try {
                 when (val result = googleAuthClient.exchangeCodeForWorkspaceSession(code, state)) {
                     is digital.vmstudio.code.core.common.result.VmResult.Success -> {
                         val session = result.value
-                        val tokenSecret = Secret.of(session.refreshToken ?: session.accessToken)
+                        val tokenSecret = Secret.of(session.refreshToken?.takeIf(String::isNotBlank) ?: session.accessToken)
                         try {
-                            val secretType = if (session.refreshToken != null) SecretType.OAUTH_REFRESH_TOKEN else SecretType.OAUTH_ACCESS_TOKEN
+                            val secretType = if (!session.refreshToken.isNullOrBlank()) SecretType.OAUTH_REFRESH_TOKEN else SecretType.OAUTH_ACCESS_TOKEN
                             when (val stored = credentialStore.put(type = secretType, label = "Google Workspace token", secret = tokenSecret)) {
                                 is digital.vmstudio.code.core.common.result.VmResult.Success -> {
                                     val previous = preferencesRepository.preferences.first()
-                                    if (session.refreshToken != null) {
-                                        preferencesRepository.setGoogleDriveRefreshTokenCredential(stored.value.id)
-                                        preferencesRepository.setGoogleDriveTokenCredential(null)
-                                    } else {
-                                        preferencesRepository.setGoogleDriveRefreshTokenCredential(null)
-                                        preferencesRepository.setGoogleDriveTokenCredential(stored.value.id)
-                                    }
+                                    val hasRefresh = !session.refreshToken.isNullOrBlank()
+                                    preferencesRepository.setGoogleWorkspaceConnection(
+                                        accessId = stored.value.id.takeUnless { hasRefresh },
+                                        refreshId = stored.value.id.takeIf { hasRefresh },
+                                        email = session.profile.email.takeUnless { it == "google-user@vmstudio.digital" },
+                                    )
                                     listOfNotNull(
                                         previous.googleDriveRefreshTokenCredentialId,
                                         previous.googleDriveTokenCredentialId,
@@ -261,16 +264,14 @@ class AuthViewModel @Inject constructor(
                                     // Workspace OAuth grants Drive/Sheets access; it does not create
                                     // the separate VM Project Hub session used for account sync.
                                     _uiState.value = _uiState.value.copy(isLoading = false, error = null)
-                                    driveOAuthState.updateStatus("Google sign-in complete. Run Test connection to verify Drive access.")
+                                    driveOAuthState.update(GoogleDriveAuthorization.Idle)
                                 }
                                 is digital.vmstudio.code.core.common.result.VmResult.Failure -> {
                                     _uiState.value = _uiState.value.copy(
                                         isLoading = false,
                                         error = "Google authorization succeeded, but the token could not be stored: ${stored.error.summary}",
                                     )
-                                    driveOAuthState.updateStatus(
-                                        "Google Workspace authorization succeeded, but token storage failed: ${stored.error.summary}",
-                                    )
+                                    driveOAuthState.update(GoogleDriveAuthorization.Failed(stored.error.summary))
                                 }
                             }
                         } finally {
@@ -279,7 +280,7 @@ class AuthViewModel @Inject constructor(
                     }
                     is digital.vmstudio.code.core.common.result.VmResult.Failure -> {
                         _uiState.value = _uiState.value.copy(isLoading = false, error = result.error.summary)
-                        driveOAuthState.updateStatus("Google Workspace connection failed: ${result.error.summary}")
+                        driveOAuthState.update(GoogleDriveAuthorization.Failed(result.error.summary))
                     }
                 }
             } catch (cancellation: CancellationException) {
@@ -290,9 +291,7 @@ class AuthViewModel @Inject constructor(
                     isLoading = false,
                     error = "Google connection failed: ${exception.localizedMessage ?: "Unexpected error"}",
                 )
-                driveOAuthState.updateStatus(
-                    "Google Workspace connection failed: ${exception.localizedMessage ?: "Unexpected error"}",
-                )
+                driveOAuthState.update(GoogleDriveAuthorization.Failed("Google sign-in could not complete. Try again."))
             }
         }
     }

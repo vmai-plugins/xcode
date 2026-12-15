@@ -587,26 +587,6 @@ class VmProjectHubClient @Inject constructor(
             }
         }
 
-        // 4. Auto-save Google Drive Token (webxprodigital@gmail.com)
-        val gdriveToken = creds.googleDriveToken?.trim()?.takeIf { it.isNotBlank() }
-        if (gdriveToken != null) {
-            val secret = Secret.of(gdriveToken)
-            try {
-                val previous = preferencesRepository.preferences.first().googleDriveTokenCredentialId
-                when (val putRes = credentialStore.put(SecretType.OAUTH_ACCESS_TOKEN, "Hub Google Drive Token", secret)) {
-                    is VmResult.Success -> {
-                        preferencesRepository.setGoogleDriveTokenCredential(putRes.value.id)
-                        if (previous != null) {
-                            credentialStore.delete(previous)
-                        }
-                    }
-                    is VmResult.Failure -> {}
-                }
-            } finally {
-                secret.wipe()
-            }
-        }
-
         // Discovery may add a new server but must not repoint a saved server ID.
         val host = creds.vpsHost?.trim()?.takeIf { it.isNotBlank() }
             ?: return@withContext VmResult.Success(creds)

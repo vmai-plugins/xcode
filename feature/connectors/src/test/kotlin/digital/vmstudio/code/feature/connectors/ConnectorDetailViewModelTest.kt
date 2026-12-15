@@ -7,6 +7,12 @@ import digital.vmstudio.code.core.connectors.ConnectorInfo
 import digital.vmstudio.code.core.connectors.ConnectorRegistry
 import digital.vmstudio.code.core.connectors.ConnectorResult
 import digital.vmstudio.code.core.connectors.ConnectorStatus
+import digital.vmstudio.code.core.connectors.google.GoogleDriveAuthorization
+import digital.vmstudio.code.core.connectors.google.GoogleDriveOAuthState
+import digital.vmstudio.code.core.common.preferences.UserPreferences
+import digital.vmstudio.code.core.git.GitHubAuthCoordinator
+import digital.vmstudio.code.core.git.GitHubAuthState
+import kotlinx.coroutines.flow.MutableStateFlow
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
@@ -80,14 +86,59 @@ class ConnectorDetailViewModelTest {
         coEvery { disconnect() } returns ConnectorResult(true, "Disconnected")
     }
 
-    private fun viewModelFor(connector: Connector?): ConnectorDetailViewModel {
+    private fun viewModelFor(
+        connector: Connector?,
+        googleOAuth: GoogleDriveOAuthState = GoogleDriveOAuthState(),
+    ): ConnectorDetailViewModel {
         every { registry.find(any()) } returns connector
         return ConnectorDetailViewModel(
             registry = registry,
-            gitHubAuthCoordinator = mockk(relaxed = true),
+            gitHubAuthCoordinator = mockk<GitHubAuthCoordinator>(relaxed = true) {
+                every { state } returns MutableStateFlow(GitHubAuthState())
+            },
             mcpManager = mockk(relaxed = true),
-            preferencesRepository = mockk(relaxed = true),
+            preferencesRepository = mockk(relaxed = true) {
+                every { preferences } returns MutableStateFlow(UserPreferences())
+            },
+            googleOAuth = googleOAuth,
         ).also { if (connector != null) it.load(connector.info.id) }
+    }
+
+    @Test
+    fun `Google cancellation clears browser state and blocks premature access checks`() = runTest {
+        val conn = connector(id = "google-drive")
+        val oauth = GoogleDriveOAuthState()
+        val vm = viewModelFor(conn, oauth)
+
+        runCurrent()
+        oauth.update(GoogleDriveAuthorization.InBrowser("https://accounts.google.com/"))
+        runCurrent()
+        assertEquals(ConnectorStatus.CONNECTING, vm.uiState.value.status)
+        vm.testConnection()
+        runCurrent()
+        coVerify(exactly = 0) { conn.testConnection() }
+
+        oauth.update(GoogleDriveAuthorization.Failed("Google authorization was cancelled."))
+        runCurrent()
+        assertEquals(ConnectorStatus.NOT_CONFIGURED, vm.uiState.value.status)
+        assertNull(vm.uiState.value.githubVerificationUrl)
+        assertEquals("Google authorization was cancelled.", vm.uiState.value.authorizationError)
+    }
+
+    @Test
+    fun `a GitHub network failure preserves the saved account`() = runTest {
+        val vm = viewModelFor(connector(
+            id = "github",
+            initialStatus = ConnectorStatus.CONNECTED,
+            testResult = ConnectorResult(false, error = "No network connection"),
+        ))
+        runCurrent()
+
+        vm.testConnection()
+        advanceUntilIdle()
+
+        assertTrue(vm.uiState.value.accountConfigured)
+        assertEquals("No network connection", vm.uiState.value.testResult?.error)
     }
 
     @Test

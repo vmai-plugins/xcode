@@ -26,6 +26,7 @@ import digital.vmstudio.code.feature.ai.AgentChatScreen
 import digital.vmstudio.code.feature.ai.AgentConversationsScreen
 import digital.vmstudio.code.feature.tasks.TasksScreen
 import digital.vmstudio.code.feature.files.FilesScreen
+import digital.vmstudio.code.feature.files.ARG_PERSONAL_DRIVE
 import digital.vmstudio.code.feature.files.DriveFilesScreen
 import digital.vmstudio.code.feature.servers.ServerDetailScreen
 import digital.vmstudio.code.feature.servers.ServerEditScreen
@@ -243,6 +244,22 @@ fun VmNavHost(
                 onOpenMenu = onOpenMenu,
                 onOpenDeviceFiles = { navController.navigate(VmDestination.DeviceFiles.route) },
                 onConnectDrive = { navController.navigate(VmDestination.ConnectorDetail.routeFor("google-drive")) },
+                onSignInToHub = { navController.navigate(VmDestination.Auth.route) },
+            )
+        }
+
+        composable(
+            route = VmDestination.PersonalDrive.route,
+            arguments = listOf(navArgument(ARG_PERSONAL_DRIVE) {
+                type = NavType.BoolType
+                defaultValue = true
+            }),
+        ) {
+            DriveFilesScreen(
+                onOpenMenu = onOpenMenu,
+                onNavigateBack = { navController.popBackStack() },
+                onOpenDeviceFiles = { navController.navigate(VmDestination.DeviceFiles.route) },
+                onConnectDrive = { navController.popBackStack() },
                 onSignInToHub = { navController.navigate(VmDestination.Auth.route) },
             )
         }
@@ -494,6 +511,9 @@ fun VmNavHost(
                 onNavigateBack = { navController.popBackStack() },
             ) {
                 digital.vmstudio.code.feature.settings.GitHubSettingsScreen(
+                    onManageConnection = {
+                        navController.navigate(VmDestination.ConnectorDetail.routeFor("github"))
+                    },
                     onImportRepo = { repoUrl, defaultBranch ->
                         navController.navigate(
                             VmDestination.ProjectAdd.routeFor(
@@ -526,6 +546,15 @@ fun VmNavHost(
             digital.vmstudio.code.feature.connectors.ConnectorDetailScreen(
                 connectorId = connectorId,
                 onNavigateBack = { navController.popBackStack() },
+                onOpenWorkspace = {
+                    val destination = if (connectorId == "github") VmDestination.GitHubSettings
+                    else VmDestination.PersonalDrive
+                    if (navController.previousBackStackEntry?.destination?.route == destination.route) {
+                        navController.popBackStack()
+                    } else {
+                        navController.navigate(destination.route)
+                    }
+                },
             )
         }
 

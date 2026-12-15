@@ -28,7 +28,7 @@ class GitHubConnector @Inject constructor(
         id = "github",
         name = "GitHub",
         category = ConnectorCategory.DEV_TOOLS,
-        description = "VS Code-style 1-click OAuth to clone repos, run GitHub Actions, and sync project sources.",
+        description = "Browse repositories and run GitHub Actions from X-Codes.",
         capabilities = setOf(ConnectorCapability.LIST_FILES, ConnectorCapability.READ_FILE, ConnectorCapability.TEST_CONNECTION),
         requiresConfiguration = true,
         configFields = emptyList(),
@@ -59,10 +59,7 @@ class GitHubConnector @Inject constructor(
             openUrl = openUrl,
             onSignedIn = { cachedStatus = ConnectorStatus.CONNECTED },
         )
-        return ConnectorResult(
-            success = true,
-            message = "Approve authorization in your browser (code pre-filled)…",
-        )
+        return ConnectorResult(true)
     }
 
     override suspend fun testConnection(): ConnectorResult {
@@ -89,8 +86,7 @@ class GitHubConnector @Inject constructor(
         ConnectorResult(false, null, "Manual token entry is disabled. Tap 'Continue with GitHub' to sign in via OAuth.")
 
     override suspend fun disconnect(): ConnectorResult {
-        authCoordinator.signOut()
-        githubClient.clearToken()
+        authCoordinator.disconnect()
         cachedStatus = ConnectorStatus.NOT_CONFIGURED
         return ConnectorResult(true, "GitHub disconnected")
     }

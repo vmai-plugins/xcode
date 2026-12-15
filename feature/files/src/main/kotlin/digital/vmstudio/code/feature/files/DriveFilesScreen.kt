@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -33,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -50,6 +52,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
+const val ARG_PERSONAL_DRIVE = "personalDrive"
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DriveFilesScreen(
@@ -57,13 +61,19 @@ fun DriveFilesScreen(
     onOpenDeviceFiles: () -> Unit,
     onConnectDrive: () -> Unit,
     onSignInToHub: () -> Unit,
+    onNavigateBack: (() -> Unit)? = null,
     viewModel: DriveFilesViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
     Scaffold(topBar = {
         TopAppBar(
             title = { Text("Drive Files") },
-            navigationIcon = { IconButton(onClick = onOpenMenu) { Icon(Icons.Default.Menu, "Menu") } },
+            navigationIcon = {
+                IconButton(onClick = onNavigateBack ?: onOpenMenu) {
+                    if (onNavigateBack == null) Icon(Icons.Default.Menu, "Menu")
+                    else Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
+                }
+            },
             actions = { TextButton(onClick = onOpenDeviceFiles) { Text("Device & SSH") } },
         )
     }) { padding ->
@@ -75,7 +85,7 @@ fun DriveFilesScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (viewModel.canGoUp) TextButton(onClick = viewModel::goUp) { Text("Up") }
                 TextButton(onClick = viewModel::refresh) { Text("Refresh") }
-                if (viewModel.personal) TextButton(onClick = onConnectDrive) { Text("Connect Google Drive") }
+                if (viewModel.personal) TextButton(onClick = onConnectDrive) { Text("Google account") }
                 else if (!viewModel.hubSignedIn || viewModel.hubNeedsSignIn) TextButton(onClick = onSignInToHub) { Text("Sign in to X-Brain") }
             }
             Text(viewModel.folderName, style = MaterialTheme.typography.titleMedium)
@@ -115,8 +125,10 @@ class DriveFilesViewModel @Inject constructor(
     private val drive: GoogleDriveClient,
     private val tokens: GoogleWorkspaceTokenProvider,
     preferences: UserPreferencesRepository,
+    savedState: SavedStateHandle,
 ) : ViewModel() {
-    var personal by mutableStateOf(false)
+    private val startsInPersonalDrive = savedState.get<Boolean>(ARG_PERSONAL_DRIVE) == true
+    var personal by mutableStateOf(startsInPersonalDrive)
         private set
     var hubSignedIn by mutableStateOf(false)
         private set
@@ -142,7 +154,9 @@ class DriveFilesViewModel @Inject constructor(
             }
                 .distinctUntilChanged().collect { (hubCredential, _) ->
                     val updatedHubSignIn = hubCredential != null
-                    if (updatedHubSignIn != hubSignedIn || load == null) personal = !updatedHubSignIn
+                    if (!startsInPersonalDrive && (updatedHubSignIn != hubSignedIn || load == null)) {
+                        personal = !updatedHubSignIn
+                    }
                     hubSignedIn = updatedHubSignIn
                     hubNeedsSignIn = false
                     folders = emptyList()

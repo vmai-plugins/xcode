@@ -109,9 +109,15 @@ class GoogleAuthClient @Inject constructor(
 
     fun isDriveAuthorizationState(state: String?): Boolean = state?.startsWith("$DRIVE_FLOW.") == true
 
+    @Synchronized
+    fun cancelDriveAuthorization() {
+        if (prefs.getString(KEY_FLOW, null) == DRIVE_FLOW) clearPendingAuthorization()
+    }
+
     fun consumeAuthorizationCodeVerifier(state: String?, isDriveFlow: Boolean = false): VmResult<String> =
         consumePendingFlow(state, if (isDriveFlow) DRIVE_FLOW else SIGN_IN_FLOW)
 
+    @Synchronized
     private fun buildAuthorizationUri(
         clientId: String,
         scope: String,
@@ -269,6 +275,7 @@ class GoogleAuthClient @Inject constructor(
         }
     }
 
+    @Synchronized
     private fun consumePendingFlow(state: String?, flow: String): VmResult<String> {
         val verifier = activeCodeVerifier ?: prefs.getString(KEY_VERIFIER, null)
         val expectedState = prefs.getString(KEY_STATE, null)
@@ -283,13 +290,17 @@ class GoogleAuthClient @Inject constructor(
                 )
             )
         }
+        clearPendingAuthorization()
+        return VmResult.Success(verifier)
+    }
+
+    private fun clearPendingAuthorization() {
         activeCodeVerifier = null
         prefs.edit()
             .remove(KEY_VERIFIER)
             .remove(KEY_STATE)
             .remove(KEY_FLOW)
             .apply()
-        return VmResult.Success(verifier)
     }
 
     private fun generateCodeVerifier(): String {

@@ -30,6 +30,7 @@ sealed class VmDestination(val route: String) {
      */
     data object Files : VmDestination("files")
     data object DeviceFiles : VmDestination("files/device")
+    data object PersonalDrive : VmDestination("files/personal")
 
     data object Settings : VmDestination("settings")
 

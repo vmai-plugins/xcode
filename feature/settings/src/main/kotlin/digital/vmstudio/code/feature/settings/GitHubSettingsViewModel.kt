@@ -72,6 +72,7 @@ class GitHubSettingsViewModel @Inject constructor(
 
     private val _uiState = MutableStateFlow(GitHubSettingsUiState())
     val uiState: StateFlow<GitHubSettingsUiState> = _uiState.asStateFlow()
+    private var actionsLoad: kotlinx.coroutines.Job? = null
 
     init {
         viewModelScope.launch {
@@ -98,6 +99,8 @@ class GitHubSettingsViewModel @Inject constructor(
                 selectedRepo = repo,
                 selectedRunJobs = emptyList(),
                 selectedRunId = null,
+                workflows = emptyList(),
+                workflowRuns = emptyList(),
                 isAndroidProject = null,
             )
         }
@@ -105,7 +108,9 @@ class GitHubSettingsViewModel @Inject constructor(
     }
 
     fun loadActionsForRepo(repoFullName: String) {
-        viewModelScope.launch {
+        if (_uiState.value.selectedRepo?.fullName != repoFullName) return
+        actionsLoad?.cancel()
+        actionsLoad = viewModelScope.launch {
             _uiState.update { it.copy(isLoadingActions = true, actionsMessage = null) }
             val workflowsResult = github.listWorkflows(repoFullName)
             val runsResult = github.listWorkflowRuns(repoFullName)
@@ -133,13 +138,18 @@ class GitHubSettingsViewModel @Inject constructor(
                     val rootFiles = tree.asSequence()
                         .filter { it.type == "blob" && '/' !in it.path }
                         .map { it.path }
-                    "gradlew" in rootFiles && rootFiles.any {
+                    val hasAndroidManifest = tree.any {
+                        it.type == "blob" && (it.path == "src/main/AndroidManifest.xml" ||
+                            it.path.endsWith("/src/main/AndroidManifest.xml"))
+                    }
+                    hasAndroidManifest && "gradlew" in rootFiles && rootFiles.any {
                         it in setOf("settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts")
                     }
                 }
             }
 
             _uiState.update {
+                if (it.selectedRepo?.fullName != repoFullName) return@update it
                 it.copy(
                     isLoadingActions = false,
                     workflows = workflows,
