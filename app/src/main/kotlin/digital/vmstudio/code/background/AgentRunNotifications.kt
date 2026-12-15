@@ -5,6 +5,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -78,29 +79,30 @@ class AgentRunNotifications @Inject constructor(
         .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
         .build()
 
-    fun notifyFinished(run: BackgroundRun) {
+    fun notifyFinished(serverId: String, run: BackgroundRun) {
         val id = run.id ?: return
         val notification = NotificationCompat.Builder(context, CHANNEL_FINISHED)
             .setSmallIcon(R.drawable.ic_notification_agent)
             .setContentTitle(when (run.outcome) {
-                BackgroundRunOutcome.FAILED, BackgroundRunOutcome.CRASHED -> "Agent task failed"
+                BackgroundRunOutcome.FAILED -> "Agent task failed"
+                BackgroundRunOutcome.CRASHED -> "Agent task crashed"
                 BackgroundRunOutcome.STOPPED -> "Agent task stopped"
                 BackgroundRunOutcome.SUCCEEDED -> "Agent task completed"
                 else -> "Agent task ended"
             })
             .setContentText(run.name ?: id)
             .setStyle(NotificationCompat.BigTextStyle().bigText(run.name ?: id))
-            .setContentIntent(openApp())
+            .setContentIntent(openApp(RunTimelineTarget.create(serverId, id)))
             .setAutoCancel(true)
             .build()
-        post(id.hashCode(), notification)
+        post("$serverId/$id", notification)
     }
 
     /**
      * A blocked run gets its own wording because it is not finished and will not
      * finish: something on the server, typically an expired login, needs the user.
      */
-    fun notifyBlocked(run: BackgroundRun) {
+    fun notifyBlocked(serverId: String, run: BackgroundRun) {
         val id = run.id ?: return
         val notification = NotificationCompat.Builder(context, CHANNEL_FINISHED)
             .setSmallIcon(R.drawable.ic_notification_agent)
@@ -108,14 +110,14 @@ class AgentRunNotifications @Inject constructor(
             .setContentText(run.name ?: id)
             .setStyle(
                 NotificationCompat.BigTextStyle().bigText(
-                    "${run.name ?: id}\n\nIt is waiting on the server — often a expired " +
+                    "${run.name ?: id}\n\nIt is waiting on the server — often an expired " +
                         "sign-in. Open the run to see its output.",
                 ),
             )
-            .setContentIntent(openApp())
+            .setContentIntent(openApp(RunTimelineTarget.create(serverId, id)))
             .setAutoCancel(true)
             .build()
-        post(id.hashCode(), notification)
+        post("$serverId/$id", notification)
     }
 
     /**
@@ -125,21 +127,26 @@ class AgentRunNotifications @Inject constructor(
      * throws. The run itself is unaffected, so this fails quietly rather than
      * breaking a task the user did want.
      */
-    private fun post(id: Int, notification: android.app.Notification) {
+    private fun post(tag: String, notification: android.app.Notification) {
         if (!manager.areNotificationsEnabled()) return
-        runCatching { manager.notify(id, notification) }
+        runCatching { manager.notify(tag, RUN_NOTIFICATION_ID, notification) }
     }
 
-    private fun openApp(): PendingIntent = PendingIntent.getActivity(
+    private fun openApp(target: RunTimelineTarget? = null): PendingIntent = PendingIntent.getActivity(
         context,
         0,
         Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            if (target != null) {
+                action = RunTimelineTarget.ACTION
+                data = Uri.parse(target.uri)
+            }
         },
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 
     companion object {
+        private const val RUN_NOTIFICATION_ID = 4202
         const val CHANNEL_PROGRESS = "agent_runs_progress"
         const val CHANNEL_FINISHED = "agent_runs_finished"
         const val FOREGROUND_NOTIFICATION_ID = 4201

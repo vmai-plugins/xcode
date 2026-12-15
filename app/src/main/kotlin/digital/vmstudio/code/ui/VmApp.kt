@@ -81,6 +81,7 @@ import digital.vmstudio.code.feature.ai.ConversationMenu
 import digital.vmstudio.code.feature.ai.ConversationSummary
 import digital.vmstudio.code.navigation.VmDestination
 import digital.vmstudio.code.navigation.VmNavHost
+import digital.vmstudio.code.background.RunTimelineTarget
 import digital.vmstudio.code.navigation.navigateToNewChat
 import kotlinx.coroutines.launch
 
@@ -107,6 +108,8 @@ fun VmApp(
     appViewModel: VmAppViewModel = hiltViewModel(),
     openHubTasks: Boolean = false,
     onHubTasksOpened: () -> Unit = {},
+    pendingRunTimeline: RunTimelineTarget? = null,
+    onRunTimelineOpened: () -> Unit = {},
 ) {
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
@@ -120,6 +123,17 @@ fun VmApp(
             }
             onHubTasksOpened()
         }
+    }
+
+    androidx.compose.runtime.LaunchedEffect(pendingRunTimeline, currentRoute) {
+        val target = pendingRunTimeline ?: return@LaunchedEffect
+        if (currentRoute == null || currentRoute == VmDestination.NewChat.route) return@LaunchedEffect
+        val args = backStackEntry?.arguments
+        val sameRun = currentRoute == VmDestination.RunTimeline.ROUTE_PATTERN &&
+            args?.getString(VmDestination.RunTimeline.ARG_SERVER_ID) == target.serverId &&
+            args?.getString(VmDestination.RunTimeline.ARG_RUN_ID) == target.runId
+        if (!sameRun) navController.navigate(VmDestination.RunTimeline.routeFor(target))
+        onRunTimelineOpened()
     }
 
     val conversations by conversationsViewModel.uiState.collectAsStateWithLifecycle()

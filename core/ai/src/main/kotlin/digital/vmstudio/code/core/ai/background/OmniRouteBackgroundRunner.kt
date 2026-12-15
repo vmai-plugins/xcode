@@ -149,8 +149,14 @@ class OmniRouteBackgroundRunner @Inject constructor(
         }
     }
 
-    suspend fun logs(serverId: String, runId: String): VmResult<String> =
-        withContext(ioDispatcher) { execute(serverId, "$RUNNER logs ${quote(runId)}") }
+    suspend fun logs(serverId: String, runId: String): VmResult<String> = withContext(ioDispatcher) {
+        val id = quote(runId)
+        execute(
+            serverId,
+            "test -d ~/.xcodes/runs/$id && $RUNNER logs $id",
+            failureSummary = "The VPS run timeline is unavailable",
+        )
+    }
 
     suspend fun stop(serverId: String, runId: String): VmResult<Unit> =
         withContext(ioDispatcher) { execute(serverId, "$RUNNER stop ${quote(runId)}").map() }
@@ -229,7 +235,11 @@ class OmniRouteBackgroundRunner @Inject constructor(
             "if command -v setsid >/dev/null; then setsid nohup $run & else nohup $run & fi; echo started"
     }
 
-    private suspend fun execute(serverId: String, command: String): VmResult<String> =
+    private suspend fun execute(
+        serverId: String,
+        command: String,
+        failureSummary: String = "The server refused to start the run",
+    ): VmResult<String> =
         run {
             when (val result = commandGuard.run(serverId, command, CommandLimits.QUICK, requestedByAgent = true)) {
                 is VmResult.Failure -> result
@@ -241,7 +251,7 @@ class OmniRouteBackgroundRunner @Inject constructor(
                 } else {
                     VmResult.Failure(
                         VmError.Command(
-                            summary = "The server refused to start the run",
+                            summary = failureSummary,
                             reason = result.value.combinedOutput().trim().take(MAX_ERROR_CHARS)
                                 .ifBlank { "Exit code ${result.value.exitCode}" },
                         ),

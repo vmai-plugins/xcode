@@ -1,5 +1,7 @@
 package digital.vmstudio.code.navigation
 
+import digital.vmstudio.code.background.RunTimelineTarget
+
 /**
  * Every screen the app can navigate to.
  *
@@ -80,6 +82,15 @@ sealed class VmDestination(val route: String) {
             const val ROUTE_PATTERN = "agent/conversations/{$ARG_CONVERSATION_ID}?$ARG_SHOW_RUN={$ARG_SHOW_RUN}"
             fun routeFor(conversationId: String, showRun: Boolean = false) =
                 "agent/conversations/$conversationId" + if (showRun) "?$ARG_SHOW_RUN=true" else ""
+        }
+    }
+
+    data class RunTimeline(val target: RunTimelineTarget) : VmDestination(routeFor(target)) {
+        companion object {
+            const val ARG_SERVER_ID = "serverId"
+            const val ARG_RUN_ID = "runId"
+            const val ROUTE_PATTERN = "runs/{$ARG_SERVER_ID}/{$ARG_RUN_ID}"
+            fun routeFor(target: RunTimelineTarget) = "runs/${target.serverId}/${target.runId}"
         }
     }
 

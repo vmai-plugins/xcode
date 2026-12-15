@@ -19,6 +19,7 @@ import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.navArgument
+import digital.vmstudio.code.background.RunTimelineScreen
 import digital.vmstudio.code.background.rememberAgentRunWatchStarter
 import digital.vmstudio.code.feature.ai.AgentChatScreen
 import digital.vmstudio.code.feature.ai.AgentConversationsScreen
@@ -103,6 +104,16 @@ fun VmNavHost(
             ActivityTimelineScreen(
                 onNavigateBack = { navController.popBackStack() },
             )
+        }
+
+        composable(
+            route = VmDestination.RunTimeline.ROUTE_PATTERN,
+            arguments = listOf(
+                navArgument(VmDestination.RunTimeline.ARG_SERVER_ID) { type = NavType.StringType },
+                navArgument(VmDestination.RunTimeline.ARG_RUN_ID) { type = NavType.StringType },
+            ),
+        ) {
+            RunTimelineScreen(onNavigateBack = { navController.popBackStack() })
         }
 
         composable(VmDestination.NewChat.route) {

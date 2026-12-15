@@ -124,7 +124,14 @@ class BackgroundAgentRunner @Inject constructor(
             run {
                 when (val result = commandGuard.run(serverId, command, CommandLimits.QUICK, requestedByAgent = true)) {
                     is VmResult.Failure -> result
-                    is VmResult.Success -> VmResult.Success(render(result.value.combinedOutput()))
+                    is VmResult.Success -> if (result.value.isSuccess) {
+                        VmResult.Success(render(result.value.combinedOutput()))
+                    } else {
+                        VmResult.Failure(VmError.Command(
+                            summary = "The VPS run timeline is unavailable",
+                            exitCode = result.value.exitCode,
+                        ))
+                    }
                 }
             }
         }
