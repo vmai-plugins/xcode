@@ -19,6 +19,7 @@ import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.navArgument
+import digital.vmstudio.code.background.RunInboxScreen
 import digital.vmstudio.code.background.RunTimelineScreen
 import digital.vmstudio.code.background.rememberAgentRunWatchStarter
 import digital.vmstudio.code.feature.ai.AgentChatScreen
@@ -103,6 +104,14 @@ fun VmNavHost(
         composable(VmDestination.ActivityTimeline.route) {
             ActivityTimelineScreen(
                 onNavigateBack = { navController.popBackStack() },
+            )
+        }
+
+        composable(VmDestination.RunInbox.route) {
+            RunInboxScreen(
+                isOnline = isOnline,
+                onNavigateBack = { navController.popBackStack() },
+                onOpenTimeline = { target -> navController.navigate(VmDestination.RunTimeline.routeFor(target)) },
             )
         }
 
@@ -365,6 +374,7 @@ fun VmNavHost(
                 onOpenConnectors = { navController.navigate(VmDestination.Connectors.route) },
                 onOpenSettings = { navController.navigate(VmDestination.Settings.route) },
                 onOpenTasks = { navController.navigate(VmDestination.Tasks.route) },
+                onOpenRunInbox = { navController.navigate(VmDestination.RunInbox.route) },
                 onOpenMenu = onOpenMenu,
             )
         }

@@ -33,6 +33,7 @@ data class BackgroundRun(
     val workspaceBranch: String? = null,
     val result: String? = null,
     val conversationId: String? = null,
+    val finishedAtMillis: Long? = null,
 ) {
     /** Only a detached run can be stopped, removed or polled by short id. */
     val isBackground: Boolean get() = kind == BackgroundRunKind.BACKGROUND && id != null
@@ -113,5 +114,6 @@ object BackgroundRunParser {
         workspaceBranch = jsonString("workspaceBranch"),
         result = jsonString("result"),
         conversationId = jsonString("conversationId")?.takeIf { it.isNotBlank() },
+        finishedAtMillis = jsonLong("finishedAt")?.takeIf { it > 0 },
     )
 }

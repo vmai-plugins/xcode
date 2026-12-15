@@ -42,7 +42,7 @@ data class WatchResult(
 @Singleton
 class AgentRunWatcher @Inject constructor(
     @ApplicationContext private val context: Context,
-    private val runner: BackgroundAgentRunner,
+    private val inbox: RunInboxStore,
 ) {
 
     private val store = context.agentRunStore
@@ -55,7 +55,7 @@ class AgentRunWatcher @Inject constructor(
      * notifications for runs that are still going.
      */
     suspend fun poll(serverId: String): WatchResult {
-        val runs = when (val result = runner.list(serverId)) {
+        val runs = when (val result = inbox.inspect(serverId)) {
             is VmResult.Success -> result.value.filter { it.isBackground }
             is VmResult.Failure ->
                 return WatchResult(emptyList(), emptyList(), emptyList(), unreachable = true)
@@ -105,7 +105,7 @@ class AgentRunWatcher @Inject constructor(
      * they enabled this.
      */
     suspend fun baseline(serverId: String) {
-        val runs = when (val result = runner.list(serverId)) {
+        val runs = when (val result = inbox.inspect(serverId)) {
             is VmResult.Success -> result.value
             is VmResult.Failure -> return
         }

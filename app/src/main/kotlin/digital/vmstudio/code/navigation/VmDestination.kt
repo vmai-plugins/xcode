@@ -188,6 +188,8 @@ sealed class VmDestination(val route: String) {
 
     data object Tasks : VmDestination("tasks")
 
+    data object RunInbox : VmDestination("runs")
+
     data object Connectors : VmDestination("connectors")
 
     data class ConnectorDetail(val connectorId: String) : VmDestination(routeFor(connectorId)) {

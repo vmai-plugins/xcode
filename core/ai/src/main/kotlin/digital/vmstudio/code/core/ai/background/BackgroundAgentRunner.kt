@@ -87,7 +87,7 @@ class BackgroundAgentRunner @Inject constructor(
             when (val result = commandGuard.run(serverId, command, CommandLimits.QUICK, requestedByAgent = true)) {
                 is VmResult.Failure -> result
                 is VmResult.Success ->
-                    VmResult.Success(BackgroundRunParser.parse(result.value.combinedOutput()))
+                    VmResult.Success(BackgroundRunParser.parse(result.value.stdout))
             }
         }
         // Server-side OmniRoute runs are listed alongside, so the chat panel and the

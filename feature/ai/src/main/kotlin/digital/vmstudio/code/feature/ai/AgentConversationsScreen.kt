@@ -68,6 +68,7 @@ fun AgentConversationsScreen(
     onOpenRun: (String) -> Unit = onOpenConversation,
     modifier: Modifier = Modifier,
     onOpenTasks: () -> Unit = {},
+    onOpenRunInbox: () -> Unit = {},
     onOpenMenu: (() -> Unit)? = null,
     onNewProjectChat: (String, String) -> Unit,
     onOpenProjects: () -> Unit,
@@ -125,6 +126,7 @@ fun AgentConversationsScreen(
                                 "Targets" to onOpenServers,
                                 "Connectors" to onOpenConnectors,
                                 "Settings" to onOpenSettings,
+                                "Run inbox" to onOpenRunInbox,
                                 "Run history" to onOpenTasks,
                                 "Sync chats" to viewModel::syncWithHub,
                             ).forEach { (label, action) ->
