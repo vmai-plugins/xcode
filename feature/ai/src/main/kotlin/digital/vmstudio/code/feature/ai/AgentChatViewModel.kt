@@ -854,21 +854,20 @@ class AgentChatViewModel @Inject constructor(
     }
 
     /** Pulls a detached run's output into the transcript as rendered text. */
-    fun backgroundLogs(runId: String) {
+    suspend fun backgroundLogs(runId: String): VmResult<String> {
         val state = _uiState.value
-        val server = state.serverId ?: return
-        if (state.backgroundRuns.none { it.id == runId }) return
-        viewModelScope.launch {
-            when (val result = backgroundRunner.logs(server, runId)) {
-                is VmResult.Success -> if (isShowingWorkspace(state)) append(
-                    TranscriptItem.Diagnostic(
-                        id = nextId(),
-                        text = result.value.ifBlank { "No output yet from $runId." },
-                        isStderr = false,
-                    ),
-                )
-                is VmResult.Failure -> _uiState.update { it.copy(error = result.error) }
-            }
+        val server = state.serverId
+        if (server == null || state.backgroundRuns.none { it.id == runId }) {
+            return VmResult.Failure(VmError.NotFound("Run is unavailable in this workspace"))
+        }
+
+        val result = backgroundRunner.logs(server, runId)
+        if (!isShowingWorkspace(state)) {
+            return VmResult.Failure(VmError.NotFound("The run belongs to a different workspace"))
+        }
+        return when (result) {
+            is VmResult.Success -> VmResult.Success(SecretRedactor.redact(result.value))
+            is VmResult.Failure -> result
         }
     }
 

@@ -69,7 +69,7 @@ class AgentRunWatcher @Inject constructor(
         // anything else, because its completion could never be announced.
         val announcedFinished = announcedIds(ANNOUNCED_FINISHED)
         val announcedBlocked = announcedIds(ANNOUNCED_BLOCKED)
-        val finished = runs.filter { !it.isRunning && !it.isBlocked && it.id !in announcedFinished }
+        val finished = runs.filter { it.isFinished && it.id !in announcedFinished }
         val blocked = runs.filter { it.isBlocked && it.id !in announcedBlocked }
         val running = runs.filter { it.isRunning }
 
@@ -109,7 +109,7 @@ class AgentRunWatcher @Inject constructor(
             is VmResult.Failure -> return
         }
         markAnnounced(
-            finishedIds = runs.filter { !it.isRunning && !it.isBlocked }.mapNotNull { it.id },
+            finishedIds = runs.filter { it.isFinished }.mapNotNull { it.id },
             blockedIds = runs.filter { it.isBlocked }.mapNotNull { it.id },
         )
     }

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -43,6 +44,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,7 +58,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import digital.vmstudio.code.core.ai.background.BackgroundRun
+import digital.vmstudio.code.core.ai.background.BackgroundRunOutcome
 import digital.vmstudio.code.core.ui.component.VmButton
+import digital.vmstudio.code.core.common.result.VmResult
 import digital.vmstudio.code.core.ui.component.VmButtonStyle
 import digital.vmstudio.code.core.ui.component.VmDialog
 import digital.vmstudio.code.core.ui.theme.VmTheme
@@ -434,12 +438,18 @@ internal fun ChatRunPanel(
     onReview: (() -> Unit)?,
     onVerify: (() -> Unit)?,
     onChangeBranch: ((String) -> Unit)?,
-    onOpenLogs: (String) -> Unit,
+    loadLogs: suspend (String) -> VmResult<String>,
     onStop: (String) -> Unit,
     onRefresh: () -> Unit,
 ) {
     var editingBranch by remember { mutableStateOf(false) }
     var branchInput by remember(branch) { mutableStateOf(branch.orEmpty()) }
+    var openLogsId by remember(target, folder, branch) { mutableStateOf<String?>(null) }
+    var logRetry by remember { mutableStateOf(0) }
+    var logs by remember(openLogsId, logRetry) { mutableStateOf<VmResult<String>?>(null) }
+    LaunchedEffect(openLogsId, logRetry) {
+        openLogsId?.let { logs = loadLogs(it) }
+    }
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 12.dp),
@@ -476,12 +486,15 @@ internal fun ChatRunPanel(
                 }
                 runs.forEach { run ->
                     val id = run.id ?: return@forEach
-                    val runStatus = when {
-                        run.isBlocked -> "Blocked"
-                        run.result == "failed" -> "Failed"
-                        run.result == "stopped" -> "Stopped"
-                        run.isRunning -> "Running"
-                        else -> "Completed"
+                    val runStatus = when (run.outcome) {
+                        BackgroundRunOutcome.BLOCKED -> "Needs attention"
+                        BackgroundRunOutcome.FAILED -> "Failed"
+                        BackgroundRunOutcome.CRASHED -> "Crashed"
+                        BackgroundRunOutcome.STOPPED -> "Stopped"
+                        BackgroundRunOutcome.RUNNING -> "Running"
+                        BackgroundRunOutcome.SUCCEEDED -> "Completed"
+                        BackgroundRunOutcome.ENDED -> "Ended · result unavailable"
+                        BackgroundRunOutcome.UNKNOWN -> "Status unavailable"
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
@@ -491,9 +504,26 @@ internal fun ChatRunPanel(
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         }
-                        TextButton(onClick = { onOpenLogs(id) }) { Text("Logs") }
+                        TextButton(onClick = { openLogsId = if (openLogsId == id) null else id }) {
+                            Text(if (openLogsId == id) "Hide logs" else "Logs")
+                        }
                         if (run.isRunning || run.isBlocked) {
                             IconButton(onClick = { onStop(id) }) { Icon(Icons.Default.Stop, "Stop run") }
+                        }
+                    }
+                    if (openLogsId == id) {
+                        when (val result = logs) {
+                            null -> Text("Loading logs…", style = MaterialTheme.typography.bodySmall)
+                            is VmResult.Success -> SelectionContainer {
+                                Text(
+                                    result.value.ifBlank { "No output yet." },
+                                    style = VmTheme.code.mono,
+                                )
+                            }
+                            is VmResult.Failure -> {
+                                Text(result.error.summary, color = MaterialTheme.colorScheme.error)
+                                TextButton(onClick = { logRetry++ }) { Text("Retry logs") }
+                            }
                         }
                     }
                 }

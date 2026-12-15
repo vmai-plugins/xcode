@@ -9,6 +9,8 @@ import kotlinx.serialization.json.JsonObject
 /** Whether a session is one the user is attached to, or one running detached. */
 enum class BackgroundRunKind { INTERACTIVE, BACKGROUND, UNKNOWN }
 
+enum class BackgroundRunOutcome { RUNNING, BLOCKED, SUCCEEDED, FAILED, CRASHED, STOPPED, ENDED, UNKNOWN }
+
 /**
  * A Claude Code session on the server, as `claude agents --json` reports it.
  *
@@ -34,18 +36,25 @@ data class BackgroundRun(
     /** Only a detached run can be stopped, removed or polled by short id. */
     val isBackground: Boolean get() = kind == BackgroundRunKind.BACKGROUND && id != null
 
-    /**
-     * Whether the run is waiting on something it cannot resolve by itself.
-     *
-     * Observed against a real server: a run whose login had expired sat at
-     * `state: "blocked"` indefinitely rather than failing, which from the app's side
-     * is indistinguishable from slow work unless it is surfaced.
-     */
-    val isBlocked: Boolean get() = state.equals("blocked", ignoreCase = true)
+    val outcome: BackgroundRunOutcome
+        get() = when (result?.trim()?.lowercase()) {
+            "failed", "error" -> BackgroundRunOutcome.FAILED
+            "crashed" -> BackgroundRunOutcome.CRASHED
+            "stopped", "cancelled", "canceled" -> BackgroundRunOutcome.STOPPED
+            "completed", "success" -> BackgroundRunOutcome.SUCCEEDED
+            else -> when {
+                state.equals("blocked", ignoreCase = true) -> BackgroundRunOutcome.BLOCKED
+                state.equals("exited", ignoreCase = true) || status.equals("done", ignoreCase = true) ->
+                    BackgroundRunOutcome.ENDED
+                status.equals("running", ignoreCase = true) || state.equals("working", ignoreCase = true) ->
+                    BackgroundRunOutcome.RUNNING
+                else -> BackgroundRunOutcome.UNKNOWN
+            }
+        }
 
-    val isRunning: Boolean
-        get() = !isBlocked && !status.equals("done", ignoreCase = true) &&
-            !state.equals("exited", ignoreCase = true)
+    val isBlocked: Boolean get() = outcome == BackgroundRunOutcome.BLOCKED
+    val isRunning: Boolean get() = outcome == BackgroundRunOutcome.RUNNING
+    val isFinished: Boolean get() = !isRunning && !isBlocked && outcome != BackgroundRunOutcome.UNKNOWN
 }
 
 /**

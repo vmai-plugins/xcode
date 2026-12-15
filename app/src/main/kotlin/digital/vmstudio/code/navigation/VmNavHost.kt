@@ -344,6 +344,7 @@ fun VmNavHost(
                         launchSingleTop = true
                     }
                 },
+                onOpenRun = { id -> navController.navigate(VmDestination.AgentConversation.routeFor(id, showRun = true)) },
                 onNewConversation = { navigateToNewChat(navController) },
                 onNewProjectChat = { serverId, path ->
                     navController.navigate(VmDestination.ServerAgent.routeFor(serverId, path))
@@ -363,10 +364,14 @@ fun VmNavHost(
                 navArgument(VmDestination.AgentConversation.ARG_CONVERSATION_ID) {
                     type = NavType.StringType
                 },
+                navArgument(VmDestination.AgentConversation.ARG_SHOW_RUN) {
+                    type = NavType.BoolType
+                    defaultValue = false
+                },
             ),
-        ) {
+        ) { entry ->
             // A reopened chat gets the same Files and diff buttons as a new one.
-            AgentChat(navController, onOpenMenu, startWatchingRuns)
+            AgentChat(navController, onOpenMenu, startWatchingRuns, entry.arguments?.getBoolean(VmDestination.AgentConversation.ARG_SHOW_RUN) == true)
         }
 
         composable(VmDestination.GeneralChat.route) { backStackEntry ->
@@ -536,8 +541,10 @@ private fun AgentChat(
     navController: NavHostController,
     onOpenMenu: () -> Unit,
     startWatchingRuns: (String) -> Unit,
+    openRunDetails: Boolean = false,
 ) {
     AgentChatScreen(
+        openRunDetails = openRunDetails,
         onNavigateBack = { navController.popBackStack() },
         onOpenMenu = onOpenMenu,
         onOpenSettings = { navController.navigate(VmDestination.Settings.route) },

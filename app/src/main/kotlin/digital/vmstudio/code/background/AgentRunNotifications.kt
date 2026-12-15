@@ -12,6 +12,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import digital.vmstudio.code.MainActivity
 import digital.vmstudio.code.R
 import digital.vmstudio.code.core.ai.background.BackgroundRun
+import digital.vmstudio.code.core.ai.background.BackgroundRunOutcome
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -81,7 +82,12 @@ class AgentRunNotifications @Inject constructor(
         val id = run.id ?: return
         val notification = NotificationCompat.Builder(context, CHANNEL_FINISHED)
             .setSmallIcon(R.drawable.ic_notification_agent)
-            .setContentTitle("Agent task finished")
+            .setContentTitle(when (run.outcome) {
+                BackgroundRunOutcome.FAILED, BackgroundRunOutcome.CRASHED -> "Agent task failed"
+                BackgroundRunOutcome.STOPPED -> "Agent task stopped"
+                BackgroundRunOutcome.SUCCEEDED -> "Agent task completed"
+                else -> "Agent task ended"
+            })
             .setContentText(run.name ?: id)
             .setStyle(NotificationCompat.BigTextStyle().bigText(run.name ?: id))
             .setContentIntent(openApp())

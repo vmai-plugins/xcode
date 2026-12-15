@@ -32,6 +32,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.Alignment
@@ -111,6 +112,7 @@ fun AgentChatScreen(
     onAddNewProject: (() -> Unit)? = null,
     onOpenChatHistory: (() -> Unit)? = null,
     onOpenBrowser: ((String) -> Unit)? = null,
+    openRunDetails: Boolean = false,
     viewModel: AgentChatViewModel = hiltViewModel(),
     conversationsViewModel: AgentConversationsViewModel = hiltViewModel(),
 ) {
@@ -299,7 +301,7 @@ fun AgentChatScreen(
             .toList()
     }
     var showArtifactsSheet by remember { mutableStateOf(false) }
-    var showRunPanel by remember { mutableStateOf(false) }
+    var showRunPanel by rememberSaveable { mutableStateOf(openRunDetails) }
     val reviewCommands = remember(state.transcript) {
         state.transcript.drop(state.transcript.indexOfLast { it is TranscriptItem.UserPrompt } + 1)
             .filterIsInstance<TranscriptItem.ToolCall>()
@@ -316,10 +318,10 @@ fun AgentChatScreen(
         latestRunResult is TranscriptItem.Failure ||
             (latestRunResult as? TranscriptItem.RunSummary)?.isError == true -> "Run failed"
         latestRunResult is TranscriptItem.RunSummary -> "Completed"
-        else -> null
+        else -> currentChat?.runStatus
     }
 
-    if (showRunPanel) {
+    if (showRunPanel && !state.isRestoringWorkspace) {
         val canVerify = canVerifySftpWorkspace(state.serverId, state.workingDirectory) && !state.isRunning &&
             !state.isRunningVerification
         ChatRunPanel(
@@ -349,10 +351,7 @@ fun AgentChatScreen(
                     showRunPanel = false
                 }
             },
-            onOpenLogs = { id ->
-                showRunPanel = false
-                viewModel.backgroundLogs(id)
-            },
+            loadLogs = viewModel::backgroundLogs,
             onStop = viewModel::stopBackgroundRun,
             onRefresh = viewModel::refreshBackgroundRuns,
         )

@@ -5,6 +5,9 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import digital.vmstudio.code.core.ai.execution.AgentExecutionCoordinator
 import digital.vmstudio.code.core.ai.repository.AgentConversationRepository
+import digital.vmstudio.code.core.ai.repository.AgentTaskRepository
+import digital.vmstudio.code.core.ai.repository.TaskRunStatus
+import digital.vmstudio.code.core.ai.omniroute.agent.ToolApprovalGate
 import digital.vmstudio.code.core.common.error.VmError
 import digital.vmstudio.code.core.common.result.VmResult
 import digital.vmstudio.code.core.project.ProjectRepository
@@ -30,6 +33,8 @@ data class ConversationSummary(
     val isResumable: Boolean,
     val isRunning: Boolean = false,
     val projectName: String? = null,
+    val workspaceBranch: String? = null,
+    val runStatus: String? = null,
 )
 
 data class AgentConversationsUiState(
@@ -53,6 +58,8 @@ class AgentConversationsViewModel @Inject constructor(
     private val projectHubClient: digital.vmstudio.code.core.project.VmProjectHubClient,
     private val userPreferences: digital.vmstudio.code.core.common.preferences.UserPreferencesRepository,
     private val executionCoordinator: AgentExecutionCoordinator,
+    tasks: AgentTaskRepository,
+    approvals: ToolApprovalGate,
     projects: ProjectRepository,
     servers: ServerRepository,
 ) : ViewModel() {
@@ -65,13 +72,32 @@ class AgentConversationsViewModel @Inject constructor(
 
     val uiState: StateFlow<AgentConversationsUiState> = combine(
         conversations.observeConversations(),
-        executionCoordinator.runningConversations,
+        combine(executionCoordinator.runningConversations, approvals.pending, tasks.observeAll(), ::Triple),
         userPreferences.preferences.map { it.chatColors },
         error,
         combine(projects.observeAll(), servers.servers, ::Pair),
-    ) { list, runningSet, colors, currentError, (savedProjects, savedServers) ->
+    ) { list, (runningSet, pending, taskHistory), colors, currentError, (savedProjects, savedServers) ->
         val projectNames = savedProjects.associate { (it.serverId to it.remotePath) to it.name }
+        val latestTasks = taskHistory.asSequence()
+            .filter { it.conversationId != null }
+            .sortedByDescending { it.createdAtMillis }
+            .distinctBy { it.conversationId }
+            .associateBy { it.conversationId }
         val summaries = list.map { conversation ->
+            val running = conversation.id in runningSet
+            val needsApproval = running && executionCoordinator.getActiveRunSnapshot(conversation.id)
+                ?.runningTools.orEmpty().any { it.toolUseId in pending || "tool-${it.toolUseId}" in pending }
+            val runStatus = when {
+                needsApproval -> "Needs approval"
+                running -> "Running"
+                else -> when (latestTasks[conversation.id]?.status) {
+                    TaskRunStatus.COMPLETED -> "Completed"
+                    TaskRunStatus.FAILED -> "Failed"
+                    TaskRunStatus.CANCELLED -> "Stopped"
+                    TaskRunStatus.RUNNING -> "Interrupted"
+                    null -> null
+                }
+            }
             ConversationSummary(
                 id = conversation.id,
                 title = conversation.title,
@@ -80,7 +106,9 @@ class AgentConversationsViewModel @Inject constructor(
                 updatedAtMillis = conversation.updatedAtMillis,
                 totalTokens = conversation.promptTokens + conversation.completionTokens,
                 isResumable = conversation.isResumable,
-                isRunning = conversation.id in runningSet,
+                isRunning = running,
+                workspaceBranch = conversation.workspaceBranch,
+                runStatus = runStatus,
                 projectName = projectNames[conversation.serverId to conversation.workingDirectory],
             )
         }

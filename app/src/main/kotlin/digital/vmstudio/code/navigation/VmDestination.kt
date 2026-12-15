@@ -76,8 +76,10 @@ sealed class VmDestination(val route: String) {
         VmDestination(routeFor(conversationId)) {
         companion object {
             const val ARG_CONVERSATION_ID = "conversationId"
-            const val ROUTE_PATTERN = "agent/conversations/{$ARG_CONVERSATION_ID}"
-            fun routeFor(conversationId: String) = "agent/conversations/$conversationId"
+            const val ARG_SHOW_RUN = "showRun"
+            const val ROUTE_PATTERN = "agent/conversations/{$ARG_CONVERSATION_ID}?$ARG_SHOW_RUN={$ARG_SHOW_RUN}"
+            fun routeFor(conversationId: String, showRun: Boolean = false) =
+                "agent/conversations/$conversationId" + if (showRun) "?$ARG_SHOW_RUN=true" else ""
         }
     }
 
