@@ -302,6 +302,7 @@ fun AgentChatScreen(
     }
     var showArtifactsSheet by remember { mutableStateOf(false) }
     var showRunPanel by rememberSaveable { mutableStateOf(openRunDetails) }
+    var timelineRunId by rememberSaveable { mutableStateOf<String?>(null) }
     val reviewCommands = remember(state.transcript) {
         state.transcript.drop(state.transcript.indexOfLast { it is TranscriptItem.UserPrompt } + 1)
             .filterIsInstance<TranscriptItem.ToolCall>()
@@ -322,8 +323,8 @@ fun AgentChatScreen(
     }
 
     if (showRunPanel && !state.isRestoringWorkspace) {
-        val canVerify = canVerifySftpWorkspace(state.serverId, state.workingDirectory) && !state.isRunning &&
-            !state.isRunningVerification
+        val hasVpsFolder = canVerifySftpWorkspace(state.serverId, state.workingDirectory)
+        val canVerify = hasVpsFolder && !state.isRunning && !state.isRunningVerification
         ChatRunPanel(
             target = githubRepoFullName ?: state.availableServers.firstOrNull { it.id == state.serverId }?.name
                 ?: state.serverId ?: currentProjectName,
@@ -331,7 +332,12 @@ fun AgentChatScreen(
             branch = state.effectiveWorkspaceBranch,
             status = if (state.isStartingBackgroundRun) "Starting on VPS" else taskStatus,
             queuedCount = state.queuedMessages.size,
+            serverId = state.serverId,
             runs = state.backgroundRuns,
+            showVpsRuns = hasVpsFolder,
+            runsUnavailable = state.backgroundRunsUnavailable,
+            timelineRunId = timelineRunId,
+            onTimelineSelected = { timelineRunId = it },
             onDismiss = { showRunPanel = false },
             onReview = if (lastUserPrompt == null) null else {
                 {

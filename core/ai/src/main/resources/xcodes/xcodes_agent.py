@@ -9,8 +9,8 @@ Layout:  ~/.xcodes/runs/<id>/{task.json, key, meta.json, events.jsonl}
 
 Commands:
   run <run_dir>        execute a task (started detached by the app)
-  list [cwd]           JSON array of runs, newest first
-  logs <id>            the run's transcript as plain text
+  list [cwd] [chat]    JSON array of runs, newest first
+  logs <id>            the run's recent timeline as plain text
   stop <id>            stop a running task
   rm <id>              delete a finished task's files
 """
@@ -29,7 +29,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-VERSION = "6"
+VERSION = "7"
 HOME = os.path.expanduser("~/.xcodes")
 RUNS = os.path.join(HOME, "runs")
 
@@ -487,20 +487,16 @@ def verify_workspace_branch(task):
 def run(directory):
     task = read_json(os.path.join(directory, "task.json"))
     key_path = os.path.join(directory, "key")
-    with open(key_path, encoding="utf-8") as f:
-        key = f.read().strip()
-    os.remove(key_path)  # Only ever in memory from here on.
-
     state = Run(directory)
     started = int(time.time() * 1000)
     state.update(id=os.path.basename(directory), cwd=task["cwd"], name=task["prompt"][:80],
                  kind="background", status="running", state="working", startedAt=started,
                  pid=os.getpid(), model=task["model"], version=VERSION,
-                 workspaceBranch=task.get("workspace_branch"))
+                 workspaceBranch=task.get("workspace_branch"), conversationId=task.get("conversation_id"))
 
     def on_stop(*_):
         state.event("stopped")
-        state.update(status="done", state="exited", result="stopped")
+        state.update(status="done", state="exited", result="stopped", finishedAt=int(time.time() * 1000))
         sys.exit(0)
 
     signal.signal(signal.SIGTERM, on_stop)
@@ -511,6 +507,12 @@ def run(directory):
     state.event("user", text=task["prompt"])
     tokens_in = tokens_out = 0
     try:
+        with open(key_path, encoding="utf-8") as f:
+            key = f.read().strip()
+        try:
+            os.remove(key_path)
+        except FileNotFoundError:
+            pass  # A disconnected client may have removed the key after we read it.
         os.chdir(task["cwd"])
         verify_workspace_branch(task)
         for _ in range(MAX_ITERATIONS):
@@ -556,7 +558,7 @@ def alive(pid):
         return False
 
 
-def list_runs(cwd=None):
+def list_runs(cwd=None, conversation=None):
     runs = []
     if os.path.isdir(RUNS):
         for name in os.listdir(RUNS):
@@ -567,14 +569,18 @@ def list_runs(cwd=None):
                 meta.update(status="done", state="exited", result="crashed")
             if cwd and os.path.normpath(meta.get("cwd", "")) != os.path.normpath(cwd):
                 continue
+            if conversation and meta.get("conversationId") not in (None, conversation):
+                continue
             runs.append(meta)
-    runs.sort(key=lambda m: m.get("startedAt", 0), reverse=True)
+    runs.sort(key=lambda m: (conversation is not None and m.get("conversationId") == conversation,
+                             m.get("startedAt", 0)), reverse=True)
     print(json.dumps(runs[:50]))
 
 
 def show_logs(run_id):
     lines = []
-    path = os.path.join(run_dir(run_id), "events.jsonl")
+    directory = run_dir(run_id)
+    path = os.path.join(directory, "events.jsonl")
     if not os.path.exists(path):
         print("No output yet.")
         return
@@ -585,20 +591,30 @@ def show_logs(run_id):
             except ValueError:
                 continue
             kind = e.get("type")
+            before = len(lines)
             if kind == "user":
                 lines.append("You: " + e.get("text", ""))
             elif kind == "text":
                 lines.append(e.get("text", ""))
             elif kind == "tool_start":
                 lines.append("› " + e.get("summary", e.get("name", "")))
-            elif kind == "tool_end" and e.get("is_error"):
-                lines.append("  ✗ " + e.get("output", "")[:300])
+            elif kind == "tool_end":
+                if e.get("is_error"):
+                    lines.append("Tool failed: " + e.get("output", "")[:300])
+                else:
+                    lines.append("Tool finished")
             elif kind == "done":
                 lines.append("✓ Done (%s in / %s out tokens)" % (e.get("input_tokens"), e.get("output_tokens")))
             elif kind == "failed":
                 lines.append("✗ Failed: " + e.get("message", ""))
             elif kind == "stopped":
                 lines.append("■ Stopped")
+            if len(lines) > before and isinstance(e.get("at"), int):
+                stamp = time.strftime("%H:%M:%S UTC", time.gmtime(e["at"] / 1000))
+                lines[-1] = "%s  %s" % (stamp, lines[-1])
+    meta = read_json(os.path.join(directory, "meta.json"), {})
+    if meta.get("status") == "running" and not alive(meta.get("pid")):
+        lines.append("The VPS worker exited before reporting a result.")
     print("\n\n".join(lines)[-20000:])
 
 
@@ -631,7 +647,7 @@ def main(argv):
     elif command == "run":
         run(argv[2])
     elif command == "list":
-        list_runs(argv[2] if len(argv) > 2 else None)
+        list_runs(argv[2] if len(argv) > 2 else None, argv[3] if len(argv) > 3 else None)
     elif command == "logs":
         show_logs(argv[2])
     elif command == "stop":

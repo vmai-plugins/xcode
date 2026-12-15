@@ -80,6 +80,7 @@ class BackgroundAgentRunner @Inject constructor(
     suspend fun list(
         serverId: String,
         workingDirectory: String? = null,
+        conversationId: String? = null,
     ): VmResult<List<BackgroundRun>> = withContext(ioDispatcher) {
         val command = ClaudeCodeCommandBuilder.agentsJsonCommand(workingDirectory)
         val claude = run {
@@ -92,8 +93,9 @@ class BackgroundAgentRunner @Inject constructor(
         // Server-side OmniRoute runs are listed alongside, so the chat panel and the
         // finish notifications cover both engines. Either side failing alone (Claude
         // Code not installed, the runner never used) still shows the other.
-        val gateway = serverSideRuns.list(serverId, workingDirectory)
+        val gateway = serverSideRuns.list(serverId, workingDirectory, conversationId)
         when {
+            conversationId != null && gateway is VmResult.Failure -> gateway
             claude is VmResult.Success && gateway is VmResult.Success ->
                 VmResult.Success((claude.value + gateway.value).sortedByDescending { it.startedAtMillis })
             gateway is VmResult.Success -> gateway

@@ -60,7 +60,9 @@ import androidx.compose.ui.unit.dp
 import digital.vmstudio.code.core.ai.background.BackgroundRun
 import digital.vmstudio.code.core.ai.background.BackgroundRunOutcome
 import digital.vmstudio.code.core.ui.component.VmButton
+import digital.vmstudio.code.core.common.error.VmError
 import digital.vmstudio.code.core.common.result.VmResult
+import kotlinx.coroutines.delay
 import digital.vmstudio.code.core.ui.component.VmButtonStyle
 import digital.vmstudio.code.core.ui.component.VmDialog
 import digital.vmstudio.code.core.ui.theme.VmTheme
@@ -433,7 +435,12 @@ internal fun ChatRunPanel(
     branch: String?,
     status: String?,
     queuedCount: Int,
+    serverId: String?,
     runs: List<BackgroundRun>,
+    showVpsRuns: Boolean,
+    runsUnavailable: Boolean,
+    timelineRunId: String?,
+    onTimelineSelected: (String?) -> Unit,
     onDismiss: () -> Unit,
     onReview: (() -> Unit)?,
     onVerify: (() -> Unit)?,
@@ -444,11 +451,25 @@ internal fun ChatRunPanel(
 ) {
     var editingBranch by remember { mutableStateOf(false) }
     var branchInput by remember(branch) { mutableStateOf(branch.orEmpty()) }
-    var openLogsId by remember(target, folder, branch) { mutableStateOf<String?>(null) }
+    val selectedRun = runs.firstOrNull { it.id == timelineRunId }
+    val selectedRunId = selectedRun?.id
     var logRetry by remember { mutableStateOf(0) }
-    var logs by remember(openLogsId, logRetry) { mutableStateOf<VmResult<String>?>(null) }
-    LaunchedEffect(openLogsId, logRetry) {
-        openLogsId?.let { logs = loadLogs(it) }
+    var timeline by remember(serverId, folder, branch, selectedRunId, selectedRun?.conversationId) { mutableStateOf<String?>(null) }
+    var logError by remember(serverId, folder, branch, selectedRunId, selectedRun?.conversationId) { mutableStateOf<VmError?>(null) }
+    LaunchedEffect(serverId, folder, branch, selectedRunId, selectedRun?.conversationId, selectedRun?.outcome, logRetry) {
+        val run = selectedRun ?: return@LaunchedEffect
+        val id = run.id ?: return@LaunchedEffect
+        do {
+            when (val result = loadLogs(id)) {
+                is VmResult.Success -> {
+                    timeline = result.value
+                    logError = null
+                }
+                is VmResult.Failure -> logError = result.error
+            }
+            val needsRefresh = run.isRunning || run.isBlocked || logError != null
+            if (needsRefresh) delay(15_000)
+        } while (needsRefresh)
     }
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
@@ -479,10 +500,22 @@ internal fun ChatRunPanel(
                     enabled = branchInput.trim().let { it.isNotEmpty() && it != "HEAD" && it != branch },
                 ) { Text("Start new chat") }
             }
-            if (runs.isNotEmpty()) {
+            if (showVpsRuns || runs.isNotEmpty()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("VPS background runs", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                    IconButton(onClick = onRefresh) { Icon(Icons.Default.Refresh, "Refresh runs") }
+                    IconButton(onClick = {
+                        onRefresh()
+                        logRetry++
+                    }) { Icon(Icons.Default.Refresh, "Refresh runs") }
+                }
+                if (runsUnavailable) {
+                    Text(
+                        if (runs.isEmpty()) "Couldn’t reach the VPS run history. Retrying…"
+                        else "Reconnecting… Showing the last confirmed statuses.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                } else if (runs.isEmpty()) {
+                    Text("No VPS runs found.", style = MaterialTheme.typography.bodySmall)
                 }
                 runs.forEach { run ->
                     val id = run.id ?: return@forEach
@@ -500,30 +533,34 @@ internal fun ChatRunPanel(
                         Column(Modifier.weight(1f)) {
                             Text(run.name ?: id, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
-                                listOfNotNull(runStatus, run.workspaceBranch).joinToString(" · "),
+                                listOfNotNull(
+                                    runStatus,
+                                    id,
+                                    run.workspaceBranch,
+                                    "Workspace run".takeIf { run.conversationId == null },
+                                ).joinToString(" · "),
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         }
-                        TextButton(onClick = { openLogsId = if (openLogsId == id) null else id }) {
-                            Text(if (openLogsId == id) "Hide logs" else "Logs")
+                        TextButton(onClick = { onTimelineSelected(if (selectedRunId == id) null else id) }) {
+                            Text(if (selectedRunId == id) "Hide" else "Timeline")
                         }
-                        if (run.isRunning || run.isBlocked) {
+                        if (!runsUnavailable && (run.isRunning || run.isBlocked)) {
                             IconButton(onClick = { onStop(id) }) { Icon(Icons.Default.Stop, "Stop run") }
                         }
                     }
-                    if (openLogsId == id) {
-                        when (val result = logs) {
-                            null -> Text("Loading logs…", style = MaterialTheme.typography.bodySmall)
-                            is VmResult.Success -> SelectionContainer {
-                                Text(
-                                    result.value.ifBlank { "No output yet." },
-                                    style = VmTheme.code.mono,
-                                )
+                    if (selectedRunId == id) {
+                        timeline?.let { output ->
+                            SelectionContainer {
+                                Text(output.ifBlank { "No output yet." }, style = VmTheme.code.mono)
                             }
-                            is VmResult.Failure -> {
-                                Text(result.error.summary, color = MaterialTheme.colorScheme.error)
-                                TextButton(onClick = { logRetry++ }) { Text("Retry logs") }
-                            }
+                        }
+                        val error = logError
+                        if (error != null) {
+                            Text(error.summary, color = MaterialTheme.colorScheme.error)
+                            TextButton(onClick = { logRetry++ }) { Text("Retry timeline") }
+                        } else if (timeline == null) {
+                            Text("Loading timeline…", style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }

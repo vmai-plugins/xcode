@@ -32,6 +32,7 @@ data class BackgroundRun(
     val pid: Long?,
     val workspaceBranch: String? = null,
     val result: String? = null,
+    val conversationId: String? = null,
 ) {
     /** Only a detached run can be stopped, removed or polled by short id. */
     val isBackground: Boolean get() = kind == BackgroundRunKind.BACKGROUND && id != null
@@ -52,6 +53,13 @@ data class BackgroundRun(
             }
         }
 
+    fun isVisibleInChat(chatId: String?, branch: String?): Boolean =
+        isBackground && if (conversationId == null) {
+            workspaceBranch == null || workspaceBranch == branch
+        } else {
+            conversationId == chatId && workspaceBranch == branch
+        }
+
     val isBlocked: Boolean get() = outcome == BackgroundRunOutcome.BLOCKED
     val isRunning: Boolean get() = outcome == BackgroundRunOutcome.RUNNING
     val isFinished: Boolean get() = !isRunning && !isBlocked && outcome != BackgroundRunOutcome.UNKNOWN
@@ -69,10 +77,10 @@ object BackgroundRunParser {
 
     private val json = VmLenientJson
 
-    fun parse(output: String): List<BackgroundRun> {
-        val array = extractArray(output) ?: return emptyList()
-        return array.mapNotNull { element -> (element as? JsonObject)?.toRun() }
-    }
+    fun parse(output: String): List<BackgroundRun> = parseOrNull(output).orEmpty()
+
+    internal fun parseOrNull(output: String): List<BackgroundRun>? =
+        extractArray(output)?.mapNotNull { element -> (element as? JsonObject)?.toRun() }
 
     /**
      * Finds the JSON array within otherwise noisy output.
@@ -104,5 +112,6 @@ object BackgroundRunParser {
         pid = jsonLong("pid"),
         workspaceBranch = jsonString("workspaceBranch"),
         result = jsonString("result"),
+        conversationId = jsonString("conversationId")?.takeIf { it.isNotBlank() },
     )
 }

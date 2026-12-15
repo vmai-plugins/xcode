@@ -1,6 +1,7 @@
 package digital.vmstudio.code.core.ai.background
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -31,5 +32,20 @@ class OmniRouteBackgroundRunnerTest {
         assertTrue(run.isRunning)
         assertEquals("xo-abcdef12", run.id)
         assertEquals("release/mobile", run.workspaceBranch)
+    }
+
+    @Test
+    fun `a saved detached run is only visible in its original chat and branch`() {
+        val run = BackgroundRunParser.parse(
+            """[{"id":"xo-abcdef12","kind":"background","conversationId":"chat-a","workspaceBranch":"main"}]""",
+        ).single()
+
+        assertEquals("chat-a", run.conversationId)
+        assertTrue(run.isVisibleInChat("chat-a", "main"))
+        assertFalse(run.isVisibleInChat("chat-b", "main"))
+        assertFalse(run.isVisibleInChat(null, "main"))
+        assertFalse(run.isVisibleInChat("chat-a", "preview"))
+        assertTrue(run.copy(conversationId = null).isVisibleInChat("chat-b", "main"))
+        assertFalse(run.copy(conversationId = null).isVisibleInChat("chat-b", "preview"))
     }
 }
