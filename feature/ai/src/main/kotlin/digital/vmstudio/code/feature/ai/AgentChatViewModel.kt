@@ -848,8 +848,8 @@ class AgentChatViewModel @Inject constructor(
     fun refreshBackgroundRuns() {
         val state = _uiState.value
         val server = state.serverId ?: return
-        if (RemoteFileSystem.isLocalServer(server) || state.isRestoringWorkspace) return
-        val directory = state.workingDirectory.trim().takeIf { it.isNotBlank() } ?: return
+        val directory = state.workingDirectory.trim()
+        if (state.isRestoringWorkspace || !canVerifySftpWorkspace(server, directory)) return
 
         if (backgroundRefreshJob?.isActive == true &&
             backgroundRefreshWorkspace?.let(::isShowingWorkspace) == true
