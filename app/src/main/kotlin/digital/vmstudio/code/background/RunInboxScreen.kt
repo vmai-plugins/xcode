@@ -64,6 +64,7 @@ internal data class RunInboxUiState(
     val entries: List<RunInboxEntry> = emptyList(),
     val serverNames: Map<String, String> = emptyMap(),
     val failedServers: List<String> = emptyList(),
+    val historyError: String? = null,
 )
 
 @HiltViewModel
@@ -81,9 +82,10 @@ internal class RunInboxViewModel @Inject constructor(
         RunInboxUiState(
             loading = false,
             refreshing = active,
-            entries = entries,
+            entries = (entries as? VmResult.Success)?.value.orEmpty(),
             serverNames = knownServers.associate { it.id to it.name },
             failedServers = failed,
+            historyError = (entries as? VmResult.Failure)?.error?.summary,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), RunInboxUiState())
 
@@ -164,7 +166,9 @@ internal fun RunInboxScreen(
                 }
             }
             if (state.refreshing || state.loading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            val historyError = state.historyError
             when {
+                historyError != null -> InboxMessage(historyError)
                 state.failedServers.isNotEmpty() -> {
                     val names = state.failedServers.take(3).joinToString()
                     val extra = state.failedServers.size - 3
@@ -173,7 +177,7 @@ internal fun RunInboxScreen(
                 }
                 !isOnline && state.entries.isNotEmpty() -> InboxMessage("Offline · showing saved statuses")
             }
-            if (runs.isEmpty() && !state.loading && !state.refreshing) {
+            if (runs.isEmpty() && !state.loading && !state.refreshing && state.historyError == null) {
                 InboxMessage(when {
                     state.serverNames.isEmpty() -> "Add a VPS connection to see its runs here."
                     state.entries.isEmpty() -> "Refresh to load past runs from your saved VPS connections."
