@@ -125,22 +125,22 @@ fun VmApp(
         }
     }
 
-    androidx.compose.runtime.LaunchedEffect(pendingRunTimeline, currentRoute) {
-        val target = pendingRunTimeline ?: return@LaunchedEffect
-        if (currentRoute == null || currentRoute == VmDestination.NewChat.route) return@LaunchedEffect
-        val args = backStackEntry?.arguments
-        val sameRun = currentRoute == VmDestination.RunTimeline.ROUTE_PATTERN &&
-            args?.getString(VmDestination.RunTimeline.ARG_SERVER_ID) == target.serverId &&
-            args?.getString(VmDestination.RunTimeline.ARG_RUN_ID) == target.runId
-        if (!sameRun) navController.navigate(VmDestination.RunTimeline.routeFor(target))
-        onRunTimelineOpened()
-    }
-
     val conversations by conversationsViewModel.uiState.collectAsStateWithLifecycle()
     val preferences by appViewModel.preferences.collectAsStateWithLifecycle()
 
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+    androidx.compose.runtime.LaunchedEffect(pendingRunTimeline, currentRoute) {
+        val target = pendingRunTimeline ?: return@LaunchedEffect
+        if (currentRoute == null || currentRoute == VmDestination.NewChat.route) return@LaunchedEffect
+        if (drawerState.isOpen) scope.launch { drawerState.close() }
+        navController.navigate(VmDestination.RunTimeline.routeFor(target)) {
+            if (currentRoute == VmDestination.RunTimeline.ROUTE_PATTERN) {
+                popUpTo(VmDestination.RunTimeline.ROUTE_PATTERN) { inclusive = true }
+            }
+        }
+        onRunTimelineOpened()
+    }
     var pendingChatAction by remember {
         mutableStateOf<Pair<ConversationSummary, ConversationAction>?>(null)
     }
