@@ -59,6 +59,18 @@ data class ConnectorResult(
 )
 
 /**
+ * A connector's own action beyond connect/configure/test.
+ *
+ * Declared as an enum rather than a map of lambdas so the UI can render a button
+ * per action without knowing which connector it belongs to, and so a connector that
+ * supports nothing extra simply returns an empty list.
+ */
+enum class ConnectorAction {
+    /** Send a real message through the connector's channel, to prove delivery works. */
+    SEND_TEST_MESSAGE,
+}
+
+/**
  * Common interface every connector implements.
  *
  * This lets the connectors screen list, test, and configure any connector
