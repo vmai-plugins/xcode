@@ -186,6 +186,30 @@ class ConnectorDetailViewModel @Inject constructor(
         gitHubAuthCoordinator.cancelSignIn()
     }
 
+    /**
+     * Runs one of the connector's own actions, e.g. sending a real test message.
+     *
+     * Kept separate from [testConnection] because the two are not interchangeable:
+     * a connection check is a probe, while sending a message has a side effect outside
+     * the app. Sharing one flag and one result slot would let a probe's spinner and
+     * a real send's outcome overwrite each other's state on screen.
+     */
+    fun performConnectorAction(action: ConnectorAction) {
+        val connector = registry.find(uiState.value.connectorId.orEmpty()) ?: return
+        activeJob?.cancel()
+        activeJob = viewModelScope.launch {
+            _uiState.update { it.copy(isPerformingAction = true, testResult = null, error = null) }
+            try {
+                val result = connector.performAction(action)
+                _uiState.update {
+                    it.copy(isPerformingAction = false, testResult = result)
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(isPerformingAction = false, error = e.message) }
+            }
+        }
+    }
+
     fun testConnection() {
         val connector = registry.find(uiState.value.connectorId.orEmpty()) ?: return
         activeJob?.cancel()
