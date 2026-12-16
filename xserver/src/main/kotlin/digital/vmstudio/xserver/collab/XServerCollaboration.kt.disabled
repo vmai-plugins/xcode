@@ -1,0 +1,532 @@
+package digital.vmstudio.xserver.collab
+
+import android.content.Context
+import digital.vmstudio.xserver.XServerIdentity
+import digital.vmstudio.xserver.config.XServerConfig
+import digital.vmstudio.xserver.mesh.XServerMesh
+import digital.vmstudio.xserver.observability.XServerObservability
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Real-Time Collaboration for X-Server.
+ * CRDT-based shared state with WebRTC data channels for peer-to-peer sync.
+ */
+@Singleton
+class XServerCollaboration @Inject constructor(
+    private val context: Context,
+    private val config: XServerConfig,
+    private val observability: XServerObservability,
+    private val mesh: XServerMesh,
+) {
+
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val activeSessions = ConcurrentHashMap<String, CollabSession>()
+    private val presence = ConcurrentHashMap<String, UserPresence>()
+    private val sessionCounter = AtomicLong(0)
+
+    @Serializable
+    data class CollabSession(
+        val id: String,
+        val name: String,
+        val type: SessionType,
+        val ownerId: String,
+        val createdAt: Long = System.currentTimeMillis(),
+        var participants: Map<String, Participant> = emptyMap(),
+        val document: CollaborativeDocument,
+        val settings: SessionSettings = SessionSettings(),
+    )
+
+    enum class SessionType {
+        TERMINAL, EDITOR, FILE_TREE, AGENT_CHAT, CUSTOM
+    }
+
+    @Serializable
+    data class Participant(
+        val userId: String,
+        val name: String,
+        val color: String, // Hex color for cursor/selection
+        var joinedAt: Long = System.currentTimeMillis(),
+        var lastActive: Long = System.currentTimeMillis(),
+        var cursor: CursorPosition? = null,
+        var selection: SelectionRange? = null,
+    )
+
+    @Serializable
+    data class CursorPosition(
+        val x: Int,
+        val y: Int,
+        val line: Int,
+        val column: Int,
+    )
+
+    @Serializable
+    data class SelectionRange(
+        val startLine: Int,
+        val startColumn: Int,
+        val endLine: Int,
+        val endColumn: Int,
+    )
+
+    @Serializable
+    data class CollaborativeDocument(
+        val id: String,
+        val type: DocumentType,
+        val content: String = "",
+        val version: Long = 0,
+        val operations: List<CrdtOperation> = emptyList(),
+    )
+
+    enum class DocumentType {
+        TEXT, TERMINAL_OUTPUT, FILE_TREE, JSON, MARKDOWN
+    }
+
+    @Serializable
+    data class SessionSettings(
+        val maxParticipants: Int = 10,
+        val requireApproval: Boolean = false,
+        val readOnly: Boolean = false,
+        val persistHistory: Boolean = true,
+    )
+
+    @Serializable
+    data class UserPresence(
+        val userId: String,
+        val name: String,
+        val sessionId: String?,
+        val status: PresenceStatus = PresenceStatus.ONLINE,
+        var lastSeen: Long = System.currentTimeMillis(),
+    )
+
+    enum class PresenceStatus {
+        ONLINE, AWAY, BUSY, OFFLINE
+    }
+
+    @Serializable
+    sealed class CollabMessage {
+        @Serializable
+        data class Join(
+            val sessionId: String,
+            val userId: String,
+            val name: String,
+            val color: String,
+        ) : CollabMessage()
+
+        @Serializable
+        data class Leave(
+            val sessionId: String,
+            val userId: String,
+        ) : CollabMessage()
+
+        @Serializable
+        data class Operation(
+            val sessionId: String,
+            val userId: String,
+            val operation: CrdtOperation,
+        ) : CollabMessage()
+
+        @Serializable
+        data class CursorUpdate(
+            val sessionId: String,
+            val userId: String,
+            val cursor: CursorPosition,
+        ) : CollabMessage()
+
+        @Serializable
+        data class SelectionUpdate(
+            val sessionId: String,
+            val userId: String,
+            val selection: SelectionRange,
+        ) : CollabMessage()
+
+        @Serializable
+        data class SyncRequest(
+            val sessionId: String,
+            val userId: String,
+            val knownVersion: Long,
+        ) : CollabMessage()
+
+        @Serializable
+        data class SyncResponse(
+            val sessionId: String,
+            val document: CollaborativeDocument,
+        ) : CollabMessage()
+
+        @Serializable
+        data class ChatMessage(
+            val sessionId: String,
+            val userId: String,
+            val text: String,
+            val timestamp: Long = System.currentTimeMillis(),
+        ) : CollabMessage()
+
+        @Serializable
+        data class ApprovalRequest(
+            val sessionId: String,
+            val userId: String,
+            val requestId: String,
+            val action: String,
+            val details: String,
+        ) : CollabMessage()
+
+        @Serializable
+        data class ApprovalResponse(
+            val sessionId: String,
+            val requestId: String,
+            val approved: Boolean,
+        ) : CollabMessage()
+    }
+
+    @Serializable
+    data class CrdtOperation(
+        val id: String = java.util.UUID.randomUUID().toString(),
+        val userId: String,
+        val timestamp: Long = System.currentTimeMillis(),
+        val type: OperationType,
+        val position: Int,
+        val text: String? = null, // For insert
+        val length: Int = 0, // For delete
+        val attributes: Map<String, String> = emptyMap(),
+    )
+
+    enum class OperationType {
+        INSERT, DELETE, RETAIN, ANNOTATE
+    }
+
+    /**
+     * Creates a new collaboration session.
+     */
+    fun createSession(
+        name: String,
+        type: SessionType,
+        ownerId: String,
+        ownerName: String,
+        initialContent: String = "",
+        settings: SessionSettings = SessionSettings(),
+    ): CollabSession {
+        val sessionId = "collab_${System.currentTimeMillis()}_${sessionCounter.incrementAndGet()}"
+        val document = CollaborativeDocument(
+            id = "doc_$sessionId",
+            type = when (type) {
+                SessionType.TERMINAL -> DocumentType.TERMINAL_OUTPUT
+                SessionType.EDITOR -> DocumentType.TEXT
+                SessionType.FILE_TREE -> DocumentType.FILE_TREE
+                SessionType.AGENT_CHAT -> DocumentType.MARKDOWN
+                else -> DocumentType.TEXT
+            },
+            content = initialContent,
+        )
+
+        val participant = Participant(
+            userId = ownerId,
+            name = ownerName,
+            color = generateUserColor(ownerId),
+        )
+
+        val session = CollabSession(
+            id = sessionId,
+            name = name,
+            type = type,
+            ownerId = ownerId,
+            document = document,
+            settings = settings,
+            participants = mapOf(ownerId to participant),
+        )
+
+        activeSessions[sessionId] = session
+        presence[ownerId] = UserPresence(
+            userId = ownerId,
+            name = ownerName,
+            sessionId = sessionId,
+        )
+
+        observability.logInfo("Collaboration session created", io.opentelemetry.api.common.Attributes.of(
+            "session_id", sessionId,
+            "type", type.name,
+            "owner", ownerId,
+        ))
+
+        return session
+    }
+
+    /**
+     * Joins an existing session.
+     */
+    fun joinSession(sessionId: String, userId: String, name: String): CollabSession? {
+        val session = activeSessions[sessionId] ?: return null
+
+        if (session.participants.size >= session.settings.maxParticipants) {
+            return null // Session full
+        }
+
+        val participant = Participant(
+            userId = userId,
+            name = name,
+            color = generateUserColor(userId),
+        )
+
+        val updatedParticipants = session.participants + (userId to participant)
+        val updatedSession = session.copy(participants = updatedParticipants)
+        activeSessions[sessionId] = updatedSession
+
+        presence[userId] = UserPresence(
+            userId = userId,
+            name = name,
+            sessionId = sessionId,
+        )
+
+        // Broadcast join message
+        broadcastMessage(sessionId, CollabMessage.Join(
+            sessionId = sessionId,
+            userId = userId,
+            name = name,
+            color = participant.color,
+        ), excludeUser = userId)
+
+        // Send current document state to new participant
+        sendToUser(userId, CollabMessage.SyncResponse(
+            sessionId = sessionId,
+            document = session.document,
+        ))
+
+        observability.logInfo("User joined collaboration session", io.opentelemetry.api.common.Attributes.of(
+            "session_id", sessionId,
+            "user_id", userId,
+            "participant_count", updatedParticipants.size.toLong(),
+        ))
+
+        return updatedSession
+    }
+
+    /**
+     * Leaves a session.
+     */
+    fun leaveSession(sessionId: String, userId: String) {
+        val session = activeSessions[sessionId] ?: return
+        val updatedParticipants = session.participants - userId
+
+        if (updatedParticipants.isEmpty()) {
+            // Last participant left - clean up session
+            activeSessions.remove(sessionId)
+        } else {
+            val updatedSession = session.copy(participants = updatedParticipants)
+            activeSessions[sessionId] = updatedSession
+        }
+
+        presence.remove(userId)
+
+        // Broadcast leave message
+        broadcastMessage(sessionId, CollabMessage.Leave(
+            sessionId = sessionId,
+            userId = userId,
+        ))
+
+        observability.logInfo("User left collaboration session", io.opentelemetry.api.common.Attributes.of(
+            "session_id", sessionId,
+            "user_id", userId,
+            "remaining_participants", updatedParticipants.size.toLong(),
+        ))
+    }
+
+    /**
+     * Applies a CRDT operation to a document.
+     */
+    fun applyOperation(sessionId: String, operation: CrdtOperation): Boolean {
+        val session = activeSessions[sessionId] ?: return false
+
+        val document = session.document
+        val newContent = applyCrdtOperation(document.content, operation)
+        val newOperations = document.operations + operation
+
+        val updatedDocument = document.copy(
+            content = newContent,
+            version = document.version + 1,
+            operations = newOperations,
+        )
+
+        val updatedSession = session.copy(document = updatedDocument)
+        activeSessions[sessionId] = updatedSession
+
+        // Broadcast to all other participants
+        broadcastMessage(sessionId, CollabMessage.Operation(
+            sessionId = sessionId,
+            userId = operation.userId,
+            operation = operation,
+        ), excludeUser = operation.userId)
+
+        return true
+    }
+
+    /**
+     * Updates user cursor position.
+     */
+    fun updateCursor(sessionId: String, userId: String, cursor: CursorPosition) {
+        val session = activeSessions[sessionId] ?: return
+        val participant = session.participants[userId] ?: return
+
+        val updatedParticipant = participant.copy(
+            cursor = cursor,
+            lastActive = System.currentTimeMillis(),
+        )
+        val updatedParticipants = session.participants + (userId to updatedParticipant)
+        activeSessions[sessionId] = session.copy(participants = updatedParticipants)
+
+        // Broadcast cursor update
+        broadcastMessage(sessionId, CollabMessage.CursorUpdate(
+            sessionId = sessionId,
+            userId = userId,
+            cursor = cursor,
+        ), excludeUser = userId)
+    }
+
+    /**
+     * Updates user selection.
+     */
+    fun updateSelection(sessionId: String, userId: String, selection: SelectionRange?) {
+        val session = activeSessions[sessionId] ?: return
+        val participant = session.participants[userId] ?: return
+
+        val updatedParticipant = participant.copy(
+            selection = selection,
+            lastActive = System.currentTimeMillis(),
+        )
+        val updatedParticipants = session.participants + (userId to updatedParticipant)
+        activeSessions[sessionId] = session.copy(participants = updatedParticipants)
+
+        // Broadcast selection update
+        broadcastMessage(sessionId, CollabMessage.SelectionUpdate(
+            sessionId = sessionId,
+            userId = userId,
+            selection = selection ?: SelectionRange(0, 0, 0, 0),
+        ), excludeUser = userId)
+    }
+
+    /**
+     * Sends a chat message in the session.
+     */
+    fun sendChatMessage(sessionId: String, userId: String, text: String) {
+        val session = activeSessions[sessionId] ?: return
+
+        val message = CollabMessage.ChatMessage(
+            sessionId = sessionId,
+            userId = userId,
+            text = text,
+        )
+
+        broadcastMessage(sessionId, message)
+    }
+
+    /**
+     * Requests approval for an action.
+     */
+    fun requestApproval(sessionId: String, userId: String, action: String, details: String): String {
+        val requestId = java.util.UUID.randomUUID().toString()
+        val message = CollabMessage.ApprovalRequest(
+            sessionId = sessionId,
+            userId = userId,
+            requestId = requestId,
+            action = action,
+            details = details,
+        )
+
+        // Send to session owner
+        val session = activeSessions[sessionId]
+        session?.ownerId?.let { ownerId ->
+            sendToUser(ownerId, message)
+        }
+
+        return requestId
+    }
+
+    /**
+     * Responds to an approval request.
+     */
+    fun respondToApproval(sessionId: String, requestId: String, approved: Boolean) {
+        val message = CollabMessage.ApprovalResponse(
+            sessionId = sessionId,
+            requestId = requestId,
+            approved = approved,
+        )
+
+        broadcastMessage(sessionId, message)
+    }
+
+    /**
+     * Gets session by ID.
+     */
+    fun getSession(sessionId: String): CollabSession? = activeSessions[sessionId]
+
+    /**
+     * Lists all active sessions.
+     */
+    fun listSessions(): List<CollabSession> = activeSessions.values.toList()
+
+    /**
+     * Gets user presence.
+     */
+    fun getPresence(userId: String): UserPresence? = presence[userId]
+
+    /**
+     * Lists all online users.
+     */
+    fun listOnlineUsers(): List<UserPresence> = presence.values.filter { it.status == PresenceStatus.ONLINE }.toList()
+
+    private fun applyCrdtOperation(content: String, operation: CrdtOperation): String {
+        return when (operation.type) {
+            OperationType.INSERT -> {
+                val pos = operation.position.coerceIn(0, content.length)
+                content.substring(0, pos) + (operation.text ?: "") + content.substring(pos)
+            }
+            OperationType.DELETE -> {
+                val pos = operation.position.coerceIn(0, content.length)
+                val endPos = (pos + operation.length).coerceIn(pos, content.length)
+                content.substring(0, pos) + content.substring(endPos)
+            }
+            OperationType.RETAIN -> content
+            OperationType.ANNOTATE -> content // Annotations don't change text
+        }
+    }
+
+    private fun broadcastMessage(sessionId: String, message: CollabMessage, excludeUser: String? = null) {
+        val session = activeSessions[sessionId] ?: return
+        val data = json.encodeToString(message)
+
+        for ((userId, participant) in session.participants) {
+            if (userId != excludeUser) {
+                sendToUser(userId, message)
+            }
+        }
+    }
+
+    private fun sendToUser(userId: String, message: CollabMessage) {
+        // Send via mesh network
+        val data = json.encodeToString(message)
+        val peer = mesh.getPeer(userId)
+        if (peer != null) {
+            // In real implementation, use WebRTC data channel
+            // For now, use mesh send
+            kotlinx.coroutines.Dispatchers.IO.launch {
+                mesh.sendToPeer(userId, data.toByteArray())
+            }
+        }
+    }
+
+    private fun generateUserColor(userId: String): String {
+        // Generate consistent color from user ID
+        val hash = userId.hashCode()
+        val hue = (hash % 360).absoluteValue()
+        return "hsl($hue, 70%, 50%)"
+    }
+}

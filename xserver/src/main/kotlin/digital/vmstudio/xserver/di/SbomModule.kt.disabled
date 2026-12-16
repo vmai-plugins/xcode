@@ -1,0 +1,27 @@
+package digital.vmstudio.xserver.di
+
+import android.content.Context
+import dagger.Module
+import dagger.Provides
+import dagger.hilt.InstallIn
+import dagger.hilt.android.qualifiers.ApplicationContext
+import dagger.hilt.components.SingletonComponent
+import digital.vmstudio.xserver.config.XServerConfig
+import digital.vmstudio.xserver.observability.XServerObservability
+import digital.vmstudio.xserver.supplychain.XServerSbom
+import javax.inject.Singleton
+
+@Module
+@InstallIn(SingletonComponent::class)
+object SbomModule {
+
+    @Provides
+    @Singleton
+    fun provideSbom(
+        @ApplicationContext context: Context,
+        config: XServerConfig,
+        observability: XServerObservability,
+    ): XServerSbom {
+        return XServerSbom(context, config, observability)
+    }
+}

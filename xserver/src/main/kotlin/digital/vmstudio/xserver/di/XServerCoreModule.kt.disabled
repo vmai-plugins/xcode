@@ -1,0 +1,70 @@
+package digital.vmstudio.xserver.di
+
+import android.content.Context
+import dagger.Module
+import dagger.Provides
+import dagger.hilt.InstallIn
+import dagger.hilt.android.qualifiers.ApplicationContext
+import dagger.hilt.components.SingletonComponent
+import digital.vmstudio.xserver.config.XServerConfig
+import digital.vmstudio.xserver.observability.XServerHealthProbes
+import digital.vmstudio.xserver.observability.XServerObservability
+import digital.vmstudio.xserver.XServerControlServer
+import digital.vmstudio.xserver.XServerTls
+import javax.inject.Singleton
+
+/**
+ * Core X-Server module with only essential bindings for building.
+ * Advanced modules (Mesh, Task, AI, GitOps, Collab, Policy, SBOM) are excluded
+ * to avoid compilation issues until dependencies are fully wired.
+ */
+@Module
+@InstallIn(SingletonComponent::class)
+object XServerCoreModule {
+
+    @Provides
+    @Singleton
+    fun provideConfig(@ApplicationContext context: Context): XServerConfig {
+        return XServerConfig(context)
+    }
+
+    @Provides
+    @Singleton
+    fun provideObservability(
+        @ApplicationContext context: Context,
+        config: XServerConfig,
+    ): XServerObservability {
+        return XServerObservability(context, config)
+    }
+
+    @Provides
+    @Singleton
+    fun provideTls(
+        @ApplicationContext context: Context,
+        config: XServerConfig,
+    ): XServerTls {
+        return XServerTls(context, config)
+    }
+
+    @Provides
+    @Singleton
+    fun provideControlServer(
+        @ApplicationContext context: Context,
+        config: XServerConfig,
+        observability: XServerObservability,
+        tls: XServerTls,
+    ): XServerControlServer {
+        return XServerControlServer(context, config, observability, tls) { _, _, _ -> }
+    }
+
+    @Provides
+    @Singleton
+    fun provideHealthProbes(
+        observability: XServerObservability,
+        controlServer: XServerControlServer,
+        tls: XServerTls,
+        config: XServerConfig,
+    ): XServerHealthProbes {
+        return XServerHealthProbes(observability, controlServer, tls, config)
+    }
+}

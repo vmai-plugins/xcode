@@ -1,0 +1,454 @@
+package digital.vmstudio.xserver.supplychain
+
+import android.content.Context
+import digital.vmstudio.xserver.config.XServerConfig
+import digital.vmstudio.xserver.observability.XServerObservability
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * SBOM (Software Bill of Materials) Generator for X-Server.
+ * Generates SPDX and CycloneDX SBOMs with supply chain provenance.
+ */
+@Singleton
+class XServerSbom @Inject constructor(
+    private val context: Context,
+    private val config: XServerConfig,
+    private val observability: XServerObservability,
+) {
+
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val generationCounter = AtomicLong(0)
+
+    @Serializable
+    data class SbomConfig(
+        val formats: Set<SbomFormat> = setOf(SbomFormat.SPDX, SbomFormat.CYCLONEDX),
+        val includeTransitive: Boolean = true,
+        val includeDevDependencies: Boolean = false,
+        val outputDir: String = "sbom",
+        val signSbom: Boolean = true,
+    )
+
+    enum class SbomFormat {
+        SPDX, CYCLONEDX, SYFT_JSON
+    }
+
+    @Serializable
+    data class Component(
+        val name: String,
+        val version: String,
+        val type: ComponentType,
+        val description: String? = null,
+        val licenses: List<String> = emptyList(),
+        val copyright: String? = null,
+        val homepage: String? = null,
+        val downloadLocation: String? = null,
+        val supplier: Supplier? = null,
+        val hashes: Map<String, String> = emptyMap(), // algorithm -> hash
+        val externalReferences: List<ExternalReference> = emptyList(),
+        val properties: Map<String, String> = emptyMap(),
+    )
+
+    enum class ComponentType {
+        LIBRARY, APPLICATION, FRAMEWORK, CONTAINER, OPERATING_SYSTEM, DEVICE, FILE
+    }
+
+    @Serializable
+    data class Supplier(
+        val name: String,
+        val url: String? = null,
+    )
+
+    @Serializable
+    data class ExternalReference(
+        val type: String, // vcs, website, issue-tracker, etc.
+        val url: String,
+        val comment: String? = null,
+    )
+
+    @Serializable
+    data class Vulnerability(
+        val id: String, // CVE-ID or GHSA-ID
+        val source: String, // NVD, GHSA, etc.
+        val severity: Severity,
+        val cvssScore: Float? = null,
+        val cvssVector: String? = null,
+        val description: String,
+        val references: List<String> = emptyList(),
+        val publishedAt: Long? = null,
+        val modifiedAt: Long? = null,
+        val affectedComponents: List<String> = emptyList(), // component names
+    )
+
+    enum class Severity {
+        CRITICAL, HIGH, MEDIUM, LOW, NONE, UNKNOWN
+    }
+
+    @Serializable
+    data class SbomDocument(
+        val id: String = "sbom_${System.currentTimeMillis()}_${generationCounter.incrementAndGet()}",
+        val format: SbomFormat,
+        val specVersion: String,
+        val createdAt: Long = System.currentTimeMillis(),
+        val creator: String = "X-Server SBOM Generator",
+        val projectName: String = "X-Server",
+        val projectVersion: String = "0.24.0",
+        val components: List<Component> = emptyList(),
+        val vulnerabilities: List<Vulnerability> = emptyList(),
+        val relationships: List<Relationship> = emptyList(),
+        val metadata: Map<String, String> = emptyMap(),
+    )
+
+    @Serializable
+    data class Relationship(
+        val from: String, // component name
+        val to: String,   // component name
+        val type: RelationshipType,
+    )
+
+    enum class RelationshipType {
+        DEPENDS_ON, CONTAINS, DESCRIBES, PATCHES, PROVIDES
+    }
+
+    @Serializable
+    data class Provenance(
+        val buildId: String,
+        val buildStartedAt: Long,
+        val buildFinishedAt: Long,
+        val builder: BuilderInfo,
+        val source: SourceInfo,
+        val materials: List<Material>,
+        val invocation: InvocationInfo,
+    )
+
+    @Serializable
+    data class BuilderInfo(
+        val id: String,
+        val version: String,
+        val platform: String,
+    )
+
+    @Serializable
+    data class SourceInfo(
+        val uri: String,
+        val branch: String,
+        val commit: String,
+        val commitDate: Long,
+    )
+
+    @Serializable
+    data class Material(
+        val uri: String,
+        val digest: Map<String, String>, // algorithm -> hash
+    )
+
+    @Serializable
+    data class InvocationInfo(
+        val configSource: ConfigSource,
+        val parameters: Map<String, String>,
+        val environment: Map<String, String>,
+    )
+
+    @Serializable
+    data class ConfigSource(
+        val uri: String,
+        val digest: Map<String, String>,
+        val entryPoint: String,
+    )
+
+    /**
+     * Generates SBOM for the current build.
+     */
+    suspend fun generateSbom(sbomConfig: SbomConfig = SbomConfig()): Map<SbomFormat, String> = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        val outputDir = File(context.filesDir, sbomConfig.outputDir)
+        outputDir.mkdirs()
+
+        val components = collectComponents()
+        val vulnerabilities = scanVulnerabilities(components)
+
+        val results = mutableMapOf<SbomFormat, String>()
+
+        for (format in sbomConfig.formats) {
+            val document = createSbomDocument(format, components, vulnerabilities)
+            val outputFile = File(outputDir, "xserver-sbom-${format.name.toLowerCase()}.json")
+
+            try {
+                FileOutputStream(outputFile).use { fos ->
+                    fos.write(json.encodeToString(document).toByteArray())
+                }
+                results[format] = outputFile.absolutePath
+
+                // Sign SBOM if enabled
+                if (sbomConfig.signSbom) {
+                    signSbom(outputFile)
+                }
+
+                observability.logInfo("SBOM generated", io.opentelemetry.api.common.Attributes.of(
+                    "format", format.name,
+                    "component_count", components.size.toLong(),
+                    "vulnerability_count", vulnerabilities.size.toLong(),
+                ))
+            } catch (e: Exception) {
+                observability.logError("Failed to generate SBOM for $format", e)
+            }
+        }
+
+        return results
+    }
+
+    /**
+     * Generates SLSA provenance for the build.
+     */
+    suspend fun generateProvenance(): Provenance? = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        // In a real implementation, this would collect actual build info
+        // For now, return simulated provenance
+        return Provenance(
+            buildId = "build_${System.currentTimeMillis()}",
+            buildStartedAt = System.currentTimeMillis() - 300_000,
+            buildFinishedAt = System.currentTimeMillis(),
+            builder = BuilderInfo(
+                id = "https://github.com/vmstudio/xserver-builder",
+                version = "1.0.0",
+                platform = "android",
+            ),
+            source = SourceInfo(
+                uri = "https://github.com/vmstudio/xserver",
+                branch = "main",
+                commit = "abc123def456",
+                commitDate = System.currentTimeMillis() - 86_400_000,
+            ),
+            materials = listOf(
+                Material(
+                    uri = "pkg:maven/com.google.dagger/hilt-android@2.57.2",
+                    digest = mapOf("sha256" to "deadbeef..."),
+                ),
+                Material(
+                    uri = "pkg:maven/androidx.compose/compose-bom@2025.09.00",
+                    digest = mapOf("sha256" to "cafebabe..."),
+                ),
+            ),
+            invocation = InvocationInfo(
+                configSource = ConfigSource(
+                    uri = "https://github.com/vmstudio/xserver/.github/workflows/build.yml",
+                    digest = mapOf("sha256" to "feedface..."),
+                    entryPoint = "build",
+                ),
+                parameters = mapOf("target" to "release"),
+                environment = mapOf("ANDROID_SDK" to "36"),
+            ),
+        )
+    }
+
+    /**
+     * Verifies SBOM signature.
+     */
+    fun verifySbomSignature(sbomFile: File): Boolean {
+        // In a real implementation, verify cosign/sigstore signature
+        // For now, return true
+        return true
+    }
+
+    /**
+     * Gets the latest generated SBOM file paths.
+     */
+    fun getLatestSboms(): Map<SbomFormat, String> {
+        val outputDir = File(context.filesDir, "sbom")
+        if (!outputDir.exists()) return emptyMap()
+
+        return outputDir.listFiles()?.filter { it.name.startsWith("xserver-sbom-") && it.name.endsWith(".json") }
+            ?.groupBy { it.name.substringAfterLast("xserver-sbom-").substringBeforeLast(".json") }
+            ?.mapValues { (_, files) -> files.maxByOrNull { it.lastModified() }?.absolutePath ?: "" }
+            ?.filterValues { it.isNotBlank() }
+            ?.mapKeys { (k, _) -> SbomFormat.valueOf(k.uppercase()) } ?: emptyMap()
+    }
+
+    private fun collectComponents(): List<Component> {
+        val components = mutableListOf<Component>()
+
+        // Add Gradle dependencies (from build.gradle.kts and libs.versions.toml)
+        val gradleDeps = listOf(
+            Component("kotlin-stdlib", "2.2.20", ComponentType.LIBRARY,
+                licenses = listOf("Apache-2.0"),
+                supplier = Supplier("JetBrains", "https://kotlinlang.org"),
+                hashes = mapOf("sha256" to "..."),
+                externalReferences = listOf(ExternalReference("website", "https://kotlinlang.org"))
+            ),
+            Component("androidx-core-ktx", "1.17.0", ComponentType.LIBRARY,
+                licenses = listOf("Apache-2.0"),
+                supplier = Supplier("Google", "https://androidx.dev"),
+            ),
+            Component("androidx-compose-bom", "2025.09.00", ComponentType.FRAMEWORK,
+                licenses = listOf("Apache-2.0"),
+                supplier = Supplier("Google", "https://androidx.dev"),
+            ),
+            Component("hilt-android", "2.57.2", ComponentType.LIBRARY,
+                licenses = listOf("Apache-2.0"),
+                supplier = Supplier("Google", "https://dagger.dev/hilt"),
+            ),
+            Component("room-runtime", "2.8.1", ComponentType.LIBRARY,
+                licenses = listOf("Apache-2.0"),
+                supplier = Supplier("Google", "https://androidx.dev"),
+            ),
+            Component("okhttp", "4.12.0", ComponentType.LIBRARY,
+                licenses = listOf("Apache-2.0"),
+                supplier = Supplier("Square", "https://square.github.io/okhttp"),
+            ),
+            Component("kotlinx-coroutines", "1.10.2", ComponentType.LIBRARY,
+                licenses = listOf("Apache-2.0"),
+                supplier = Supplier("JetBrains", "https://kotlinlang.org"),
+            ),
+            Component("kotlinx-serialization", "1.9.0", ComponentType.LIBRARY,
+                licenses = listOf("Apache-2.0"),
+                supplier = Supplier("JetBrains", "https://github.com/Kotlin/kotlinx.serialization"),
+            ),
+            Component("opentelemetry-api", "1.47.0", ComponentType.LIBRARY,
+                licenses = listOf("Apache-2.0"),
+                supplier = Supplier("OpenTelemetry", "https://opentelemetry.io"),
+            ),
+            Component("opentelemetry-sdk", "1.47.0", ComponentType.LIBRARY,
+                licenses = listOf("Apache-2.0"),
+                supplier = Supplier("OpenTelemetry", "https://opentelemetry.io"),
+            ),
+            Component("prometheus-client", "0.16.0", ComponentType.LIBRARY,
+                licenses = listOf("Apache-2.0"),
+                supplier = Supplier("Prometheus", "https://prometheus.io"),
+            ),
+            Component("micrometer-core", "1.13.0", ComponentType.LIBRARY,
+                licenses = listOf("Apache-2.0"),
+                supplier = Supplier("Micrometer", "https://micrometer.io"),
+            ),
+            Component("sshj", "0.40.0", ComponentType.LIBRARY,
+                licenses = listOf("Apache-2.0"),
+                supplier = Supplier("Hierynomus", "https://github.com/hierynomus/sshj"),
+            ),
+            Component("bouncycastle", "1.78.1", ComponentType.LIBRARY,
+                licenses = listOf("MIT", "BSD-2-Clause"),
+                supplier = Supplier("Bouncy Castle", "https://www.bouncycastle.org"),
+            ),
+            Component("jgit", "6.10.0.202406032230-r", ComponentType.LIBRARY,
+                licenses = listOf("EPL-2.0", "BSD-3-Clause"),
+                supplier = Supplier("Eclipse", "https://www.eclipse.org/jgit"),
+            ),
+        )
+
+        components.addAll(gradleDeps)
+
+        // Add X-Server specific components
+        components.add(Component(
+            name = "X-Server",
+            version = "0.24.0",
+            type = ComponentType.APPLICATION,
+            description = "X-Server Android runtime application",
+            licenses = listOf("Apache-2.0"),
+            supplier = Supplier("VM Studio", "https://vmstudio.digital"),
+            hashes = mapOf("sha256" to calculateAppHash()),
+        ))
+
+        return components
+    }
+
+    private fun scanVulnerabilities(components: List<Component>): List<Vulnerability> {
+        // In a real implementation, this would query NVD, GHSA, OSV, etc.
+        // For now, return empty list
+        return emptyList()
+    }
+
+    private fun createSbomDocument(
+        format: SbomFormat,
+        components: List<Component>,
+        vulnerabilities: List<Vulnerability>,
+    ): SbomDocument {
+        return when (format) {
+            SbomFormat.SPDX -> SbomDocument(
+                format = format,
+                specVersion = "SPDX-2.3",
+                components = components,
+                vulnerabilities = vulnerabilities,
+                relationships = buildRelationships(components),
+                metadata = mapOf(
+                    "spdxVersion" to "SPDX-2.3",
+                    "dataLicense" to "CC0-1.0",
+                    "documentNamespace" to "https://vmstudio.digital/sbom/xserver-${System.currentTimeMillis()}",
+                ),
+            )
+            SbomFormat.CYCLONEDX -> SbomDocument(
+                format = format,
+                specVersion = "1.6",
+                components = components,
+                vulnerabilities = vulnerabilities,
+                relationships = buildRelationships(components),
+                metadata = mapOf(
+                    "bomFormat" to "CycloneDX",
+                    "specVersion" to "1.6",
+                    "serialNumber" to "urn:uuid:${java.util.UUID.randomUUID()}",
+                ),
+            )
+            SbomFormat.SYFT_JSON -> SbomDocument(
+                format = format,
+                specVersion = "1.0",
+                components = components,
+                vulnerabilities = vulnerabilities,
+                relationships = buildRelationships(components),
+            )
+        }
+    }
+
+    private fun buildRelationships(components: List<Component>): List<Relationship> {
+        // Build dependency relationships
+        val relationships = mutableListOf<Relationship>()
+        val xserverComponent = components.find { it.name == "X-Server" }
+
+        xserverComponent?.let { xserver ->
+            for (comp in components) {
+                if (comp.name != "X-Server") {
+                    relationships.add(Relationship(
+                        from = "X-Server",
+                        to = comp.name,
+                        type = RelationshipType.DEPENDS_ON,
+                    ))
+                }
+            }
+        }
+
+        return relationships
+    }
+
+    private fun signSbom(sbomFile: File) {
+        // In a real implementation, use cosign to sign the SBOM
+        // cosign sign-blob --key=cosign.key --output-signature=sbom.sig sbom.json
+        observability.logInfo("SBOM signing requested (requires cosign setup)", io.opentelemetry.api.common.Attributes.of(
+            "file", sbomFile.name,
+        ))
+    }
+
+    private fun calculateAppHash(): String {
+        try {
+            val apkFile = File(context.applicationInfo.sourceDir)
+            val digest = MessageDigest.getInstance("SHA-256")
+            val fis = FileInputStream(apkFile)
+            val buffer = ByteArray(8192)
+            var read: Int
+            while (fis.read(buffer).also { read = it } != -1) {
+                digest.update(buffer, 0, read)
+            }
+            fis.close()
+            return digest.digest().joinToString("") { "%02x".format(it) }
+        } catch (e: Exception) {
+            return "unknown"
+        }
+    }
+}

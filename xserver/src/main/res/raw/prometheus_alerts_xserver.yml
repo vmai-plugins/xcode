@@ -1,0 +1,228 @@
+groups:
+  - name: xserver.rules
+    interval: 30s
+    rules:
+      # Instance health
+      - alert: XServerInstanceDown
+        expr: up{job="xserver"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "X-Server instance {{ $labels.instance }} is down"
+          description: "X-Server instance {{ $labels.instance }} has been down for more than 1 minute."
+
+      - alert: XServerInstanceUnhealthy
+        expr: xserver_health_status{status="unhealthy"} == 1
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "X-Server instance {{ $labels.instance }} is unhealthy"
+          description: "X-Server instance {{ $labels.instance }} reports unhealthy status."
+
+      # Certificate alerts
+      - alert: XServerCertificateExpiringSoon
+        expr: xserver_cert_expiry_days < 30
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "X-Server certificate expiring soon on {{ $labels.instance }}"
+          description: "Certificate expires in {{ $value }} days on {{ $labels.instance }}."
+
+      - alert: XServerCertificateExpiringCritical
+        expr: xserver_cert_expiry_days < 7
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "X-Server certificate expiring critically soon on {{ $labels.instance }}"
+          description: "Certificate expires in {{ $value }} days on {{ $labels.instance }}. Immediate rotation required."
+
+      - alert: XServerCertificateExpired
+        expr: xserver_cert_expiry_days < 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "X-Server certificate EXPIRED on {{ $labels.instance }}"
+          description: "Certificate has expired on {{ $labels.instance }}. mTLS connections will fail."
+
+      # Resource alerts
+      - alert: XServerLowMemory
+        expr: (xserver_memory_available_bytes / xserver_memory_total_bytes) * 100 < 10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "X-Server low memory on {{ $labels.instance }}"
+          description: "Available memory is below 10% on {{ $labels.instance }}."
+
+      - alert: XServerCriticalMemory
+        expr: (xserver_memory_available_bytes / xserver_memory_total_bytes) * 100 < 5
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "X-Server critical memory on {{ $labels.instance }}"
+          description: "Available memory is below 5% on {{ $labels.instance }}. Risk of OOM kill."
+
+      - alert: XServerLowStorage
+        expr: (xserver_storage_available_bytes / xserver_storage_total_bytes) * 100 < 15
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "X-Server low storage on {{ $labels.instance }}"
+          description: "Available storage is below 15% on {{ $labels.instance }}."
+
+      - alert: XServerCriticalStorage
+        expr: (xserver_storage_available_bytes / xserver_storage_total_bytes) * 100 < 5
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "X-Server critical storage on {{ $labels.instance }}"
+          description: "Available storage is below 5% on {{ $labels.instance }}. Unable to write new data."
+
+      - alert: XServerLowBattery
+        expr: xserver_battery_percent < 20
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "X-Server low battery on {{ $labels.instance }}"
+          description: "Battery level is {{ $value }}% on {{ $labels.instance }}."
+
+      - alert: XServerCriticalBattery
+        expr: xserver_battery_percent < 10
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "X-Server critical battery on {{ $labels.instance }}"
+          description: "Battery level is {{ $value }}% on {{ $labels.instance }}. Device may shut down."
+
+      # Performance alerts
+      - alert: XServerHighLatency
+        expr: histogram_quantile(0.95, rate(xserver_http_request_duration_seconds_bucket[5m])) > 2
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "X-Server high latency on {{ $labels.instance }}"
+          description: "P95 latency is {{ $value }}s on {{ $labels.instance }}."
+
+      - alert: XServerHighErrorRate
+        expr: rate(xserver_http_requests_total{status=~"5.."}[5m]) / rate(xserver_http_requests_total[5m]) > 0.05
+        for: 3m
+        labels:
+          severity: warning
+        annotations:
+          summary: "X-Server high error rate on {{ $labels.instance }}"
+          description: "5xx error rate is above 5% on {{ $labels.instance }}."
+
+      - alert: XServerHighRateLimit
+        expr: rate(xserver_rate_limited_total[5m]) > 10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "X-Server high rate limiting on {{ $labels.instance }}"
+          description: "More than 10 requests per second being rate limited on {{ $labels.instance }}."
+
+      # Mesh alerts
+      - alert: XServerMeshPeerLost
+        expr: xserver_mesh_peer_count < 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "X-Server mesh peer lost on {{ $labels.instance }}"
+          description: "No mesh peers connected on {{ $labels.instance }}."
+
+      - alert: XServerMeshHighLatency
+        expr: xserver_mesh_peer_latency_ms > 1000
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "X-Server mesh high latency on {{ $labels.instance }}"
+          description: "Mesh peer latency is {{ $value }}ms on {{ $labels.instance }}."
+
+      # Task runner alerts
+      - alert: XServerTaskQueueBacklog
+        expr: xserver_task_queue_depth > 100
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "X-Server task queue backlog on {{ $labels.instance }}"
+          description: "Task queue has {{ $value }} pending tasks on {{ $labels.instance }}."
+
+      - alert: XServerTaskFailureRate
+        expr: rate(xserver_task_failed_total[5m]) / rate(xserver_task_total[5m]) > 0.2
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "X-Server high task failure rate on {{ $labels.instance }}"
+          description: "Task failure rate is above 20% on {{ $labels.instance }}."
+
+      # Model serving alerts
+      - alert: XServerModelInferenceHighLatency
+        expr: histogram_quantile(0.95, rate(xserver_model_inference_duration_seconds_bucket[5m])) > 10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "X-Server model inference high latency on {{ $labels.instance }}"
+          description: "Model {{ $labels.model_id }} P95 latency is {{ $value }}s on {{ $labels.instance }}."
+
+      - alert: XServerModelInferenceErrors
+        expr: rate(xserver_model_inference_errors_total[5m]) > 5
+        for: 3m
+        labels:
+          severity: warning
+        annotations:
+          summary: "X-Server model inference errors on {{ $labels.instance }}"
+          description: "Model {{ $labels.model_id }} has {{ $value }} errors/sec on {{ $labels.instance }}."
+
+      # GitOps alerts
+      - alert: XServerGitOpsSyncFailed
+        expr: xserver_gitops_sync_success == 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "X-Server GitOps sync failed on {{ $labels.instance }}"
+          description: "GitOps sync has been failing for 15 minutes on {{ $labels.instance }}."
+
+      - alert: XServerGitOpsDriftDetected
+        expr: xserver_gitops_drift_detected == 1
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "X-Server GitOps drift detected on {{ $labels.instance }}"
+          description: "Configuration drift detected between desired and actual state on {{ $labels.instance }}."
+
+      # Backup alerts
+      - alert: XServerBackupMissing
+        expr: time() - xserver_backup_last_success_timestamp > 86400
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "X-Server backup missing on {{ $labels.instance }}"
+          description: "No successful backup in the last 24 hours on {{ $labels.instance }}."
+
+      - alert: XServerBackupFailed
+        expr: xserver_backup_last_success == 0
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "X-Server backup failed on {{ $labels.instance }}"
+          description: "Last backup attempt failed on {{ $labels.instance }}."

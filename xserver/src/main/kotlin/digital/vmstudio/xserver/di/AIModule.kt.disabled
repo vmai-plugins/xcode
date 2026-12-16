@@ -1,0 +1,27 @@
+package digital.vmstudio.xserver.di
+
+import android.content.Context
+import dagger.Module
+import dagger.Provides
+import dagger.hilt.InstallIn
+import dagger.hilt.android.qualifiers.ApplicationContext
+import dagger.hilt.components.SingletonComponent
+import digital.vmstudio.xserver.ai.XServerModelServer
+import digital.vmstudio.xserver.config.XServerConfig
+import digital.vmstudio.xserver.observability.XServerObservability
+import javax.inject.Singleton
+
+@Module
+@InstallIn(SingletonComponent::class)
+object AIModule {
+
+    @Provides
+    @Singleton
+    fun provideModelServer(
+        @ApplicationContext context: Context,
+        config: XServerConfig,
+        observability: XServerObservability,
+    ): XServerModelServer {
+        return XServerModelServer(context, config, observability)
+    }
+}

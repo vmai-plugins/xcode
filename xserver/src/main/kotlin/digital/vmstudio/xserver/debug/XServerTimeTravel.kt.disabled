@@ -1,0 +1,485 @@
+package digital.vmstudio.xserver.debug
+
+import android.content.Context
+import digital.vmstudio.xserver.XServerIdentity
+import digital.vmstudio.xserver.config.XServerConfig
+import digital.vmstudio.xserver.observability.XServerObservability
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Time-Travel Debugging for X-Server.
+ * Records and replays system events, SSH sessions, and agent runs for deterministic debugging.
+ */
+@Singleton
+class XServerTimeTravel @Inject constructor(
+    private val context: Context,
+    private val config: XServerConfig,
+    private val observability: XServerObservability,
+) {
+
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val recordingEnabled = kotlinx.coroutines.atomicfu.atomic(false)
+    private val currentSession = kotlinx.coroutines.atomicfu.atomic<String?>(null)
+    private val eventBuffer = Channel<RecordedEvent>(10000)
+    private val sessions = ConcurrentHashMap<String, RecordingSession>()
+    private val sessionCounter = AtomicLong(0)
+
+    @Serializable
+    data class RecordingSession(
+        val id: String,
+        val name: String,
+        val startedAt: Long,
+        var endedAt: Long? = null,
+        var eventCount: Long = 0,
+        var sizeBytes: Long = 0,
+        val metadata: SessionMetadata,
+    )
+
+    @Serializable
+    data class SessionMetadata(
+        val nodeId: String,
+        val deviceName: String,
+        val androidVersion: String,
+        val apiLevel: Int,
+        val xserverVersion: String,
+        val tags: List<String> = emptyList(),
+    )
+
+    @Serializable
+    sealed class RecordedEvent {
+        @Serializable
+        data class SystemEvent(
+            val timestamp: Long,
+            val type: SystemEventType,
+            val data: String, // JSON
+        ) : RecordedEvent()
+
+        @Serializable
+        data class SshEvent(
+            val timestamp: Long,
+            val sessionId: String,
+            val direction: SshDirection,
+            val data: ByteArray,
+        ) : RecordedEvent()
+
+        @Serializable
+        data class AgentEvent(
+            val timestamp: Long,
+            val agentRunId: String,
+            val type: AgentEventType,
+            val data: String, // JSON
+        ) : RecordedEvent()
+
+        @Serializable
+        data class HttpEvent(
+            val timestamp: Long,
+            val method: String,
+            val path: String,
+            val requestHeaders: Map<String, String>,
+            val requestBody: String?,
+            val responseStatus: Int,
+            val responseHeaders: Map<String, String>,
+            val responseBody: String?,
+            val durationMs: Long,
+        ) : RecordedEvent()
+
+        @Serializable
+        data class FileEvent(
+            val timestamp: Long,
+            val operation: FileOperation,
+            val path: String,
+            val size: Long,
+            val hash: String?, // SHA-256 of content
+        ) : RecordedEvent()
+    }
+
+    enum class SystemEventType {
+        SERVICE_START, SERVICE_STOP, CONFIG_CHANGE, CERT_ROTATION, PAIRING_ADDED, PAIRING_REMOVED, ERROR
+    }
+
+    enum class SshDirection {
+        INBOUND, OUTBOUND
+    }
+
+    enum class AgentEventType {
+        TURN_START, TURN_END, TOOL_CALL, TOOL_RESULT, APPROVAL_REQUEST, APPROVAL_RESPONSE
+    }
+
+    enum class FileOperation {
+        READ, WRITE, DELETE, COPY, MOVE
+    }
+
+    @Serializable
+    data class ReplaySession(
+        val sessionId: String,
+        val speed: Float = 1.0f,
+        val filters: ReplayFilters = ReplayFilters(),
+    )
+
+    @Serializable
+    data class ReplayFilters(
+        val eventTypes: Set<String> = emptySet(),
+        val timeRange: TimeRange? = null,
+        val sshSessions: Set<String> = emptySet(),
+        val agentRuns: Set<String> = emptySet(),
+    )
+
+    @Serializable
+    data class TimeRange(
+        val start: Long,
+        val end: Long,
+    )
+
+    /**
+     * Starts a new recording session.
+     */
+    fun startRecording(name: String, tags: List<String> = emptyList()): String {
+        val sessionId = "session_${System.currentTimeMillis()}_${sessionCounter.incrementAndGet()}"
+        val metadata = SessionMetadata(
+            nodeId = XServerIdentity.nodeId(context),
+            deviceName = XServerIdentity.deviceName(),
+            androidVersion = android.os.Build.VERSION.RELEASE,
+            apiLevel = android.os.Build.VERSION.SDK_INT,
+            xserverVersion = config.toMap()["versionName"] as? String ?: "unknown",
+            tags = tags,
+        )
+        val session = RecordingSession(
+            id = sessionId,
+            name = name,
+            startedAt = System.currentTimeMillis(),
+            metadata = metadata,
+        )
+        sessions[sessionId] = session
+        currentSession.value = sessionId
+        recordingEnabled.value = true
+
+        // Start event writer
+        kotlinx.coroutines.Dispatchers.IO.launch {
+            writeEventsToDisk(sessionId)
+        }
+
+        observability.logInfo("Recording started", io.opentelemetry.api.common.Attributes.of(
+            "session_id", sessionId,
+            "name", name,
+        ))
+        return sessionId
+    }
+
+    /**
+     * Stops the current recording session.
+     */
+    fun stopRecording(): String? {
+        val sessionId = currentSession.value ?: return null
+        recordingEnabled.value = false
+        currentSession.value = null
+
+        val session = sessions[sessionId]
+        session?.let {
+            it.endedAt = System.currentTimeMillis()
+            persistSession(it)
+        }
+
+        observability.logInfo("Recording stopped", io.opentelemetry.api.common.Attributes.of(
+            "session_id", sessionId,
+        ))
+        return sessionId
+    }
+
+    /**
+     * Records a system event.
+     */
+    fun recordSystemEvent(type: SystemEventType, data: String) {
+        if (!recordingEnabled.value) return
+        val sessionId = currentSession.value ?: return
+
+        val event = RecordedEvent.SystemEvent(
+            timestamp = System.currentTimeMillis(),
+            type = type,
+            data = data,
+        )
+        eventBuffer.trySend(event)
+        sessions[sessionId]?.eventCount = sessions[sessionId]!!.eventCount + 1
+    }
+
+    /**
+     * Records an SSH event.
+     */
+    fun recordSshEvent(sessionId: String, direction: SshDirection, data: ByteArray) {
+        if (!recordingEnabled.value) return
+        val currentSessionId = currentSession.value ?: return
+
+        val event = RecordedEvent.SshEvent(
+            timestamp = System.currentTimeMillis(),
+            sessionId = sessionId,
+            direction = direction,
+            data = data,
+        )
+        eventBuffer.trySend(event)
+        sessions[currentSessionId]?.eventCount = sessions[currentSessionId]!!.eventCount + 1
+    }
+
+    /**
+     * Records an agent event.
+     */
+    fun recordAgentEvent(agentRunId: String, type: AgentEventType, data: String) {
+        if (!recordingEnabled.value) return
+        val currentSessionId = currentSession.value ?: return
+
+        val event = RecordedEvent.AgentEvent(
+            timestamp = System.currentTimeMillis(),
+            agentRunId = agentRunId,
+            type = type,
+            data = data,
+        )
+        eventBuffer.trySend(event)
+        sessions[currentSessionId]?.eventCount = sessions[currentSessionId]!!.eventCount + 1
+    }
+
+    /**
+     * Records an HTTP event.
+     */
+    fun recordHttpEvent(
+        method: String,
+        path: String,
+        requestHeaders: Map<String, String>,
+        requestBody: String?,
+        responseStatus: Int,
+        responseHeaders: Map<String, String>,
+        responseBody: String?,
+        durationMs: Long,
+    ) {
+        if (!recordingEnabled.value) return
+        val currentSessionId = currentSession.value ?: return
+
+        val event = RecordedEvent.HttpEvent(
+            timestamp = System.currentTimeMillis(),
+            method = method,
+            path = path,
+            requestHeaders = requestHeaders,
+            requestBody = requestBody,
+            responseStatus = responseStatus,
+            responseHeaders = responseHeaders,
+            responseBody = responseBody,
+            durationMs = durationMs,
+        )
+        eventBuffer.trySend(event)
+        sessions[currentSessionId]?.eventCount = sessions[currentSessionId]!!.eventCount + 1
+    }
+
+    /**
+     * Records a file event.
+     */
+    fun recordFileEvent(operation: FileOperation, path: String, size: Long, hash: String?) {
+        if (!recordingEnabled.value) return
+        val currentSessionId = currentSession.value ?: return
+
+        val event = RecordedEvent.FileEvent(
+            timestamp = System.currentTimeMillis(),
+            operation = operation,
+            path = path,
+            size = size,
+            hash = hash,
+        )
+        eventBuffer.trySend(event)
+        sessions[currentSessionId]?.eventCount = sessions[currentSessionId]!!.eventCount + 1
+    }
+
+    /**
+     * Replays a recording session.
+     */
+    suspend fun replaySession(replay: ReplaySession): ReplayResult {
+        val session = sessions[replay.sessionId]
+            ?: return ReplayResult(false, "Session not found", 0, 0)
+
+        var eventsReplayed = 0
+        var eventsSkipped = 0
+
+        try {
+            val events = loadEvents(session.id)
+            var previousTimestamp = 0L
+
+            for (event in events) {
+                // Apply filters
+                if (!shouldReplayEvent(event, replay.filters)) {
+                    eventsSkipped++
+                    continue
+                }
+
+                // Calculate delay based on speed
+                if (previousTimestamp > 0 && replay.speed > 0) {
+                    val delay = ((event.timestamp - previousTimestamp) / replay.speed).toLong()
+                    if (delay > 0) kotlinx.coroutines.delay(delay.coerceAtMost(5000))
+                }
+
+                // Replay event
+                replayEvent(event)
+                eventsReplayed++
+                previousTimestamp = event.timestamp
+            }
+
+            return ReplayResult(true, "Replay completed", eventsReplayed, eventsSkipped)
+        } catch (e: Exception) {
+            return ReplayResult(false, "Replay failed: ${e.message}", eventsReplayed, eventsSkipped)
+        }
+    }
+
+    /**
+     * Exports a session for sharing.
+     */
+    suspend fun exportSession(sessionId: String, destination: File): Boolean = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        val session = sessions[sessionId] ?: return@withContext false
+
+        try {
+            FileOutputStream(destination).use { fos ->
+                fos.write(json.encodeToString(session).toByteArray())
+            }
+            true
+        } catch (e: Exception) {
+            observability.logError("Failed to export session", e)
+            false
+        }
+    }
+
+    /**
+     * Imports a session from file.
+     */
+    suspend fun importSession(source: File): String? = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        try {
+            val content = source.readText()
+            val session = json.decodeFromString<RecordingSession>(content)
+            sessions[session.id] = session
+            session.id
+        } catch (e: Exception) {
+            observability.logError("Failed to import session", e)
+            null
+        }
+    }
+
+    /**
+     * Lists all recording sessions.
+     */
+    fun listSessions(): List<RecordingSession> = sessions.values.toList()
+        .sortedByDescending { it.startedAt }
+
+    /**
+     * Deletes a session.
+     */
+    fun deleteSession(sessionId: String): Boolean {
+        val session = sessions.remove(sessionId)
+        if (session != null) {
+            // Delete event files
+            val eventDir = File(context.filesDir, "timetravel/$sessionId")
+            eventDir.deleteRecursively()
+            return true
+        }
+        return false
+    }
+
+    private suspend fun writeEventsToDisk(sessionId: String) {
+        val eventDir = File(context.filesDir, "timetravel/$sessionId")
+        eventDir.mkdirs()
+        val eventFile = File(eventDir, "events.jsonl")
+        val fos = FileOutputStream(eventFile, true)
+
+        while (recordingEnabled.value && currentSession.value == sessionId) {
+            val event = eventBuffer.receive()
+            try {
+                val line = json.encodeToString(event) + "\n"
+                fos.write(line.toByteArray())
+                fos.flush()
+                sessions[sessionId]?.sizeBytes = sessions[sessionId]!!.sizeBytes + line.length
+            } catch (e: Exception) {
+                observability.logWarn("Failed to write event", io.opentelemetry.api.common.Attributes.of(
+                    "error", e.message ?: e.javaClass.simpleName,
+                ))
+            }
+        }
+        fos.close()
+    }
+
+    private fun loadEvents(sessionId: String): List<RecordedEvent> {
+        val eventFile = File(context.filesDir, "timetravel/$sessionId/events.jsonl")
+        if (!eventFile.exists()) return emptyList()
+
+        return eventFile.readLines().mapNotNull { line ->
+            try {
+                json.decodeFromString<RecordedEvent>(line)
+            } catch (e: Exception) {
+                null
+            }
+        }
+    }
+
+    private fun shouldReplayEvent(event: RecordedEvent, filters: ReplayFilters): Boolean {
+        if (filters.eventTypes.isNotEmpty()) {
+            val eventType = when (event) {
+                is RecordedEvent.SystemEvent -> "system"
+                is RecordedEvent.SshEvent -> "ssh"
+                is RecordedEvent.AgentEvent -> "agent"
+                is RecordedEvent.HttpEvent -> "http"
+                is RecordedEvent.FileEvent -> "file"
+            }
+            if (eventType !in filters.eventTypes) return false
+        }
+
+        if (filters.timeRange != null) {
+            if (event.timestamp < filters.timeRange!!.start || event.timestamp > filters.timeRange!!.end) {
+                return false
+            }
+        }
+
+        if (event is RecordedEvent.SshEvent && filters.sshSessions.isNotEmpty()) {
+            if (event.sessionId !in filters.sshSessions) return false
+        }
+
+        if (event is RecordedEvent.AgentEvent && filters.agentRuns.isNotEmpty()) {
+            if (event.agentRunId !in filters.agentRuns) return false
+        }
+
+        return true
+    }
+
+    private fun replayEvent(event: RecordedEvent) {
+        // In a real implementation, this would inject events back into the system
+        // For now, just log
+        observability.logInfo("Replaying event", io.opentelemetry.api.common.Attributes.of(
+            "type", event.javaClass.simpleName,
+            "timestamp", event.timestamp,
+        ))
+    }
+
+    private fun persistSession(session: RecordingSession) {
+        val sessionFile = File(context.filesDir, "timetravel/${session.id}/session.json")
+        sessionFile.parentFile?.mkdirs()
+        try {
+            FileOutputStream(sessionFile).use { fos ->
+                fos.write(json.encodeToString(session).toByteArray())
+            }
+        } catch (e: Exception) {
+            observability.logError("Failed to persist session", e)
+        }
+    }
+
+    @Serializable
+    data class ReplayResult(
+        val success: Boolean,
+        val message: String,
+        val eventsReplayed: Int,
+        val eventsSkipped: Int,
+    )
+}

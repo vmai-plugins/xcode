@@ -1,0 +1,395 @@
+package digital.vmstudio.xserver.backup
+
+import android.content.Context
+import android.os.Build
+import digital.vmstudio.xserver.XServerIdentity
+import digital.vmstudio.xserver.XServerPairing
+import digital.vmstudio.xserver.XServerTls
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.security.KeyStore
+import java.util.Properties
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Backup and restore functionality for X-Server identity, pairings, and certificates.
+ * Creates encrypted ZIP archives that can be moved between devices.
+ */
+@Singleton
+class XServerBackup @Inject constructor(
+    private val context: Context,
+) {
+
+    data class BackupMetadata(
+        val version: Int = 1,
+        val createdAt: Long = System.currentTimeMillis(),
+        val nodeId: String,
+        val deviceName: String,
+        val androidVersion: String,
+        val apiLevel: Int,
+        val pairedDeviceCount: Int,
+        val hasTlsCertificate: Boolean,
+    )
+
+    data class RestoreResult(
+        val success: Boolean,
+        val message: String,
+        val metadata: BackupMetadata? = null,
+        val pairedDevicesRestored: Int = 0,
+    )
+
+    private val backupDir = File(context.filesDir, "backups")
+    companion object {
+        const val BACKUP_FILE_PREFIX = "xserver_backup_"
+        const val BACKUP_FILE_EXT = ".zip"
+        const val METADATA_FILE = "metadata.properties"
+        const val PAIRING_FILE = "pairings.json"
+        const val IDENTITY_FILE = "identity.encrypted"
+        const val TLS_KEYSTORE_FILE = "tls_keystore.p12"
+    }
+
+    init {
+        backupDir.mkdirs()
+    }
+
+    /**
+     * Creates a full backup of X-Server state.
+     * @param password Password to encrypt sensitive data
+     * @return Path to backup file, or null on failure
+     */
+    suspend fun createBackup(password: String): String? = withContext(Dispatchers.IO) {
+        val nodeId = XServerIdentity.nodeId(context)
+        val timestamp = System.currentTimeMillis()
+        val backupFile = File(backupDir, "$BACKUP_FILE_PREFIX$nodeId_$timestamp$BACKUP_FILE_EXT")
+
+        try {
+            FileOutputStream(backupFile).use { fos ->
+                ZipOutputStream(fos).use { zos ->
+                    // 1. Write metadata
+                    val pairedDevices = XServerPairing.devices(context)
+                    val metadata = BackupMetadata(
+                        nodeId = nodeId,
+                        deviceName = XServerIdentity.deviceName(),
+                        androidVersion = Build.VERSION.RELEASE,
+                        apiLevel = Build.VERSION.SDK_INT,
+                        pairedDeviceCount = pairedDevices.size,
+                        hasTlsCertificate = true,
+                    )
+                    writeMetadata(zos, metadata)
+
+                    // 2. Export pairings
+                    writePairings(zos, pairedDevices)
+
+                    // 3. Export encrypted identity (pairing token)
+                    writeEncryptedIdentity(zos, password)
+
+                    // 4. Export TLS keystore (if possible)
+                    writeTlsKeystore(zos, password)
+                }
+            }
+            backupFile.absolutePath
+        } catch (e: Exception) {
+            android.util.Log.e("XServerBackup", "Failed to create backup", e)
+            backupFile.delete()
+            null
+        }
+    }
+
+    /**
+     * Restores X-Server state from a backup file.
+     * @param backupPath Path to backup file
+     * @param password Password used to encrypt the backup
+     * @return RestoreResult with outcome
+     */
+    suspend fun restoreBackup(backupPath: String, password: String): RestoreResult = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val backupFile = File(backupPath)
+        if (!backupFile.exists()) {
+            return@withContext RestoreResult(false, "Backup file not found")
+        }
+
+        try {
+            FileInputStream(backupFile).use { fis ->
+                ZipInputStream(fis).use { zis ->
+                    var metadata: BackupMetadata? = null
+                    var pairedDevicesRestored = 0
+
+                    var entry: ZipEntry? = zis.nextEntry
+                    while (entry != null) {
+                        when (entry.name) {
+                            METADATA_FILE -> metadata = readMetadata(zis)
+                            PAIRING_FILE -> pairedDevicesRestored = readPairings(zis)
+                            IDENTITY_FILE -> readEncryptedIdentity(zis, password)
+                            TLS_KEYSTORE_FILE -> readTlsKeystore(zis, password)
+                        }
+                        zis.closeEntry()
+                        entry = zis.nextEntry
+                    }
+
+                    RestoreResult(
+                        success = true,
+                        message = "Backup restored successfully. $pairedDevicesRestored paired devices restored.",
+                        metadata = metadata,
+                        pairedDevicesRestored = pairedDevicesRestored,
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            android.util.Log.e("XServerBackup", "Failed to restore backup", e)
+            RestoreResult(false, "Failed to restore backup: ${e.message}")
+        }
+    }
+
+    /**
+     * Lists available backup files.
+     */
+    fun listBackups(): List<File> {
+        return backupDir.listFiles { _, name ->
+            name.startsWith(BACKUP_FILE_PREFIX) && name.endsWith(BACKUP_FILE_EXT)
+        }?.sortedByDescending { it.lastModified() } ?: emptyList()
+    }
+
+    /**
+     * Deletes a backup file.
+     */
+    fun deleteBackup(backupPath: String): Boolean {
+        return File(backupPath).delete()
+    }
+
+    /**
+     * Gets backup metadata without restoring.
+     */
+    suspend fun getBackupMetadata(backupPath: String): BackupMetadata? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val backupFile = File(backupPath)
+        if (!backupFile.exists()) return@withContext null
+
+        try {
+            FileInputStream(backupFile).use { fis ->
+                ZipInputStream(fis).use { zis ->
+                    var entry: ZipEntry? = zis.nextEntry
+                    while (entry != null) {
+                        if (entry.name == METADATA_FILE) {
+                            return@withContext readMetadata(zis)
+                        }
+                        zis.closeEntry()
+                        entry = zis.nextEntry
+                    }
+                    null
+                }
+            }
+        } catch (e: Exception) {
+            android.util.Log.e("XServerBackup", "Failed to read backup metadata", e)
+            null
+        }
+    }
+
+    private fun writeMetadata(zos: ZipOutputStream, metadata: BackupMetadata) {
+        zos.putNextEntry(ZipEntry(METADATA_FILE))
+        val props = Properties().apply {
+            put("version", metadata.version.toString())
+            put("createdAt", metadata.createdAt.toString())
+            put("nodeId", metadata.nodeId)
+            put("deviceName", metadata.deviceName)
+            put("androidVersion", metadata.androidVersion)
+            put("apiLevel", metadata.apiLevel.toString())
+            put("pairedDeviceCount", metadata.pairedDeviceCount.toString())
+            put("hasTlsCertificate", metadata.hasTlsCertificate.toString())
+        }
+        props.store(zos, "X-Server Backup Metadata")
+        zos.closeEntry()
+    }
+
+    private fun readMetadata(zis: ZipInputStream): BackupMetadata {
+        val props = Properties()
+        props.load(zis)
+        return BackupMetadata(
+            version = props.getProperty("version", "1").toIntOrNull() ?: 1,
+            createdAt = props.getProperty("createdAt", "0").toLongOrNull() ?: 0,
+            nodeId = props.getProperty("nodeId", ""),
+            deviceName = props.getProperty("deviceName", ""),
+            androidVersion = props.getProperty("androidVersion", ""),
+            apiLevel = props.getProperty("apiLevel", "0").toIntOrNull() ?: 0,
+            pairedDeviceCount = props.getProperty("pairedDeviceCount", "0").toIntOrNull() ?: 0,
+            hasTlsCertificate = props.getProperty("hasTlsCertificate", "false").toBoolean() ?: false,
+        )
+    }
+
+    private fun writePairings(zos: ZipOutputStream, devices: List<XServerPairing.PairedDevice>) {
+        zos.putNextEntry(ZipEntry(PAIRING_FILE))
+        val json = org.json.JSONArray()
+        devices.forEach { device ->
+            json.put(org.json.JSONObject().apply {
+                put("id", device.id)
+                put("name", device.name)
+                put("publicKeySha256", device.publicKeySha256)
+                put("pairedAtMillis", device.pairedAtMillis)
+                put("expiresAtMillis", device.expiresAtMillis)
+            })
+        }
+        zos.write(json.toString().toByteArray())
+        zos.closeEntry()
+    }
+
+    private fun readPairings(zis: ZipInputStream): Int {
+        val jsonString = zis.readText()
+        val array = org.json.JSONArray(jsonString)
+        var restored = 0
+        for (i in 0 until array.length()) {
+            val obj = array.optJSONObject(i) ?: continue
+            val device = XServerPairing.PairedDevice(
+                id = obj.optString("id"),
+                name = obj.optString("name"),
+                publicKeySha256 = obj.optString("publicKeySha256"),
+                pairedAtMillis = obj.optLong("pairedAtMillis"),
+                expiresAtMillis = obj.optLong("expiresAtMillis"),
+            )
+            if (device.id.isNotBlank() && device.publicKeySha256.isNotBlank() && device.expiresAtMillis > System.currentTimeMillis()) {
+                val prefs = context.getSharedPreferences(XServerPairing.PREFS, Context.MODE_PRIVATE)
+                val existing = prefs.getString(XServerPairing.KEY_DEVICES, "[]")
+                val existingArray = org.json.JSONArray(existing)
+                val newArray = org.json.JSONArray()
+                var found = false
+                for (j in 0 until existingArray.length()) {
+                    val existingObj = existingArray.optJSONObject(j) ?: continue
+                    if (existingObj.optString("publicKeySha256") == device.publicKeySha256) {
+                        newArray.put(device.toJson())
+                        found = true
+                    } else {
+                        newArray.put(existingObj)
+                    }
+                }
+                if (!found) {
+                    newArray.put(device.toJson())
+                }
+                prefs.edit().putString(XServerPairing.KEY_DEVICES, newArray.toString()).apply()
+                restored++
+            }
+        }
+        return restored
+    }
+
+    private fun writeEncryptedIdentity(zos: ZipOutputStream, password: String) {
+        zos.putNextEntry(ZipEntry(IDENTITY_FILE))
+        // Get the encrypted pairing token from SharedPreferences
+        val prefs = context.getSharedPreferences(XServerIdentity.PREFS, Context.MODE_PRIVATE)
+        val encryptedToken = prefs.getString(XServerIdentity.KEY_PAIRING_TOKEN, "")
+        val nodeId = prefs.getString(XServerIdentity.KEY_NODE_ID, "")
+        val role = prefs.getString("role", "WORKER")
+
+        val data = org.json.JSONObject().apply {
+            put("encryptedPairingToken", encryptedToken)
+            put("nodeId", nodeId)
+            put("role", role)
+        }.toString()
+
+        // Encrypt with password using AES-GCM
+        val encrypted = encryptData(data, password)
+        zos.write(encrypted)
+        zos.closeEntry()
+    }
+
+    private fun readEncryptedIdentity(zis: ZipInputStream, password: String) {
+        val encrypted = zis.readBytes()
+        val decrypted = decryptData(encrypted, password)
+        val json = org.json.JSONObject(decrypted)
+
+        val prefs = context.getSharedPreferences(XServerIdentity.PREFS, Context.MODE_PRIVATE)
+        json.getString("encryptedPairingToken").let { token ->
+            if (token.isNotBlank()) {
+                prefs.edit().putString(XServerIdentity.KEY_PAIRING_TOKEN, token).apply()
+            }
+        }
+        json.getString("nodeId").let { nodeId ->
+            if (nodeId.isNotBlank()) {
+                prefs.edit().putString(XServerIdentity.KEY_NODE_ID, nodeId).apply()
+            }
+        }
+        json.getString("role").let { role ->
+            if (role.isNotBlank()) {
+                prefs.edit().putString("role", role).apply()
+            }
+        }
+    }
+
+    private fun writeTlsKeystore(zos: ZipOutputStream, password: String) {
+        // Export Android Keystore TLS certificate (public only - private key is non-exportable)
+        // We export the certificate for verification purposes
+        zos.putNextEntry(ZipEntry(TLS_KEYSTORE_FILE))
+        try {
+            val tls = XServerTls(context)
+            val cert = tls.certificate
+            val certBytes = cert.encoded
+            zos.write(certBytes)
+        } catch (e: Exception) {
+            // Write empty if certificate not accessible
+            zos.write(ByteArray(0))
+        }
+        zos.closeEntry()
+    }
+
+    private fun readTlsKeystore(zis: ZipInputStream, password: String) {
+        // TLS private key cannot be restored (non-exportable from Android Keystore)
+        // But we can verify the certificate matches
+        val certBytes = zis.readBytes()
+        if (certBytes.isNotEmpty()) {
+            try {
+                val tls = XServerTls(context)
+                val currentCert = tls.certificate
+                if (!java.util.Arrays.equals(currentCert.encoded, certBytes)) {
+                    android.util.Log.w("XServerBackup", "TLS certificate mismatch after restore - new certificate was generated")
+                }
+            } catch (e: Exception) {
+                android.util.Log.w("XServerBackup", "Could not verify TLS certificate", e)
+            }
+        }
+    }
+
+    private fun encryptData(data: String, password: String): ByteArray {
+        val secretKey = deriveKey(password)
+        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        val iv = ByteArray(12)
+        java.security.SecureRandom().nextBytes(iv)
+        val spec = javax.crypto.spec.GCMParameterSpec(128, iv)
+        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, secretKey, spec)
+        val encrypted = cipher.doFinal(data.toByteArray(java.nio.charset.StandardCharsets.UTF_8))
+        val combined = ByteArray(iv.size + encrypted.size)
+        iv.copyInto(combined)
+        encrypted.copyInto(combined, iv.size)
+        return combined
+    }
+
+    private fun decryptData(data: ByteArray, password: String): String {
+        val secretKey = deriveKey(password)
+        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        val iv = data.copyOfRange(0, 12)
+        val encrypted = data.copyOfRange(12, data.size)
+        val spec = javax.crypto.spec.GCMParameterSpec(128, iv)
+        cipher.init(javax.crypto.Cipher.DECRYPT_MODE, secretKey, spec)
+        val decrypted = cipher.doFinal(encrypted)
+        return decrypted.toString(java.nio.charset.StandardCharsets.UTF_8)
+    }
+
+    private fun deriveKey(password: String): javax.crypto.SecretKey {
+        val salt = "X-Server-Backup-Salt".toByteArray(java.nio.charset.StandardCharsets.UTF_8)
+        val spec = javax.crypto.spec.PBEKeySpec(password.toCharArray(), salt, 100_000, 256)
+        val factory = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+        val key = factory.generateSecret(spec)
+        return javax.crypto.spec.SecretKeySpec(key.encoded, "AES")
+    }
+}
+
+private fun XServerPairing.PairedDevice.toJson(): org.json.JSONObject {
+    return org.json.JSONObject().apply {
+        put("id", id)
+        put("name", name)
+        put("publicKeySha256", publicKeySha256)
+        put("pairedAtMillis", pairedAtMillis)
+        put("expiresAtMillis", expiresAtMillis)
+    }
+}

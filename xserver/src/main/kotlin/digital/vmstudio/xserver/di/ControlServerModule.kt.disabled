@@ -1,0 +1,33 @@
+package digital.vmstudio.xserver.di
+
+import android.content.Context
+import dagger.Module
+import dagger.Provides
+import dagger.hilt.InstallIn
+import dagger.hilt.android.qualifiers.ApplicationContext
+import dagger.hilt.components.SingletonComponent
+import digital.vmstudio.xserver.config.XServerConfig
+import digital.vmstudio.xserver.observability.XServerObservability
+import digital.vmstudio.xserver.backup.XServerBackup
+import digital.vmstudio.xserver.XServerControlServer
+import digital.vmstudio.xserver.XServerTls
+import javax.inject.Singleton
+
+@Module
+@InstallIn(SingletonComponent::class)
+object ControlServerModule {
+
+    @Provides
+    @Singleton
+    fun provideControlServer(
+        @ApplicationContext context: Context,
+        config: XServerConfig,
+        observability: XServerObservability,
+        backup: XServerBackup,
+        tls: XServerTls,
+    ): XServerControlServer {
+        return XServerControlServer(context, config, observability, backup, tls) { listening, error, fingerprint ->
+            // This callback will be handled by the runtime service
+        }
+    }
+}

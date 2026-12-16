@@ -1,0 +1,38 @@
+package digital.vmstudio.xserver.di
+
+import android.content.Context
+import dagger.Module
+import dagger.Provides
+import dagger.hilt.InstallIn
+import dagger.hilt.android.qualifiers.ApplicationContext
+import dagger.hilt.components.SingletonComponent
+import digital.vmstudio.xserver.config.XServerConfig
+import digital.vmstudio.xserver.observability.XServerHealthProbes
+import digital.vmstudio.xserver.observability.XServerObservability
+import digital.vmstudio.xserver.XServerTls
+import javax.inject.Singleton
+
+@Module
+@InstallIn(SingletonComponent::class)
+object ObservabilityModule {
+
+    @Provides
+    @Singleton
+    fun provideObservability(
+        @ApplicationContext context: Context,
+        config: XServerConfig,
+    ): XServerObservability {
+        return XServerObservability(context, config)
+    }
+
+    @Provides
+    @Singleton
+    fun provideHealthProbes(
+        observability: XServerObservability,
+        controlServer: XServerControlServer,
+        tls: XServerTls,
+        config: XServerConfig,
+    ): XServerHealthProbes {
+        return XServerHealthProbes(observability, controlServer, tls, config)
+    }
+}

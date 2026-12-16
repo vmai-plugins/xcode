@@ -1,0 +1,373 @@
+package digital.vmstudio.xserver.observability
+
+import android.content.Context
+import digital.vmstudio.xserver.config.XServerConfig
+import io.opentelemetry.api.GlobalOpenTelemetry
+import io.opentelemetry.api.common.Attributes
+import io.opentelemetry.api.logs.Logger
+import io.opentelemetry.api.logs.Severity
+import io.opentelemetry.api.metrics.DoubleHistogram
+import io.opentelemetry.api.metrics.LongCounter
+import io.opentelemetry.api.metrics.Meter
+import io.opentelemetry.api.trace.Span
+import io.opentelemetry.api.trace.SpanKind
+import io.opentelemetry.api.trace.StatusCode
+import io.opentelemetry.api.trace.Tracer
+import io.opentelemetry.context.Scope
+import io.opentelemetry.exporter.otlp.logs.OtlpGrpcLogRecordExporter
+import io.opentelemetry.exporter.otlp.metrics.OtlpGrpcMetricExporter
+import io.opentelemetry.exporter.otlp.trace.OtlpGrpcSpanExporter
+import io.opentelemetry.exporter.prometheus.PrometheusHttpServer
+import io.opentelemetry.sdk.OpenTelemetrySdk
+import io.opentelemetry.sdk.logs.SdkLoggerProvider
+import io.opentelemetry.sdk.logs.export.BatchLogRecordProcessor
+import io.opentelemetry.sdk.metrics.SdkMeterProvider
+import io.opentelemetry.sdk.metrics.export.PeriodicMetricReader
+import io.opentelemetry.sdk.resources.Resource
+import io.opentelemetry.sdk.trace.SdkTracerProvider
+import io.opentelemetry.sdk.trace.export.BatchSpanProcessor
+import io.opentelemetry.semconv.ServiceAttributes
+import java.net.InetSocketAddress
+import java.util.concurrent.TimeUnit
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Central observability initialization for X-Server.
+ * Provides OpenTelemetry tracing, metrics, and structured logging.
+ */
+@Singleton
+class XServerObservability @Inject constructor(
+    private val context: Context,
+    private val config: XServerConfig,
+) {
+
+    private var initialized = false
+    private var prometheusServer: PrometheusHttpServer? = null
+
+    val tracer: Tracer
+        get() = GlobalOpenTelemetry.getTracer("digital.vmstudio.xserver")
+
+    val meter: Meter
+        get() = GlobalOpenTelemetry.getMeter("digital.vmstudio.xserver")
+
+    val logger: Logger
+        get() = GlobalOpenTelemetry.getLogger("digital.vmstudio.xserver")
+
+    // Metrics
+    val httpRequestsTotal: LongCounter
+        get() = meter.counterBuilder("xserver_http_requests_total")
+            .setDescription("Total HTTP requests handled")
+            .setUnit("1")
+            .build()
+
+    val httpRequestDuration: DoubleHistogram
+        get() = meter.histogramBuilder("xserver_http_request_duration_seconds")
+            .setDescription("HTTP request latency")
+            .setUnit("s")
+            .build()
+
+    val activeConnections: LongCounter
+        get() = meter.counterBuilder("xserver_active_connections")
+            .setDescription("Currently active TLS connections")
+            .setUnit("1")
+            .build()
+
+    val certRotationsTotal: LongCounter
+        get() = meter.counterBuilder("xserver_cert_rotations_total")
+            .setDescription("Total certificate rotations performed")
+            .setUnit("1")
+            .build()
+
+    val rateLimitedTotal: LongCounter
+        get() = meter.counterBuilder("xserver_rate_limited_total")
+            .setDescription("Total requests rate limited")
+            .setUnit("1")
+            .build()
+
+    val pairedDevices: LongCounter
+        get() = meter.counterBuilder("xserver_paired_devices_total")
+            .setDescription("Total paired devices")
+            .setUnit("1")
+            .build()
+
+    val batteryPercent = meter.gaugeBuilder("xserver_battery_percent")
+        .setDescription("Current battery percentage")
+        .setUnit("%")
+        .ofLongs()
+        .buildWithCallback { measurement ->
+            val health = XServerHealthReader.read(context)
+            measurement.record(health.batteryPercent.toLong())
+        }
+
+    val availableMemoryBytes = meter.gaugeBuilder("xserver_memory_available_bytes")
+        .setDescription("Available memory in bytes")
+        .setUnit("By")
+        .ofLongs()
+        .buildWithCallback { measurement ->
+            val health = XServerHealthReader.read(context)
+            measurement.record(health.availableMemoryBytes)
+        }
+
+    val availableStorageBytes = meter.gaugeBuilder("xserver_storage_available_bytes")
+        .setDescription("Available storage in bytes")
+        .setUnit("By")
+        .ofLongs()
+        .buildWithCallback { measurement ->
+            val health = XServerHealthReader.read(context)
+            measurement.record(health.availableStorageBytes)
+        }
+
+    fun initialize() {
+        if (initialized) return
+        synchronized(this) {
+            if (initialized) return
+
+            val resource = Resource.getDefault().merge(
+                Resource.create(Attributes.of(
+                    ServiceAttributes.SERVICE_NAME, "xserver",
+                    ServiceAttributes.SERVICE_VERSION, BuildConfig.VERSION_NAME,
+                    ServiceAttributes.SERVICE_INSTANCE_ID, XServerIdentity.nodeId(context),
+                ))
+            )
+
+            val tracerProviderBuilder = SdkTracerProvider.builder()
+                .setResource(resource)
+
+            val meterProviderBuilder = SdkMeterProvider.builder()
+                .setResource(resource)
+
+            val loggerProviderBuilder = SdkLoggerProvider.builder()
+                .setResource(resource)
+
+            // Configure OTLP exporters if endpoint provided
+            config.otlpEndpoint?.let { endpoint ->
+                val spanExporter = OtlpGrpcSpanExporter.builder()
+                    .setEndpoint(endpoint)
+                    .build()
+                tracerProviderBuilder.addSpanProcessor(BatchSpanProcessor.builder(spanExporter).build())
+
+                val metricExporter = OtlpGrpcMetricExporter.builder()
+                    .setEndpoint(endpoint)
+                    .build()
+                meterProviderBuilder.registerMetricReader(
+                    PeriodicMetricReader.builder(metricExporter)
+                        .setInterval(config.otlpExportIntervalSeconds.toLong(), TimeUnit.SECONDS)
+                        .build()
+                )
+
+                val logExporter = OtlpGrpcLogRecordExporter.builder()
+                    .setEndpoint(endpoint)
+                    .build()
+                loggerProviderBuilder.addLogRecordProcessor(BatchLogRecordProcessor.builder(logExporter).build())
+            }
+
+            // Always add Prometheus exporter for local scraping
+            try {
+                prometheusServer = PrometheusHttpServer.builder()
+                    .setHostAndPort(InetSocketAddress("0.0.0.0", config.prometheusPort))
+                    .build()
+                prometheusServer.start()
+                meterProviderBuilder.registerMetricReader(
+                    PeriodicMetricReader.builder(
+                        io.opentelemetry.exporter.prometheus.PrometheusHttpServer.createMetricExporter(prometheusServer)
+                    ).setInterval(15, TimeUnit.SECONDS).build()
+                )
+            } catch (e: Exception) {
+                // Log but continue without Prometheus
+                android.util.Log.w("XServerObservability", "Failed to start Prometheus server", e)
+            }
+
+            val tracerProvider = tracerProviderBuilder.build()
+            val meterProvider = meterProviderBuilder.build()
+            val loggerProvider = loggerProviderBuilder.build()
+
+            GlobalOpenTelemetry.set(
+                OpenTelemetrySdk.builder()
+                    .setTracerProvider(tracerProvider)
+                    .setMeterProvider(meterProvider)
+                    .setLoggerProvider(loggerProvider)
+                    .buildAndRegisterGlobal()
+            )
+
+            initialized = true
+            logInfo("Observability initialized", Attributes.of(
+                "otlp_endpoint", config.otlpEndpoint ?: "disabled",
+                "prometheus_port", config.prometheusPort.toLong(),
+            ))
+        }
+    }
+
+    fun shutdown() {
+        if (!initialized) return
+        prometheusServer?.stop()
+        GlobalOpenTelemetry.getTracerProvider().forceFlush()
+        GlobalOpenTelemetry.getMeterProvider().forceFlush()
+        GlobalOpenTelemetry.getLoggerProvider().forceFlush()
+        initialized = false
+    }
+
+    // Structured logging helpers
+    fun logInfo(message: String, attributes: Attributes = Attributes.empty()) {
+        logger.logRecordBuilder()
+            .setSeverity(Severity.INFO)
+            .setBody(message)
+            .setAllAttributes(attributes)
+            .emit()
+    }
+
+    fun logWarn(message: String, attributes: Attributes = Attributes.empty()) {
+        logger.logRecordBuilder()
+            .setSeverity(Severity.WARN)
+            .setBody(message)
+            .setAllAttributes(attributes)
+            .emit()
+    }
+
+    fun logError(message: String, throwable: Throwable? = null, attributes: Attributes = Attributes.empty()) {
+        val builder = logger.logRecordBuilder()
+            .setSeverity(Severity.ERROR)
+            .setBody(message)
+            .setAllAttributes(attributes)
+        throwable?.let { builder.setThrowable(it) }
+        builder.emit()
+    }
+
+    // Tracing helpers
+    inline fun <R> trace(spanName: String, attributes: Attributes = Attributes.empty(), crossinline block: (Span) -> R): R {
+        val span = tracer.spanBuilder(spanName).setSpanKind(SpanKind.SERVER).setAllAttributes(attributes).startSpan()
+        try (scope: Scope = span.makeCurrent()) {
+            return block(span)
+        } catch (e: Throwable) {
+            span.recordException(e)
+            span.status = io.opentelemetry.api.trace.Status.get(StatusCode.ERROR, e.message)
+            throw e
+        } finally {
+            span.end()
+        }
+    }
+
+    fun recordHttpRequest(method: String, path: String, statusCode: Int, durationMs: Long) {
+        val attrs = Attributes.of(
+            io.opentelemetry.semconv.HttpAttributes.HTTP_REQUEST_METHOD, method,
+            io.opentelemetry.semconv.HttpAttributes.HTTP_ROUTE, path,
+            io.opentelemetry.semconv.HttpAttributes.HTTP_RESPONSE_STATUS_CODE, statusCode.toLong(),
+        )
+        httpRequestsTotal.add(1, attrs)
+        httpRequestDuration.record(durationMs / 1000.0, attrs)
+    }
+}
+
+/**
+ * Health check endpoints for Kubernetes-style probes.
+ */
+class XServerHealthProbes(
+    private val observability: XServerObservability,
+    private val controlServer: XServerControlServer,
+    private val tls: XServerTls,
+    private val config: XServerConfig,
+) {
+
+    data class HealthStatus(
+        val status: String, // "healthy", "degraded", "unhealthy"
+        val checks: Map<String, CheckResult>,
+        val timestamp: Long = System.currentTimeMillis(),
+    )
+
+    data class CheckResult(
+        val status: String, // "pass", "warn", "fail"
+        val message: String,
+        val details: Map<String, Any> = emptyMap(),
+    )
+
+    fun liveness(): HealthStatus {
+        // Liveness: is the process alive and not deadlocked?
+        val checks = mutableMapOf<String, CheckResult>()
+        checks["process"] = CheckResult("pass", "Process is running")
+        checks["runtime_service"] = if (isRuntimeServiceRunning()) {
+            CheckResult("pass", "Runtime service active")
+        } else {
+            CheckResult("fail", "Runtime service not running")
+        }
+        return HealthStatus(
+            status = if (checks.values.all { it.status == "pass" }) "healthy" else "unhealthy",
+            checks = checks,
+        )
+    }
+
+    fun readiness(): HealthStatus {
+        // Readiness: can we serve traffic?
+        val checks = mutableMapOf<String, CheckResult>()
+        checks["tls_listener"] = if (controlServer.tlsFingerprint != null) {
+            CheckResult("pass", "TLS listener active", mapOf("fingerprint" to controlServer.tlsFingerprint))
+        } else {
+            CheckResult("fail", "TLS listener not ready")
+        }
+        checks["cert_expiry"] = checkCertExpiry()
+        checks["storage"] = checkStorage()
+        checks["memory"] = checkMemory()
+
+        val overallStatus = when {
+            checks.values.any { it.status == "fail" } -> "unhealthy"
+            checks.values.any { it.status == "warn" } -> "degraded"
+            else -> "healthy"
+        }
+
+        return HealthStatus(status = overallStatus, checks = checks)
+    }
+
+    fun startup(): HealthStatus {
+        // Startup: has initialization completed?
+        val checks = mutableMapOf<String, CheckResult>()
+        checks["identity"] = if (XServerIdentity.nodeId(observability.context).isNotBlank()) {
+            CheckResult("pass", "Node identity established")
+        } else {
+            CheckResult("fail", "Node identity not initialized")
+        }
+        checks["tls_cert"] = if (XServerTls(observability.context).certificate.notAfter.time > System.currentTimeMillis()) {
+            CheckResult("pass", "TLS certificate valid")
+        } else {
+            CheckResult("fail", "TLS certificate expired or expiring")
+        }
+        return HealthStatus(
+            status = if (checks.values.all { it.status == "pass" }) "healthy" else "unhealthy",
+            checks = checks,
+        )
+    }
+
+    private fun isRuntimeServiceRunning(): Boolean {
+        // Check if the foreground service is active
+        val prefs = observability.context.getSharedPreferences(
+            XServerRuntimeService.PREFS_NAME, Context.MODE_PRIVATE
+        )
+        return prefs.getBoolean(XServerRuntimeService.KEY_RUNTIME_ENABLED, false)
+    }
+
+    private fun checkCertExpiry(): CheckResult {
+        val daysLeft = tls.daysUntilExpiry()
+        return when {
+            daysLeft < config.certExpiryCriticalDays -> CheckResult("fail", "Certificate expires in $daysLeft days", mapOf("days_left" to daysLeft))
+            daysLeft < config.certExpiryWarnDays -> CheckResult("warn", "Certificate expires in $daysLeft days", mapOf("days_left" to daysLeft))
+            else -> CheckResult("pass", "Certificate valid for $daysLeft days", mapOf("days_left" to daysLeft))
+        }
+    }
+
+    private fun checkStorage(): CheckResult {
+        val health = XServerHealthReader.read(observability.context)
+        val freePercent = (health.availableStorageBytes.toDouble() / health.totalStorageBytes) * 100
+        return when {
+            freePercent < config.storageCriticalPercent -> CheckResult("fail", "Storage critically low: ${freePercent}% free", mapOf("free_percent" to freePercent))
+            freePercent < config.storageWarnPercent -> CheckResult("warn", "Storage low: ${freePercent}% free", mapOf("free_percent" to freePercent))
+            else -> CheckResult("pass", "Storage OK: ${freePercent}% free", mapOf("free_percent" to freePercent))
+        }
+    }
+
+    private fun checkMemory(): CheckResult {
+        val health = XServerHealthReader.read(observability.context)
+        val freePercent = (health.availableMemoryBytes.toDouble() / health.totalMemoryBytes) * 100
+        return when {
+            freePercent < config.memoryWarnPercent -> CheckResult("warn", "Memory low: ${freePercent}% free", mapOf("free_percent" to freePercent))
+            else -> CheckResult("pass", "Memory OK: ${freePercent}% free", mapOf("free_percent" to freePercent))
+        }
+    }
+}

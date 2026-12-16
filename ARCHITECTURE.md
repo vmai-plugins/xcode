@@ -5,14 +5,23 @@
 Three layers, strictly one-directional:
 
 ```
-:app            navigation graph, Application, adaptive shell
+:xcodes/:app    IDE client: navigation, UI, approvals, projects and chat
    |
    v
 :feature:*      screens + ViewModels. Flat: no feature depends on another.
    |
    v
-:core:*         domain, data, platform. Never depends on a feature.
+:xserver        headless/runtime shell: pairing, cluster roles and worker lifecycle
+   |
+   v
+:core:*         domain, data, platform. Neither application owns core rules.
 ```
+
+`:app` is the X-Codes Android application and owns the IDE experience. `:xserver`
+is a separate Android application with the `digital.vmstudio.xserver` package id;
+it owns server/worker runtime concerns and must not depend on X-Codes feature UI
+modules. Shared SSH, SFTP, security, database and command-safety behavior remains
+in `:core:*` and is reusable by both products.
 
 The rule that keeps this honest: **features are wired together only by the app's
 navigation graph**. `:feature:servers` knows nothing about `:feature:editor`; it
@@ -23,6 +32,8 @@ callbacks do. Any feature can be built and tested alone.
 
 | Module | Owns |
 |---|---|
+| `:app` | X-Codes Android IDE client application |
+| `:xserver` | Separate X-Server Android runtime application |
 | `:core:common` | `VmResult`, `VmError`, logging + redaction, dispatchers, network monitor, user preferences |
 | `:core:ui` | Theme tokens, typography, `Vm*` components, streaming markdown renderer |
 | `:core:security` | Keystore crypto, `Secret`, the encrypted credential store, secure clipboard |

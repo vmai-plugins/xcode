@@ -1,0 +1,242 @@
+package digital.vmstudio.xserver.config
+
+import android.content.Context
+import android.os.Build
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.util.Properties
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Centralized configuration for X-Server.
+ * Supports loading from: environment variables, config file, defaults.
+ * Priority: Environment > Config File > Defaults
+ */
+@Singleton
+class XServerConfig @Inject constructor(
+    @ApplicationContext private val context: Context,
+) {
+
+    companion object {
+        // Network
+        const val DEFAULT_CONTROL_PORT = 19091
+        const val DEFAULT_SOCKET_TIMEOUT_MILLIS = 5_000
+        const val DEFAULT_MAX_CLIENT_THREADS = 4
+        const val DEFAULT_CLIENT_QUEUE_CAPACITY = 24
+        const val DEFAULT_INITIAL_RETRY_DELAY_MILLIS = 500L
+        const val DEFAULT_MAX_RETRY_DELAY_MILLIS = 30_000L
+
+        // Rate limiting
+        const val DEFAULT_MAX_REQUESTS_PER_MINUTE = 60
+        const val DEFAULT_RATE_LIMIT_WINDOW_MILLIS = 60_000L
+
+        // TLS
+        const val DEFAULT_CERT_VALIDITY_DAYS = 3650 // 10 years
+        const val DEFAULT_CERT_BACKDATE_MINUTES = 1
+
+        // Observability
+        const val DEFAULT_PROMETHEUS_PORT = 9090
+        const val DEFAULT_OTLP_EXPORT_INTERVAL_SECONDS = 30
+
+        // Health
+        const val DEFAULT_CERT_EXPIRY_WARN_DAYS = 30
+        const val DEFAULT_CERT_EXPIRY_CRITICAL_DAYS = 7
+        const val DEFAULT_STORAGE_WARN_PERCENT = 15.0
+        const val DEFAULT_STORAGE_CRITICAL_PERCENT = 5.0
+        const val DEFAULT_MEMORY_WARN_PERCENT = 10.0
+
+        // Wake lock
+        const val DEFAULT_WAKE_LOCK_TIMEOUT_MILLIS = 30_000L
+
+        // Config file name
+        const val CONFIG_FILE_NAME = "xserver.properties"
+    }
+
+    // Network
+    val controlPort: Int by lazy { getInt("XSERVER_CONTROL_PORT", "control.port", DEFAULT_CONTROL_PORT) }
+    val socketTimeoutMillis: Int by lazy { getInt("XSERVER_SOCKET_TIMEOUT_MS", "socket.timeout.millis", DEFAULT_SOCKET_TIMEOUT_MILLIS) }
+    val maxClientThreads: Int by lazy { getInt("XSERVER_MAX_CLIENT_THREADS", "max.client.threads", DEFAULT_MAX_CLIENT_THREADS) }
+    val clientQueueCapacity: Int by lazy { getInt("XSERVER_CLIENT_QUEUE_CAPACITY", "client.queue.capacity", DEFAULT_CLIENT_QUEUE_CAPACITY) }
+    val initialRetryDelayMillis: Long by lazy { getLong("XSERVER_INITIAL_RETRY_DELAY_MS", "initial.retry.delay.millis", DEFAULT_INITIAL_RETRY_DELAY_MILLIS) }
+    val maxRetryDelayMillis: Long by lazy { getLong("XSERVER_MAX_RETRY_DELAY_MS", "max.retry.delay.millis", DEFAULT_MAX_RETRY_DELAY_MILLIS) }
+
+    // Rate limiting
+    val maxRequestsPerMinute: Int by lazy { getInt("XSERVER_MAX_REQUESTS_PER_MINUTE", "rate.max.requests.per.minute", DEFAULT_MAX_REQUESTS_PER_MINUTE) }
+    val rateLimitWindowMillis: Long by lazy { getLong("XSERVER_RATE_LIMIT_WINDOW_MS", "rate.window.millis", DEFAULT_RATE_LIMIT_WINDOW_MILLIS) }
+
+    // TLS
+    val certValidityDays: Int by lazy { getInt("XSERVER_CERT_VALIDITY_DAYS", "cert.validity.days", DEFAULT_CERT_VALIDITY_DAYS) }
+    val certBackdateMinutes: Int by lazy { getInt("XSERVER_CERT_BACKDATE_MINUTES", "cert.backdate.minutes", DEFAULT_CERT_BACKDATE_MINUTES) }
+
+    // Observability
+    val otlpEndpoint: String? by lazy { getString("OTEL_EXPORTER_OTLP_ENDPOINT", "otel.endpoint") }
+    val prometheusPort: Int by lazy { getInt("PROMETHEUS_PORT", "prometheus.port", DEFAULT_PROMETHEUS_PORT) }
+    val otlpExportIntervalSeconds: Int by lazy { getInt("OTEL_EXPORT_INTERVAL_SECONDS", "otel.export.interval.seconds", DEFAULT_OTLP_EXPORT_INTERVAL_SECONDS) }
+
+    // Health
+    val certExpiryWarnDays: Int by lazy { getInt("XSERVER_CERT_EXPIRY_WARN_DAYS", "health.cert.expiry.warn.days", DEFAULT_CERT_EXPIRY_WARN_DAYS) }
+    val certExpiryCriticalDays: Int by lazy { getInt("XSERVER_CERT_EXPIRY_CRITICAL_DAYS", "health.cert.expiry.critical.days", DEFAULT_CERT_EXPIRY_CRITICAL_DAYS) }
+    val storageWarnPercent: Double by lazy { getDouble("XSERVER_STORAGE_WARN_PERCENT", "health.storage.warn.percent", DEFAULT_STORAGE_WARN_PERCENT) }
+    val storageCriticalPercent: Double by lazy { getDouble("XSERVER_STORAGE_CRITICAL_PERCENT", "health.storage.critical.percent", DEFAULT_STORAGE_CRITICAL_PERCENT) }
+    val memoryWarnPercent: Double by lazy { getDouble("XSERVER_MEMORY_WARN_PERCENT", "health.memory.warn.percent", DEFAULT_MEMORY_WARN_PERCENT) }
+
+    // Wake lock
+    val wakeLockTimeoutMillis: Long by lazy { getLong("XSERVER_WAKE_LOCK_TIMEOUT_MS", "wake.lock.timeout.millis", DEFAULT_WAKE_LOCK_TIMEOUT_MILLIS) }
+
+    // Role permissions (can be overridden via config file)
+    val rolePermissions: Map<String, Set<String>> by lazy { loadRolePermissions() }
+
+    private val configFile: File by lazy { File(context.filesDir, CONFIG_FILE_NAME) }
+    private val properties = Properties()
+    private var loaded = false
+
+    private fun loadRolePermissions(): Map<String, Set<String>> {
+        val defaults = mapOf(
+            "HOST" to setOf("/health", "/info", "/heartbeat", "/capabilities", "/admin/*"),
+            "WORKER" to setOf("/health", "/info", "/heartbeat", "/capabilities"),
+            "REPLICA" to setOf("/health", "/info", "/heartbeat"),
+            "EDGE" to setOf("/health", "/info"),
+        )
+
+        // Check config file for overrides
+        val config = loadProperties()
+        val result = mutableMapOf<String, MutableSet<String>>()
+        defaults.forEach { (role, paths) ->
+            result[role] = paths.toMutableSet()
+        }
+
+        config.keys
+            .filter { it.startsWith("role.permissions.") }
+            .forEach { key ->
+                val role = key.removePrefix("role.permissions.")
+                val paths = config[key]?.split(",")?.map { it.trim() }?.toSet() ?: emptySet()
+                if (paths.isNotEmpty()) {
+                    result[role] = paths.toMutableSet()
+                }
+            }
+
+        return result.mapValues { it.value.toSet() }
+    }
+
+    private fun loadProperties(): Properties {
+        if (loaded) return properties
+        synchronized(this) {
+            if (loaded) return properties
+            // Load from config file if exists
+            if (configFile.exists()) {
+                FileInputStream(configFile).use { input ->
+                    properties.load(input)
+                }
+            }
+            loaded = true
+        }
+        return properties
+    }
+
+    private fun getString(envKey: String, propKey: String): String? {
+        return System.getenv(envKey)?.takeIf { it.isNotBlank() }
+            ?: loadProperties().getProperty(propKey)?.takeIf { it.isNotBlank() }
+    }
+
+    private fun getInt(envKey: String, propKey: String, default: Int): Int {
+        return getString(envKey, propKey)?.toIntOrNull() ?: default
+    }
+
+    private fun getLong(envKey: String, propKey: String, default: Long): Long {
+        return getString(envKey, propKey)?.toLongOrNull() ?: default
+    }
+
+    private fun getDouble(envKey: String, propKey: String, default: Double): Double {
+        return getString(envKey, propKey)?.toDoubleOrNull() ?: default
+    }
+
+    private fun getBoolean(envKey: String, propKey: String, default: Boolean): Boolean {
+        return getString(envKey, propKey)?.toBooleanOrNull() ?: default
+    }
+
+    /** Saves current configuration to file (for persistence across restarts). */
+    suspend fun saveToFile(): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val props = Properties().apply {
+                // Network
+                put("control.port", controlPort.toString())
+                put("socket.timeout.millis", socketTimeoutMillis.toString())
+                put("max.client.threads", maxClientThreads.toString())
+                put("client.queue.capacity", clientQueueCapacity.toString())
+                put("initial.retry.delay.millis", initialRetryDelayMillis.toString())
+                put("max.retry.delay.millis", maxRetryDelayMillis.toString())
+                // Rate limiting
+                put("rate.max.requests.per.minute", maxRequestsPerMinute.toString())
+                put("rate.window.millis", rateLimitWindowMillis.toString())
+                // TLS
+                put("cert.validity.days", certValidityDays.toString())
+                put("cert.backdate.minutes", certBackdateMinutes.toString())
+                // Observability
+                otlpEndpoint?.let { put("otel.endpoint", it) }
+                put("prometheus.port", prometheusPort.toString())
+                put("otel.export.interval.seconds", otlpExportIntervalSeconds.toString())
+                // Health
+                put("health.cert.expiry.warn.days", certExpiryWarnDays.toString())
+                put("health.cert.expiry.critical.days", certExpiryCriticalDays.toString())
+                put("health.storage.warn.percent", storageWarnPercent.toString())
+                put("health.storage.critical.percent", storageCriticalPercent.toString())
+                put("health.memory.warn.percent", memoryWarnPercent.toString())
+                // Wake lock
+                put("wake.lock.timeout.millis", wakeLockTimeoutMillis.toString())
+                // Role permissions
+                rolePermissions.forEach { (role, paths) ->
+                    put("role.permissions.$role", paths.joinToString(","))
+                }
+            }
+            FileOutputStream(configFile).use { output ->
+                props.store(output, "X-Server Configuration - Generated $(java.util.Date())")
+            }
+            true
+        } catch (e: Exception) {
+            android.util.Log.e("XServerConfig", "Failed to save config", e)
+            false
+        }
+    }
+
+    /** Creates a default config file if none exists. */
+    suspend fun createDefaultConfigIfMissing(): Boolean = withContext(Dispatchers.IO) {
+        if (!configFile.exists()) {
+            saveToFile()
+        } else {
+            true
+        }
+    }
+
+    /** Exports config as a map for debugging/UI. */
+    fun toMap(): Map<String, Any> {
+        return mapOf(
+            "controlPort" to controlPort,
+            "socketTimeoutMillis" to socketTimeoutMillis,
+            "maxClientThreads" to maxClientThreads,
+            "clientQueueCapacity" to clientQueueCapacity,
+            "initialRetryDelayMillis" to initialRetryDelayMillis,
+            "maxRetryDelayMillis" to maxRetryDelayMillis,
+            "maxRequestsPerMinute" to maxRequestsPerMinute,
+            "rateLimitWindowMillis" to rateLimitWindowMillis,
+            "certValidityDays" to certValidityDays,
+            "certBackdateMinutes" to certBackdateMinutes,
+            "otlpEndpoint" to otlpEndpoint,
+            "prometheusPort" to prometheusPort,
+            "otlpExportIntervalSeconds" to otlpExportIntervalSeconds,
+            "certExpiryWarnDays" to certExpiryWarnDays,
+            "certExpiryCriticalDays" to certExpiryCriticalDays,
+            "storageWarnPercent" to storageWarnPercent,
+            "storageCriticalPercent" to storageCriticalPercent,
+            "memoryWarnPercent" to memoryWarnPercent,
+            "wakeLockTimeoutMillis" to wakeLockTimeoutMillis,
+            "rolePermissions" to rolePermissions,
+            "configFilePath" to configFile.absolutePath,
+            "configFileExists" to configFile.exists(),
+        )
+    }
+}

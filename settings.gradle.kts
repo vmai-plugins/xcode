@@ -26,6 +26,7 @@ rootProject.name = "vmstudio-code"
 enableFeaturePreview("TYPESAFE_PROJECT_ACCESSORS")
 
 include(":app")
+include(":xserver")
 
 // Core layer — no feature module may be depended upon from here.
 include(":core:common")

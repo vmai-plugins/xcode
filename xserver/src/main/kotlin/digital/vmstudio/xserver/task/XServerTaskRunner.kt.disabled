@@ -1,0 +1,489 @@
+package digital.vmstudio.xserver.task
+
+import android.content.Context
+import digital.vmstudio.xserver.XServerIdentity
+import digital.vmstudio.xserver.config.XServerConfig
+import digital.vmstudio.xserver.mesh.XServerMesh
+import digital.vmstudio.xserver.observability.XServerObservability
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Distributed DAG Task Runner for X-Server cluster.
+ * Executes directed acyclic graphs of tasks across mesh peers.
+ */
+@Singleton
+class XServerTaskRunner @Inject constructor(
+    private val context: Context,
+    private val config: XServerConfig,
+    private val observability: XServerObservability,
+    private val mesh: XServerMesh,
+) {
+
+    private val tasks = ConcurrentHashMap<String, TaskExecution>()
+    private val taskQueue = Channel<TaskExecution>(1000)
+    private val results = ConcurrentHashMap<String, TaskResult>()
+    private val executionCounter = AtomicLong(0)
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+
+    // Task definitions
+    @Serializable
+    data class TaskDefinition(
+        val id: String,
+        val name: String,
+        val type: TaskType,
+        val payload: String, // JSON payload
+        val dependencies: List<String> = emptyList(),
+        val timeoutSeconds: Int = 300,
+        val retryCount: Int = 3,
+        val requiredCapabilities: Set<String> = emptySet(),
+        val preferredNode: String? = null,
+    )
+
+    enum class TaskType(val code: String) {
+        SHELL("shell"),           // Execute shell command
+        AI_INFERENCE("ai_inference"), // Run AI model inference
+        FILE_TRANSFER("file_transfer"), // Transfer file between nodes
+        BUILD("build"),           // Build project (Gradle/Maven/etc)
+        TEST("test"),             // Run tests
+        CUSTOM("custom"),         // Custom task handler
+    }
+
+    @Serializable
+    data class TaskExecution(
+        val definition: TaskDefinition,
+        val dagId: String,
+        val attempt: Int = 0,
+        val status: TaskStatus = TaskStatus.QUEUED,
+        var assignedNode: String? = null,
+        var startedAt: Long = 0,
+        var completedAt: Long = 0,
+        var output: String = "",
+        var error: String = "",
+    )
+
+    enum class TaskStatus {
+        QUEUED, RUNNING, COMPLETED, FAILED, CANCELLED
+    }
+
+    @Serializable
+    data class TaskResult(
+        val taskId: String,
+        val success: Boolean,
+        val output: String,
+        val error: String,
+        val durationMs: Long,
+        val nodeId: String,
+    )
+
+    @Serializable
+    data class DagDefinition(
+        val id: String,
+        val name: String,
+        val tasks: List<TaskDefinition>,
+        val createdAt: Long = System.currentTimeMillis(),
+    )
+
+    // Task handlers
+    private val handlers = mutableMapOf<TaskType, TaskHandler>()
+
+    interface TaskHandler {
+        suspend fun execute(task: TaskExecution): TaskResult
+    }
+
+    init {
+        registerDefaultHandlers()
+        startWorker()
+    }
+
+    private fun registerDefaultHandlers() {
+        handlers[TaskType.SHELL] = ShellTaskHandler()
+        handlers[TaskType.FILE_TRANSFER] = FileTransferTaskHandler()
+        handlers[TaskType.BUILD] = BuildTaskHandler()
+        handlers[TaskType.TEST] = TestTaskHandler()
+        // AI inference would be added when model serving is available
+    }
+
+    /**
+     * Submits a DAG for execution.
+     */
+    suspend fun submitDag(dag: DagDefinition): String {
+        val dagId = dag.id
+        observability.logInfo("DAG submitted", io.opentelemetry.api.common.Attributes.of(
+            "dag_id", dagId,
+            "dag_name", dag.name,
+            "task_count", dag.tasks.size.toLong(),
+        ))
+
+        // Validate DAG (no cycles)
+        validateDag(dag)
+
+        // Queue all tasks with no dependencies first
+        val readyTasks = dag.tasks.filter { it.dependencies.isEmpty() }
+        val pendingTasks = dag.tasks.filter { it.dependencies.isNotEmpty() }.toMutableMap { it.id to it }
+
+        readyTasks.forEach { taskDef ->
+            val execution = TaskExecution(definition = taskDef, dagId = dagId)
+            tasks[execution.definition.id] = execution
+            taskQueue.send(execution)
+        }
+
+        // Process remaining tasks as dependencies complete
+        kotlinx.coroutines.Dispatchers.IO.launch {
+            while (pendingTasks.isNotEmpty()) {
+                val completed = tasks.values.filter { it.status == TaskStatus.COMPLETED }.map { it.definition.id }.toSet()
+                val newlyReady = pendingTasks.values.filter { task ->
+                    task.dependencies.all { completed.contains(it) }
+                }.toList()
+
+                if (newlyReady.isEmpty()) {
+                    // Check for deadlock
+                    val running = tasks.values.filter { it.status == TaskStatus.RUNNING }
+                    if (running.isEmpty()) {
+                        // Deadlock or all failed
+                        val failed = tasks.values.filter { it.status == TaskStatus.FAILED }
+                        if (failed.isNotEmpty()) {
+                            observability.logError("DAG $dagId has failed tasks, stopping", io.opentelemetry.api.common.Attributes.of(
+                                "dag_id", dagId,
+                                "failed_count", failed.size.toLong(),
+                            ))
+                            break
+                        }
+                    }
+                    kotlinx.coroutines.delay(1000)
+                    continue
+                }
+
+                newlyReady.forEach { taskDef ->
+                    val execution = TaskExecution(definition = taskDef, dagId = dagId)
+                    tasks[execution.definition.id] = execution
+                    taskQueue.send(execution)
+                    pendingTasks.remove(taskDef.id)
+                }
+            }
+        }
+
+        return dagId
+    }
+
+    /**
+     * Gets the status of a DAG execution.
+     */
+    fun getDagStatus(dagId: String): DagStatus {
+        val dagTasks = tasks.values.filter { it.dagId == dagId }.toList()
+        val total = dagTasks.size
+        val completed = dagTasks.count { it.status == TaskStatus.COMPLETED }
+        val failed = dagTasks.count { it.status == TaskStatus.FAILED }
+        val running = dagTasks.count { it.status == TaskStatus.RUNNING }
+        val queued = dagTasks.count { it.status == TaskStatus.QUEUED }
+
+        val status = when {
+            failed > 0 -> DagStatus.FAILED
+            completed == total -> DagStatus.COMPLETED
+            running > 0 -> DagStatus.RUNNING
+            else -> DagStatus.PENDING
+        }
+
+        return DagStatus(dagId, status, total, completed, failed, running, queued)
+    }
+
+    /**
+     * Gets task result by ID.
+     */
+    fun getTaskResult(taskId: String): TaskResult? = results[taskId]
+
+    /**
+     * Cancels a running DAG.
+     */
+    fun cancelDag(dagId: String) {
+        tasks.values.filter { it.dagId == dagId && it.status in setOf(TaskStatus.QUEUED, TaskStatus.RUNNING) }
+            .forEach { it.status = TaskStatus.CANCELLED }
+    }
+
+    private fun validateDag(dag: DagDefinition) {
+        // Check for cycles using DFS
+        val visited = mutableSetOf<String>()
+        val recStack = mutableSetOf<String>()
+
+        fun hasCycle(taskId: String): Boolean {
+            if (taskId in recStack) return true
+            if (taskId in visited) return false
+
+            visited.add(taskId)
+            recStack.add(taskId)
+
+            val task = dag.tasks.find { it.id == taskId }
+            if (task != null) {
+                for (dep in task.dependencies) {
+                    if (hasCycle(dep)) return true
+                }
+            }
+
+            recStack.remove(taskId)
+            return false
+        }
+
+        for (task in dag.tasks) {
+            if (hasCycle(task.id)) {
+                throw IllegalArgumentException("DAG contains cycle involving task: $task")
+            }
+        }
+    }
+
+    private fun startWorker() {
+        kotlinx.coroutines.Dispatchers.IO.launch {
+            while (true) {
+                val execution = taskQueue.receive()
+                if (execution.status == TaskStatus.CANCELLED) continue
+
+                executeTask(execution)
+            }
+        }
+    }
+
+    private suspend fun executeTask(execution: TaskExecution) {
+        val taskId = execution.definition.id
+        val startTime = System.currentTimeMillis()
+
+        execution.status = TaskStatus.RUNNING
+        execution.startedAt = startTime
+
+        // Select node for execution
+        val targetNode = selectNodeForTask(execution)
+        execution.assignedNode = targetNode
+
+        observability.logInfo("Task started", io.opentelemetry.api.common.Attributes.of(
+            "task_id", taskId,
+            "dag_id", execution.dagId,
+            "type", execution.definition.type.code,
+            "node", targetNode,
+        ))
+
+        val handler = handlers[execution.definition.type]
+            ?: throw IllegalStateException("No handler for task type: ${execution.definition.type}")
+
+        var result: TaskResult
+        try {
+            result = handler.execute(execution)
+        } catch (e: Exception) {
+            result = TaskResult(
+                taskId = taskId,
+                success = false,
+                output = "",
+                error = e.message ?: e.javaClass.simpleName,
+                durationMs = System.currentTimeMillis() - startTime,
+                nodeId = XServerIdentity.nodeId(context),
+            )
+        }
+
+        execution.status = if (result.success) TaskStatus.COMPLETED else TaskStatus.FAILED
+        execution.completedAt = System.currentTimeMillis()
+        execution.output = result.output
+        execution.error = result.error
+
+        results[taskId] = result
+
+        observability.logInfo("Task completed", io.opentelemetry.api.common.Attributes.of(
+            "task_id", taskId,
+            "dag_id", execution.dagId,
+            "success", result.success,
+            "duration_ms", result.durationMs,
+            "node", targetNode,
+        ))
+
+        // If failed and retries available, re-queue
+        if (!result.success && execution.attempt < execution.definition.retryCount) {
+            val retryExecution = execution.copy(
+                attempt = execution.attempt + 1,
+                status = TaskStatus.QUEUED,
+            )
+            tasks[taskId] = retryExecution
+            taskQueue.send(retryExecution)
+        }
+    }
+
+    private fun selectNodeForTask(execution: TaskExecution): String {
+        val localNodeId = XServerIdentity.nodeId(context)
+
+        // If preferred node specified and available, use it
+        execution.definition.preferredNode?.let { preferred ->
+            val peer = mesh.getPeer(preferred)
+            if (peer != null && peer.lastSeen > System.currentTimeMillis() - 60_000) {
+                return preferred
+            }
+        }
+
+        // Check required capabilities
+        if (execution.definition.requiredCapabilities.isNotEmpty()) {
+            // Find peer with required capabilities
+            for (peer in mesh.getPeers()) {
+                // In real implementation, check peer capabilities
+                // For now, return first available
+                return peer.nodeId
+            }
+        }
+
+        // Default to local execution
+        return localNodeId
+    }
+
+    enum class DagStatus {
+        PENDING, RUNNING, COMPLETED, FAILED
+    }
+
+    data class DagStatus(
+        val dagId: String,
+        val status: DagStatus,
+        val totalTasks: Int,
+        val completedTasks: Int,
+        val failedTasks: Int,
+        val runningTasks: Int,
+        val queuedTasks: Int,
+    )
+
+    // Default task handlers
+    inner class ShellTaskHandler : TaskHandler {
+        override suspend fun execute(task: TaskExecution): TaskResult {
+            val payload = json.decodeFromString<ShellPayload>(task.definition.payload)
+            val process = Runtime.getRuntime().exec(payload.command)
+            val output = process.inputStream.bufferedReader().readText()
+            val error = process.errorStream.bufferedReader().readText()
+            val exitCode = process.waitFor()
+
+            return TaskResult(
+                taskId = task.definition.id,
+                success = exitCode == 0,
+                output = output,
+                error = error,
+                durationMs = System.currentTimeMillis() - task.startedAt,
+                nodeId = XServerIdentity.nodeId(context),
+            )
+        }
+
+        @Serializable
+        data class ShellPayload(val command: String, val workingDir: String? = null)
+    }
+
+    inner class FileTransferTaskHandler : TaskHandler {
+        override suspend fun execute(task: TaskExecution): TaskResult {
+            val payload = json.decodeFromString<FileTransferPayload>(task.definition.payload)
+            val source = File(payload.sourcePath)
+            val dest = File(payload.destPath)
+
+            if (!source.exists()) {
+                return TaskResult(
+                    taskId = task.definition.id,
+                    success = false,
+                    output = "",
+                    error = "Source file not found: ${payload.sourcePath}",
+                    durationMs = System.currentTimeMillis() - task.startedAt,
+                    nodeId = XServerIdentity.nodeId(context),
+                )
+            }
+
+            dest.parentFile?.mkdirs()
+            source.copyTo(dest, overwrite = true)
+
+            return TaskResult(
+                taskId = task.definition.id,
+                success = true,
+                output = "Copied ${source.length()} bytes to ${payload.destPath}",
+                error = "",
+                durationMs = System.currentTimeMillis() - task.startedAt,
+                nodeId = XServerIdentity.nodeId(context),
+            )
+        }
+
+        @Serializable
+        data class FileTransferPayload(val sourcePath: String, val destPath: String)
+    }
+
+    inner class BuildTaskHandler : TaskHandler {
+        override suspend fun execute(task: TaskExecution): TaskResult {
+            val payload = json.decodeFromString<BuildPayload>(task.definition.payload)
+            val workingDir = payload.workingDir ?: context.filesDir.absolutePath
+
+            val command = when (payload.buildSystem) {
+                "gradle" -> "./gradlew ${payload.tasks.joinToString(" ")}"
+                "maven" -> "mvn ${payload.tasks.joinToString(" ")}"
+                "make" -> "make ${payload.tasks.joinToString(" ")}"
+                "npm" -> "npm run ${payload.tasks.joinToString(" ")}"
+                else -> payload.customCommand ?: "echo 'Unknown build system'"
+            }
+
+            val process = Runtime.getRuntime().exec(command, null, File(workingDir))
+            val output = process.inputStream.bufferedReader().readText()
+            val error = process.errorStream.bufferedReader().readText()
+            val exitCode = process.waitFor()
+
+            return TaskResult(
+                taskId = task.definition.id,
+                success = exitCode == 0,
+                output = output,
+                error = error,
+                durationMs = System.currentTimeMillis() - task.startedAt,
+                nodeId = XServerIdentity.nodeId(context),
+            )
+        }
+
+        @Serializable
+        data class BuildPayload(
+            val buildSystem: String,
+            val tasks: List<String> = emptyList(),
+            val workingDir: String? = null,
+            val customCommand: String? = null,
+        )
+    }
+
+    inner class TestTaskHandler : TaskHandler {
+        override suspend fun execute(task: TaskExecution): TaskResult {
+            val payload = json.decodeFromString<TestPayload>(task.definition.payload)
+            val workingDir = payload.workingDir ?: context.filesDir.absolutePath
+
+            val command = when (payload.testFramework) {
+                "junit" -> "./gradlew test"
+                "pytest" -> "pytest ${payload.args.joinToString(" ")}"
+                "jest" -> "npm test -- ${payload.args.joinToString(" ")}"
+                "go" -> "go test ${payload.args.joinToString(" ")}"
+                else -> payload.customCommand ?: "echo 'Unknown test framework'"
+            }
+
+            val process = Runtime.getRuntime().exec(command, null, File(workingDir))
+            val output = process.inputStream.bufferedReader().readText()
+            val error = process.errorStream.bufferedReader().readText()
+            val exitCode = process.waitFor()
+
+            return TaskResult(
+                taskId = task.definition.id,
+                success = exitCode == 0,
+                output = output,
+                error = error,
+                durationMs = System.currentTimeMillis() - task.startedAt,
+                nodeId = XServerIdentity.nodeId(context),
+            )
+        }
+
+        @Serializable
+        data class TestPayload(
+            val testFramework: String,
+            val args: List<String> = emptyList(),
+            val workingDir: String? = null,
+            val customCommand: String? = null,
+        )
+    }
+}

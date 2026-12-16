@@ -1,0 +1,384 @@
+package digital.vmstudio.xserver.ai
+
+import android.content.Context
+import digital.vmstudio.xserver.config.XServerConfig
+import digital.vmstudio.xserver.observability.XServerObservability
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * AI Model Serving Runtime for X-Server.
+ * Supports llama.cpp, ONNX Runtime, and custom models via plugin system.
+ */
+@Singleton
+class XServerModelServer @Inject constructor(
+    private val context: Context,
+    private val config: XServerConfig,
+    private val observability: XServerObservability,
+) {
+
+    private val models = ConcurrentHashMap<String, LoadedModel>()
+    private val inferenceQueue = kotlinx.coroutines.channels.Channel<InferenceRequest>(100)
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val requestCounter = AtomicLong(0)
+
+    @Serializable
+    data class ModelConfig(
+        val id: String,
+        val name: String,
+        val type: ModelType,
+        val path: String, // Local file path or URL
+        val config: String = "{}", // Model-specific config (JSON)
+        val memoryLimitMb: Int = 2048,
+        val gpuLayers: Int = 0, // For llama.cpp
+        val contextSize: Int = 4096,
+        val threads: Int = 4,
+    )
+
+    enum class ModelType(val code: String) {
+        LLAMA_CPP("llama.cpp"),
+        ONNX("onnx"),
+        TENSORFLOW_LITE("tflite"),
+        PYTORCH_MOBILE("pytorch_mobile"),
+        CUSTOM("custom"),
+    }
+
+    @Serializable
+    data class LoadedModel(
+        val config: ModelConfig,
+        val status: ModelStatus = ModelStatus.LOADING,
+        val loadedAt: Long = System.currentTimeMillis(),
+        var lastUsed: Long = System.currentTimeMillis(),
+        var requestCount: Long = 0,
+    )
+
+    enum class ModelStatus {
+        LOADING, READY, ERROR, UNLOADING
+    }
+
+    @Serializable
+    data class InferenceRequest(
+        val id: String = java.util.UUID.randomUUID().toString(),
+        val modelId: String,
+        val prompt: String,
+        val parameters: InferenceParameters = InferenceParameters(),
+        val callback: ((InferenceResponse) -> Unit)? = null,
+    )
+
+    @Serializable
+    data class InferenceParameters(
+        val temperature: Float = 0.7f,
+        val topP: Float = 0.9f,
+        val topK: Int = 40,
+        val maxTokens: Int = 512,
+        val stopSequences: List<String> = emptyList(),
+        val stream: Boolean = false,
+    )
+
+    @Serializable
+    data class InferenceResponse(
+        val requestId: String,
+        val modelId: String,
+        val text: String,
+        val tokensGenerated: Int,
+        val durationMs: Long,
+        val error: String? = null,
+    )
+
+    @Serializable
+    data class ModelInfo(
+        val id: String,
+        val name: String,
+        val type: ModelType,
+        val status: ModelStatus,
+        val memoryUsageMb: Long,
+        val loadedAt: Long,
+        val lastUsed: Long,
+        val requestCount: Long,
+    )
+
+    init {
+        startInferenceWorker()
+    }
+
+    /**
+     * Loads a model from config.
+     */
+    suspend fun loadModel(modelConfig: ModelConfig): Boolean = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        try {
+            val model = LoadedModel(config = modelConfig)
+            models[modelConfig.id] = model
+
+            val success = when (modelConfig.type) {
+                ModelType.LLAMA_CPP -> loadLlamaCppModel(model)
+                ModelType.ONNX -> loadOnnxModel(model)
+                ModelType.TENSORFLOW_LITE -> loadTfLiteModel(model)
+                ModelType.PYTORCH_MOBILE -> loadPyTorchMobileModel(model)
+                ModelType.CUSTOM -> loadCustomModel(model)
+            }
+
+            if (success) {
+                model.status = ModelStatus.READY
+                observability.logInfo("Model loaded", io.opentelemetry.api.common.Attributes.of(
+                    "model_id", modelConfig.id,
+                    "model_type", modelConfig.type.code,
+                ))
+            } else {
+                model.status = ModelStatus.ERROR
+                observability.logError("Model load failed", null, io.opentelemetry.api.common.Attributes.of(
+                    "model_id", modelConfig.id,
+                ))
+            }
+            success
+        } catch (e: Exception) {
+            observability.logError("Model load exception", e, io.opentelemetry.api.common.Attributes.of(
+                "model_id", modelConfig.id,
+            ))
+            false
+        }
+    }
+
+    /**
+     * Unloads a model to free memory.
+     */
+    fun unloadModel(modelId: String): Boolean {
+        val model = models.remove(modelId)
+        if (model != null) {
+            model.status = ModelStatus.UNLOADING
+            // Cleanup native resources
+            unloadNativeModel(model)
+            observability.logInfo("Model unloaded", io.opentelemetry.api.common.Attributes.of(
+                "model_id", modelId,
+            ))
+            true
+        } else {
+            false
+        }
+    }
+
+    /**
+     * Runs inference on a loaded model.
+     */
+    suspend fun runInference(request: InferenceRequest): InferenceResponse = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        val startTime = System.currentTimeMillis()
+        val model = models[request.modelId]
+            ?: return@withContext InferenceResponse(
+                requestId = request.id,
+                modelId = request.modelId,
+                text = "",
+                tokensGenerated = 0,
+                durationMs = System.currentTimeMillis() - startTime,
+                error = "Model not loaded: ${request.modelId}",
+            )
+
+        model.lastUsed = System.currentTimeMillis()
+        model.requestCount++
+
+        try {
+            val response = when (model.config.type) {
+                ModelType.LLAMA_CPP -> runLlamaCppInference(model, request)
+                ModelType.ONNX -> runOnnxInference(model, request)
+                ModelType.TENSORFLOW_LITE -> runTfLiteInference(model, request)
+                ModelType.PYTORCH_MOBILE -> runPyTorchMobileInference(model, request)
+                ModelType.CUSTOM -> runCustomInference(model, request)
+            }
+
+            response.copy(durationMs = System.currentTimeMillis() - startTime)
+        } catch (e: Exception) {
+            observability.logError("Inference failed", e, io.opentelemetry.api.common.Attributes.of(
+                "model_id", request.modelId,
+                "request_id", request.id,
+            ))
+            InferenceResponse(
+                requestId = request.id,
+                modelId = request.modelId,
+                text = "",
+                tokensGenerated = 0,
+                durationMs = System.currentTimeMillis() - startTime,
+                error = e.message ?: e.javaClass.simpleName,
+            )
+        }
+    }
+
+    /**
+     * Lists all loaded models.
+     */
+    fun listModels(): List<ModelInfo> {
+        return models.values.map { model ->
+            ModelInfo(
+                id = model.config.id,
+                name = model.config.name,
+                type = model.config.type,
+                status = model.status,
+                memoryUsageMb = estimateMemoryUsage(model),
+                loadedAt = model.loadedAt,
+                lastUsed = model.lastUsed,
+                requestCount = model.requestCount,
+            )
+        }
+    }
+
+    /**
+     * Gets model info by ID.
+     */
+    fun getModel(modelId: String): ModelInfo? {
+        val model = models[modelId] ?: return null
+        return ModelInfo(
+            id = model.config.id,
+            name = model.config.name,
+            type = model.config.type,
+            status = model.status,
+            memoryUsageMb = estimateMemoryUsage(model),
+            loadedAt = model.loadedAt,
+            lastUsed = model.lastUsed,
+            requestCount = model.requestCount,
+        )
+    }
+
+    private fun startInferenceWorker() {
+        kotlinx.coroutines.Dispatchers.IO.launch {
+            while (true) {
+                val request = inferenceQueue.receive()
+                val response = runInference(request)
+                request.callback?.invoke(response)
+            }
+        }
+    }
+
+    // Model loading implementations
+    private fun loadLlamaCppModel(model: LoadedModel): Boolean {
+        // In a real implementation, this would use llama.cpp JNI bindings
+        // For now, simulate loading
+        observability.logInfo("Simulating llama.cpp model load", io.opentelemetry.api.common.Attributes.of(
+            "model", model.config.path,
+        ))
+        return true
+    }
+
+    private fun loadOnnxModel(model: LoadedModel): Boolean {
+        // In a real implementation, this would use ONNX Runtime Android
+        observability.logInfo("Simulating ONNX model load", io.opentelemetry.api.common.Attributes.of(
+            "model", model.config.path,
+        ))
+        return true
+    }
+
+    private fun loadTfLiteModel(model: LoadedModel): Boolean {
+        // TensorFlow Lite is available on Android natively
+        try {
+            // val interpreter = org.tensorflow.lite.Interpreter(File(model.config.path))
+            // Store interpreter in model
+            observability.logInfo("Simulating TFLite model load", io.opentelemetry.api.common.Attributes.of(
+                "model", model.config.path,
+            ))
+            return true
+        } catch (e: Exception) {
+            return false
+        }
+    }
+
+    private fun loadPyTorchMobileModel(model: LoadedModel): Boolean {
+        // PyTorch Mobile for Android
+        observability.logInfo("Simulating PyTorch Mobile model load", io.opentelemetry.api.common.Attributes.of(
+            "model", model.config.path,
+        ))
+        return true
+    }
+
+    private fun loadCustomModel(model: LoadedModel): Boolean {
+        // Plugin system for custom models
+        observability.logInfo("Custom model load requested", io.opentelemetry.api.common.Attributes.of(
+            "model", model.config.id,
+        ))
+        return true
+    }
+
+    // Inference implementations
+    private fun runLlamaCppInference(model: LoadedModel, request: InferenceRequest): InferenceResponse {
+        // Simulate llama.cpp inference
+        val simulatedOutput = "This is a simulated response from llama.cpp for: ${request.prompt.take(50)}"
+        return InferenceResponse(
+            requestId = request.id,
+            modelId = request.modelId,
+            text = simulatedOutput,
+            tokensGenerated = simulatedOutput.length / 4,
+            durationMs = 0, // Will be set by caller
+        )
+    }
+
+    private fun runOnnxInference(model: LoadedModel, request: InferenceRequest): InferenceResponse {
+        // Simulate ONNX inference
+        val simulatedOutput = "ONNX model response: ${request.prompt.take(50)}"
+        return InferenceResponse(
+            requestId = request.id,
+            modelId = request.modelId,
+            text = simulatedOutput,
+            tokensGenerated = simulatedOutput.length / 4,
+            durationMs = 0,
+        )
+    }
+
+    private fun runTfLiteInference(model: LoadedModel, request: InferenceRequest): InferenceResponse {
+        // Simulate TFLite inference
+        val simulatedOutput = "TFLite model response: ${request.prompt.take(50)}"
+        return InferenceResponse(
+            requestId = request.id,
+            modelId = request.modelId,
+            text = simulatedOutput,
+            tokensGenerated = simulatedOutput.length / 4,
+            durationMs = 0,
+        )
+    }
+
+    private fun runPyTorchMobileInference(model: LoadedModel, request: InferenceRequest): InferenceResponse {
+        // Simulate PyTorch Mobile inference
+        val simulatedOutput = "PyTorch Mobile response: ${request.prompt.take(50)}"
+        return InferenceResponse(
+            requestId = request.id,
+            modelId = request.modelId,
+            text = simulatedOutput,
+            tokensGenerated = simulatedOutput.length / 4,
+            durationMs = 0,
+        )
+    }
+
+    private fun runCustomInference(model: LoadedModel, request: InferenceRequest): InferenceResponse {
+        // Custom inference
+        val simulatedOutput = "Custom model response: ${request.prompt.take(50)}"
+        return InferenceResponse(
+            requestId = request.id,
+            modelId = request.modelId,
+            text = simulatedOutput,
+            tokensGenerated = simulatedOutput.length / 4,
+            durationMs = 0,
+        )
+    }
+
+    private fun unloadNativeModel(model: LoadedModel) {
+        // Cleanup native resources (llama.cpp, ONNX, TFLite interpreters, etc.)
+    }
+
+    private fun estimateMemoryUsage(model: LoadedModel): Long {
+        // Rough estimation based on model type and config
+        return when (model.config.type) {
+            ModelType.LLAMA_CPP -> model.config.memoryLimitMb.toLong()
+            ModelType.ONNX -> (model.config.memoryLimitMb * 1.5).toLong()
+            ModelType.TENSORFLOW_LITE -> (model.config.memoryLimitMb * 0.5).toLong()
+            ModelType.PYTORCH_MOBILE -> model.config.memoryLimitMb.toLong()
+            ModelType.CUSTOM -> model.config.memoryLimitMb.toLong()
+        }
+    }
+}

@@ -1,0 +1,29 @@
+package digital.vmstudio.xserver.di
+
+import android.content.Context
+import dagger.Module
+import dagger.Provides
+import dagger.hilt.InstallIn
+import dagger.hilt.android.qualifiers.ApplicationContext
+import dagger.hilt.components.SingletonComponent
+import digital.vmstudio.xserver.config.XServerConfig
+import digital.vmstudio.xserver.mesh.XServerMesh
+import digital.vmstudio.xserver.observability.XServerObservability
+import digital.vmstudio.xserver.XServerTls
+import javax.inject.Singleton
+
+@Module
+@InstallIn(SingletonComponent::class)
+object MeshModule {
+
+    @Provides
+    @Singleton
+    fun provideMesh(
+        @ApplicationContext context: Context,
+        config: XServerConfig,
+        observability: XServerObservability,
+        tls: XServerTls,
+    ): XServerMesh {
+        return XServerMesh(context, config, observability, tls)
+    }
+}

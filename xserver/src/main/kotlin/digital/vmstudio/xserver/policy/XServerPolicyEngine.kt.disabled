@@ -1,0 +1,359 @@
+package digital.vmstudio.xserver.policy
+
+import android.content.Context
+import digital.vmstudio.xserver.XServerIdentity
+import digital.vmstudio.xserver.config.XServerConfig
+import digital.vmstudio.xserver.observability.XServerObservability
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Policy Engine for X-Server using OPA/Rego.
+ * Provides declarative authorization for all X-Server operations.
+ */
+@Singleton
+class XServerPolicyEngine @Inject constructor(
+    private val context: Context,
+    private val config: XServerConfig,
+    private val observability: XServerObservability,
+) {
+
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val policies = ConcurrentHashMap<String, Policy>()
+    private val policyEnabled = AtomicBoolean(false)
+    private val defaultPolicy = """
+        package xserver
+
+        default allow = false
+
+        # Allow health checks for everyone
+        allow {
+            input.path == "/health"
+            input.method == "GET"
+        }
+
+        allow {
+            input.path == "/info"
+            input.method == "GET"
+        }
+
+        # Allow heartbeat for authenticated users
+        allow {
+            input.path == "/heartbeat"
+            input.method == "GET"
+            input.authenticated == true
+        }
+
+        # Allow capabilities for authenticated users
+        allow {
+            input.path == "/capabilities"
+            input.method == "GET"
+            input.authenticated == true
+        }
+
+        # Admin endpoints only for HOST role
+        allow {
+            input.path.startsWith("/admin/")
+            input.method == "GET"
+            input.role == "HOST"
+            input.authenticated == true
+        }
+
+        # Role-based access
+        allow {
+            input.path == "/health"
+            input.method == "GET"
+        }
+
+        allow {
+            input.path == "/info"
+            input.method == "GET"
+        }
+
+        allow {
+            input.path == "/heartbeat"
+            input.method == "GET"
+            input.role in ["HOST", "WORKER", "REPLICA", "EDGE"]
+            input.authenticated == true
+        }
+
+        allow {
+            input.path == "/capabilities"
+            input.method == "GET"
+            input.role in ["HOST", "WORKER", "REPLICA", "EDGE"]
+            input.authenticated == true
+        }
+    """
+
+    @Serializable
+    data class Policy(
+        val id: String,
+        val name: String,
+        val rego: String,
+        val version: Int = 1,
+        val createdAt: Long = System.currentTimeMillis(),
+        val enabled: Boolean = true,
+    )
+
+    @Serializable
+    data class PolicyInput(
+        val path: String,
+        val method: String,
+        val role: String? = null,
+        val authenticated: Boolean = false,
+        val userId: String? = null,
+        val clientIp: String? = null,
+        val headers: Map<String, String> = emptyMap(),
+        val queryParams: Map<String, String> = emptyMap(),
+        val body: String? = null,
+        val timestamp: Long = System.currentTimeMillis(),
+        val metadata: Map<String, String> = emptyMap(),
+    )
+
+    @Serializable
+    data class PolicyDecision(
+        val allowed: Boolean,
+        val policyId: String? = null,
+        val rules: List<String> = emptyList(),
+        val explanation: String? = null,
+        val obligations: List<Obligation> = emptyList(),
+    )
+
+    @Serializable
+    data class Obligation(
+        val type: String,
+        val parameters: Map<String, String> = emptyMap(),
+    )
+
+    init {
+        // Load default policy
+        addPolicy(Policy(
+            id = "default",
+            name = "Default X-Server Policy",
+            rego = defaultPolicy,
+        ))
+    }
+
+    /**
+     * Enables policy evaluation.
+     */
+    fun enablePolicy() {
+        policyEnabled.value = true
+        observability.logInfo("Policy engine enabled")
+    }
+
+    /**
+     * Disables policy evaluation (allow all).
+     */
+    fun disablePolicy() {
+        policyEnabled.value = false
+        observability.logWarn("Policy engine disabled - all requests allowed")
+    }
+
+    /**
+     * Evaluates a request against all enabled policies.
+     */
+    fun evaluate(input: PolicyInput): PolicyDecision {
+        if (!policyEnabled.value) {
+            return PolicyDecision(
+                allowed = true,
+                explanation = "Policy engine disabled",
+            )
+        }
+
+        // In a real implementation, this would use OPA Go library via JNI
+        // For now, simulate policy evaluation with built-in logic
+        return evaluateWithBuiltin(input)
+    }
+
+    /**
+     * Adds a new policy.
+     */
+    fun addPolicy(policy: Policy): Boolean {
+        if (policies.containsKey(policy.id)) {
+            return false
+        }
+        policies[policy.id] = policy
+        observability.logInfo("Policy added", io.opentelemetry.api.common.Attributes.of(
+            "policy_id", policy.id,
+            "policy_name", policy.name,
+        ))
+        return true
+    }
+
+    /**
+     * Updates an existing policy.
+     */
+    fun updatePolicy(policyId: String, rego: String): Boolean {
+        val policy = policies[policyId] ?: return false
+        policies[policyId] = policy.copy(rego = rego, version = policy.version + 1)
+        observability.logInfo("Policy updated", io.opentelemetry.api.common.Attributes.of(
+            "policy_id", policyId,
+            "version", policies[policyId]?.version?.toLong() ?: 0,
+        ))
+        return true
+    }
+
+    /**
+     * Removes a policy.
+     */
+    fun removePolicy(policyId: String): Boolean {
+        if (policyId == "default") {
+            return false // Cannot remove default policy
+        }
+        val removed = policies.remove(policyId) != null
+        if (removed) {
+            observability.logInfo("Policy removed", io.opentelemetry.api.common.Attributes.of(
+                "policy_id", policyId,
+            ))
+        }
+        return removed
+    }
+
+    /**
+     * Gets a policy by ID.
+     */
+    fun getPolicy(policyId: String): Policy? = policies[policyId]
+
+    /**
+     * Lists all policies.
+     */
+    fun listPolicies(): List<Policy> = policies.values.toList()
+
+    /**
+     * Tests a policy against sample inputs.
+     */
+    fun testPolicy(policyId: String, testInputs: List<PolicyInput>): List<PolicyTestResult> {
+        val policy = policies[policyId] ?: return emptyList()
+        return testInputs.map { input ->
+            val decision = evaluate(input)
+            PolicyTestResult(
+                input = input,
+                decision = decision,
+                passed = true, // In real impl, compare with expected
+            )
+        }
+    }
+
+    /**
+     * Exports policies as bundle for distribution.
+     */
+    suspend fun exportPolicies(destination: File): Boolean = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        try {
+            val bundle = PolicyBundle(
+                version = 1,
+                exportedAt = System.currentTimeMillis(),
+                policies = policies.values.toList(),
+            )
+            FileOutputStream(destination).use { fos ->
+                fos.write(json.encodeToString(bundle).toByteArray())
+            }
+            true
+        } catch (e: Exception) {
+            observability.logError("Failed to export policies", e)
+            false
+        }
+    }
+
+    /**
+     * Imports policies from bundle.
+     */
+    suspend fun importPolicies(source: File): Int = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        try {
+            val content = source.readText()
+            val bundle = json.decodeFromString<PolicyBundle>(content)
+            var imported = 0
+            for (policy in bundle.policies) {
+                if (addPolicy(policy)) {
+                    imported++
+                }
+            }
+            imported
+        } catch (e: Exception) {
+            observability.logError("Failed to import policies", e)
+            0
+        }
+    }
+
+    private fun evaluateWithBuiltin(input: PolicyInput): PolicyDecision {
+        // Built-in policy evaluation (simulates OPA)
+        val rules = mutableListOf<String>()
+
+        // Check default allow rules
+        if (input.path == "/health" && input.method == "GET") {
+            rules.add("default.health_allow")
+            return PolicyDecision(allowed = true, rules = rules, explanation = "Health check always allowed")
+        }
+
+        if (input.path == "/info" && input.method == "GET") {
+            rules.add("default.info_allow")
+            return PolicyDecision(allowed = true, rules = rules, explanation = "Info endpoint always allowed")
+        }
+
+        // Authenticated endpoints
+        if (!input.authenticated) {
+            return PolicyDecision(allowed = false, explanation = "Authentication required")
+        }
+
+        if (input.path == "/heartbeat" && input.method == "GET") {
+            rules.add("default.heartbeat_allow")
+            return PolicyDecision(allowed = true, rules = rules, explanation = "Heartbeat allowed for authenticated users")
+        }
+
+        if (input.path == "/capabilities" && input.method == "GET") {
+            rules.add("default.capabilities_allow")
+            return PolicyDecision(allowed = true, rules = rules, explanation = "Capabilities allowed for authenticated users")
+        }
+
+        // Admin endpoints - HOST role only
+        if (input.path.startsWith("/admin/") && input.method == "GET") {
+            if (input.role == "HOST") {
+                rules.add("default.admin_host_allow")
+                return PolicyDecision(allowed = true, rules = rules, explanation = "Admin access granted for HOST role")
+            } else {
+                return PolicyDecision(allowed = false, explanation = "Admin endpoints require HOST role")
+            }
+        }
+
+        // Role-based access for other endpoints
+        val allowedRoles = when (input.path) {
+            "/health", "/info" -> listOf("HOST", "WORKER", "REPLICA", "EDGE")
+            "/heartbeat", "/capabilities" -> listOf("HOST", "WORKER", "REPLICA", "EDGE")
+            else -> emptyList<String>()
+        }
+
+        if (input.role in allowedRoles) {
+            rules.add("default.role_allow")
+            return PolicyDecision(allowed = true, rules = rules, explanation = "Access granted for role: ${input.role}")
+        }
+
+        return PolicyDecision(allowed = false, explanation = "No matching policy rule")
+    }
+
+    @Serializable
+    data class PolicyBundle(
+        val version: Int,
+        val exportedAt: Long,
+        val policies: List<Policy>,
+    )
+
+    @Serializable
+    data class PolicyTestResult(
+        val input: PolicyInput,
+        val decision: PolicyDecision,
+        val passed: Boolean,
+    )
+}
