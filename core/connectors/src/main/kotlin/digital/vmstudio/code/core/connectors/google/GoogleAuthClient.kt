@@ -65,6 +65,21 @@ class GoogleAuthClient @Inject constructor(
     private val json: Json,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
+    internal suspend fun authorizeDevice(email: String?, expired: String? = null) =
+        deviceGrant(context, email, expired)
+
+    internal fun finishDevice(intent: android.content.Intent) = consentGrant(context, intent)
+
+    internal suspend fun driveEmail(token: String): VmResult<String> {
+        val request = Request.Builder().url("https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)")
+            .header("Authorization", "Bearer $token").build()
+        return httpClient.execute(request).flatMap { response ->
+            val email = org.json.JSONObject(response).optJSONObject("user")?.optString("emailAddress")
+            if (email.isNullOrBlank()) VmResult.Failure(VmError.Authentication("Google did not confirm the Drive account."))
+            else VmResult.Success(email)
+        }
+    }
+
     companion object {
         const val DEFAULT_CLIENT_ID = "1067538652652-3rtonh80siv4an0scham29psk0pilsaq.apps.googleusercontent.com"
         const val REDIRECT_URI = "https://vmstudio.digital/auth/google/callback/"
@@ -257,7 +272,7 @@ class GoogleAuthClient @Inject constructor(
             .post(formBody)
             .build()
 
-        httpClient.execute(tokenRequest).flatMap { response ->
+        httpClient.execute(tokenRequest, digital.vmstudio.code.core.network.http.RetryPolicy.NONE).flatMap { response ->
             val tokenData = try {
                 json.decodeFromString<GoogleTokenResponse>(response)
             } catch (e: Exception) {

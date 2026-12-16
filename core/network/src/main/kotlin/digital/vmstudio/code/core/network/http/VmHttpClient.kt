@@ -318,6 +318,18 @@ class VmHttpClient @Inject constructor(
             request.url.encodedPath.contains("/v1/messages") ||
             request.url.encodedPath.contains("/v1/models"))
 
+        if (request.url.host == "oauth2.googleapis.com" && response.code in 400..499) {
+            val code = runCatching { org.json.JSONObject(body).optString("error") }.getOrNull()
+            val message = when (code) {
+                "invalid_client", "unauthorized_client" -> "Google rejected the browser OAuth client. Use Android sign-in."
+                "invalid_grant" -> "Google authorization expired. Start sign-in again."
+                "redirect_uri_mismatch" -> "The Google callback URL does not match the OAuth configuration."
+                "invalid_scope" -> "Google rejected the requested Drive or Sheets permissions."
+                "access_denied" -> "Google access was denied. Check the permissions on this account."
+                else -> "Google could not complete authorization (HTTP ${response.code}). Retry Android sign-in."
+            }
+            return VmError.Authentication(summary = message)
+        }
         if (isGithub && response.code == 403) {
             return VmError.Network(
                 summary = "GitHub denied this request or reached a rate limit",

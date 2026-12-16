@@ -601,7 +601,16 @@ class GitHubRepositoryClient @Inject constructor(
         ref: String = "main",
         inputs: Map<String, String> = emptyMap(),
         exactTarget: Boolean = false,
-    ): VmResult<Unit> {
+    ): VmResult<Unit> = dispatchTracked(repoFullName, workflowFileName, ref, inputs, exactTarget).map { Unit }
+
+    suspend fun dispatchTracked(
+        repoFullName: String,
+        workflowFileName: String,
+        ref: String,
+        inputs: Map<String, String> = emptyMap(),
+        exactTarget: Boolean = true,
+    ): VmResult<Long?> {
+        if (ref.isBlank()) return VmResult.Failure(VmError.Validation("Select a branch first."))
         if (!repoFullName.matches(Regex("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"))) {
             return VmResult.Failure(VmError.Validation(summary = "Choose a valid GitHub repository"))
         }
@@ -637,14 +646,15 @@ class GitHubRepositoryClient @Inject constructor(
                 .post(bodyJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
                 .header("Authorization", "Bearer $token")
                 .header("Accept", "application/vnd.github+json")
-                .header("X-GitHub-Api-Version", "2022-11-28")
+                .header("X-GitHub-Api-Version", "2026-03-10")
                 .build()
 
-            if (exactTarget) return httpClient.execute(request, RetryPolicy.NONE).map { Unit }
             when (val response = httpClient.execute(request, RetryPolicy.NONE)) {
-                is VmResult.Success -> return VmResult.Success(Unit)
+                is VmResult.Success -> return VmResult.Success(runCatching {
+                    org.json.JSONObject(response.value).optLong("workflow_run_id").takeIf { it > 0 }
+                }.getOrNull())
                 is VmResult.Failure -> {
-                    if (response.error is VmError.Authentication) return response
+                    if (exactTarget || response.error is VmError.Authentication) return response
                     return VmResult.Failure(
                         VmError.Network(
                             summary = "Could not dispatch '$targetWorkflow' on $repoFullName",
@@ -673,15 +683,60 @@ class GitHubRepositoryClient @Inject constructor(
         }
     }
 
-    /** Lists published workflow build artifacts for a repository from GitHub Actions. */
-    suspend fun listWorkflowArtifacts(repoFullName: String): VmResult<List<GitHubArtifact>> {
+    suspend fun trackedRun(repo: String, runId: Long, branch: String, workflowId: Long): VmResult<Pair<String, String>> {
+        invalidRepoSlugError(repo)?.let { return VmResult.Failure(it) }
+        val secret = when (val result = readToken()) {
+            is VmResult.Success -> result.value
+            is VmResult.Failure -> return result
+        }
+        return try {
+            val request = Request.Builder().url("https://api.github.com/repos/$repo/actions/runs/$runId")
+                .header("Authorization", "Bearer " + secret.useAsString { it.trim() }).build()
+            when (val result = httpClient.execute(request)) {
+                is VmResult.Failure -> result
+                is VmResult.Success -> {
+                    val data = org.json.JSONObject(result.value)
+                    if (data.getLong("id") != runId || data.getLong("workflow_id") != workflowId ||
+                        data.getString("head_branch") != branch || data.getString("event") != "workflow_dispatch"
+                    ) return VmResult.Failure(VmError.Validation("GitHub returned a different build target."))
+                    val status = if (data.getString("status") == "completed") data.getString("conclusion")
+                        else data.getString("status")
+                    VmResult.Success(status to data.getString("head_sha"))
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            VmResult.Failure(VmError.Unexpected("Unable to verify the GitHub run."))
+        } finally {
+            secret.wipe()
+        }
+    }
+
+    suspend fun downloadArtifact(repo: String, id: Long, destination: File): VmResult<File> {
+        invalidRepoSlugError(repo)?.let { return VmResult.Failure(it) }
+        val secret = when (val result = readToken()) {
+            is VmResult.Success -> result.value
+            is VmResult.Failure -> return result
+        }
+        return try {
+            val request = Request.Builder().url("https://api.github.com/repos/$repo/actions/artifacts/$id/zip")
+                .header("Authorization", "Bearer " + secret.useAsString { it.trim() }).build()
+            httpClient.download(request, destination)
+        } finally {
+            secret.wipe()
+        }
+    }
+
+    suspend fun listWorkflowArtifacts(repoFullName: String, runId: Long): VmResult<List<GitHubArtifact>> {
+        invalidRepoSlugError(repoFullName)?.let { return VmResult.Failure(it) }
         val secret = when (val result = readToken()) {
             is VmResult.Success -> result.value
             is VmResult.Failure -> return result
         }
         return try {
             val token = secret.useAsString { it.trim() }
-            val url = "https://api.github.com/repos/$repoFullName/actions/artifacts?per_page=30"
+            val url = "https://api.github.com/repos/$repoFullName/actions/runs/$runId/artifacts?per_page=100"
             val request = Request.Builder()
                 .url(url)
                 .header("Authorization", "Bearer $token")
@@ -981,14 +1036,7 @@ class GitHubRepositoryClient @Inject constructor(
             is VmResult.Failure -> return result
             is VmResult.Success -> result.value
         }
-        val rootFiles = tree.asSequence()
-            .filter { it.type == "blob" && '/' !in it.path }
-            .map { it.path }
-            .toSet()
-        if ("gradlew" !in rootFiles || rootFiles.none {
-                it in setOf("settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts")
-            }
-        ) {
+        if (!supportsAndroidBuild(tree.filter { it.type == "blob" }.map { it.path })) {
             return VmResult.Failure(
                 VmError.Validation(
                     summary = "This repository is not an Android/Gradle project",

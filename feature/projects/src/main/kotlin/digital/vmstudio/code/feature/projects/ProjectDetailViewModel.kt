@@ -56,6 +56,7 @@ data class ApkArtifact(
     val modifiedAtSeconds: Long,
     val isRemote: Boolean = true,
     val downloadUrl: String? = null,
+    val fromGitHub: Boolean = false,
 )
 
 data class ProjectDetailUiState(
@@ -109,6 +110,8 @@ class ProjectDetailViewModel @Inject constructor(
     private val isDownloadingApk = MutableStateFlow(false)
     private val notificationMessage = MutableStateFlow<String?>(null)
     private var githubBuildPollJob: Job? = null
+    private val buildStore = context.getSharedPreferences("github_builds", Context.MODE_PRIVATE)
+    private var trackedBuild: CloudBuild? = null
 
     val uiState: StateFlow<ProjectDetailUiState> = combine(
         combine(project, server, agentTaskDao.observeForProject(projectId)) { proj, srv, taskList ->
@@ -202,13 +205,35 @@ class ProjectDetailViewModel @Inject constructor(
     private fun checkIfAndroidAndScan(proj: Project) {
         val srvId = proj.serverId ?: RemoteFileSystem.LOCAL_SERVER_ID
         viewModelScope.launch {
-            val isGradle = fileExistsOnServer(srvId, "${proj.remotePath}/build.gradle")
-            val isGradleKts = fileExistsOnServer(srvId, "${proj.remotePath}/build.gradle.kts")
-            val isWrapper = fileExistsOnServer(srvId, "${proj.remotePath}/gradlew")
-
+            val github = GitHubPaths.parseWorkspacePath(proj.remotePath)
+            if (github != null) {
+                val branch = proj.branch?.takeIf { it.isNotBlank() }
+                if (branch == null) {
+                    buildStatusMessage.value = "Choose a GitHub branch before building."
+                    return@launch
+                }
+                val tree = gitHubRepositoryClient.getRepositoryTree(github.repoFullName, branch)
+                if (tree is VmResult.Failure) {
+                    buildStatusMessage.value = tree.error.summary
+                    return@launch
+                }
+                isAndroidProject.value = tree is VmResult.Success &&
+                    digital.vmstudio.code.core.git.supportsAndroidBuild(tree.value.filter { it.type == "blob" }.map { it.path })
+                if (isAndroidProject.value) {
+                    val key = "$projectId/${github.repoFullName}/$branch"
+                    val runId = buildStore.getLong("$key/run", 0)
+                    val workflow = buildStore.getLong("$key/workflow", 0)
+                    if (runId > 0 && workflow > 0) {
+                        trackedBuild = CloudBuild(github.repoFullName, branch, workflow, runId)
+                        buildStatusMessage.value = "$branch · Run #$runId · Tap Check run to resume."
+                    } else buildStatusMessage.value = "${github.repoFullName} · $branch"
+                }
+                return@launch
+            }
             val isAndroid = proj.projectTypeId.contains("android", ignoreCase = true) ||
-                proj.projectTypeId.contains("kotlin", ignoreCase = true) ||
-                isGradle || isGradleKts || isWrapper
+                (fileExistsOnServer(srvId, "${proj.remotePath}/gradlew") &&
+                    (fileExistsOnServer(srvId, "${proj.remotePath}/app/src/main/AndroidManifest.xml") ||
+                        fileExistsOnServer(srvId, "${proj.remotePath}/src/main/AndroidManifest.xml")))
             isAndroidProject.value = isAndroid
             if (isAndroid) {
                 scanApkArtifacts()
@@ -221,29 +246,15 @@ class ProjectDetailViewModel @Inject constructor(
         val srvId = proj.serverId ?: RemoteFileSystem.LOCAL_SERVER_ID
         val basePath = proj.remotePath
         val isGithub = proj.remotePath.startsWith("/github/")
+        if (isGithub) {
+            val build = trackedBuild
+            if (build != null) monitorBuild(build)
+            else buildStatusMessage.value = "Start a build to track its APKs."
+            return
+        }
         viewModelScope.launch {
             val artifacts = mutableListOf<ApkArtifact>()
-
-            if (isGithub) {
-                GitHubPaths.parseWorkspacePath(proj.remotePath)?.repoFullName?.let { repoFullName ->
-                    when (val artRes = gitHubRepositoryClient.listWorkflowArtifacts(repoFullName)) {
-                        is VmResult.Success -> {
-                            artRes.value.forEach { artifact ->
-                                artifacts.add(
-                                    ApkArtifact(
-                                        name = if (artifact.name.endsWith(".apk", ignoreCase = true)) artifact.name else "${artifact.name}.apk",
-                                        path = artifact.archiveDownloadUrl,
-                                        sizeBytes = artifact.sizeInBytes,
-                                        modifiedAtSeconds = System.currentTimeMillis() / 1000L,
-                                        isRemote = true,
-                                    ),
-                                )
-                            }
-                        }
-                        is VmResult.Failure -> Unit
-                    }
-                }
-            } else {
+            run {
                 val apkDirs = listOf(
                     "$basePath/app/build/outputs/apk/debug",
                     "$basePath/app/build/outputs/apk/release",
@@ -279,28 +290,45 @@ class ProjectDetailViewModel @Inject constructor(
         val proj = project.value ?: return
         val srvId = proj.serverId
         val isGithub = proj.remotePath.startsWith("/github/")
+        if (isBuildingApk.value || !isAndroidProject.value) return
+        if (isGithub) {
+            val repo = GitHubPaths.parseWorkspacePath(proj.remotePath)?.repoFullName ?: return
+            val branch = proj.branch?.takeIf { it.isNotBlank() } ?: return
+            githubBuildPollJob = viewModelScope.launch {
+                isBuildingApk.value = true
+                try {
+                    buildStatusMessage.value = "Checking APK workflows on $branch…"
+                    val workflow = gitHubRepositoryClient.apkWorkflow(repo, branch)
+                    val result = gitHubRepositoryClient.dispatchTracked(repo, workflow.path, branch)
+                    if (result is VmResult.Failure) {
+                        buildStatusMessage.value = result.error.summary
+                        return@launch
+                    }
+                    clearCachedApks()
+                    trackedBuild = null
+                    val key = "$projectId/$repo/$branch"
+                    val id = (result as VmResult.Success).value
+                    buildStore.edit().putLong("$key/workflow", workflow.id).putLong("$key/run", id ?: 0L).apply()
+                    if (id == null) {
+                        buildStatusMessage.value = "GitHub accepted the request without a run ID. Check GitHub Actions."
+                        return@launch
+                    }
+                    val build = CloudBuild(repo, branch, workflow.id, id)
+                    trackedBuild = build
+                    track(build)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (exception: Exception) {
+                    buildStatusMessage.value = exception.message ?: "Unable to track the APK build."
+                } finally {
+                    isBuildingApk.value = false
+                }
+            }
+            return
+        }
         viewModelScope.launch {
             isBuildingApk.value = true
             try {
-                if (isGithub) {
-                    GitHubPaths.parseWorkspacePath(proj.remotePath)?.repoFullName?.let { repoFullName ->
-                        buildStatusMessage.value = "Dispatching cloud APK build via GitHub Actions for $repoFullName..."
-                        when (val dispatchRes = gitHubRepositoryClient.dispatchWorkflow(repoFullName = repoFullName)) {
-                            is VmResult.Success -> {
-                                buildStatusMessage.value = "GitHub Actions build triggered! Tracking cloud progress..."
-                                notificationMessage.value = "GitHub Actions build triggered. Tracking progress automatically."
-                                scanApkArtifacts()
-                                pollGithubApkBuild(repoFullName)
-                                return@launch
-                            }
-                            is VmResult.Failure -> {
-                                error.value = dispatchRes.error
-                                buildStatusMessage.value = null
-                                return@launch
-                            }
-                        }
-                    }
-                }
                 if (srvId == null || proj.isLocal) {
                     notificationMessage.value = "Local workspace: Scanning for project APK artifacts..."
                     scanApkArtifacts()
@@ -361,18 +389,7 @@ class ProjectDetailViewModel @Inject constructor(
                 val downloadsDir = File(context.cacheDir, "downloads").apply { mkdirs() }
                 val localApkFile = File(downloadsDir, safeName)
 
-                notificationMessage.value = "Preparing $safeName..."
-                var lastEvent: TransferEvent? = null
-                remoteFileSystem.download(srvId, artifact.path, localApkFile, resume = false)
-                    .collect { event ->
-                        lastEvent = event
-                        when (event) {
-                            is TransferEvent.Completed -> Unit
-                            is TransferEvent.Failed -> error.value = event.error
-                            else -> Unit
-                        }
-                    }
-                val failure = apkTransferFailure(lastEvent)
+                val failure = transferApk(srvId, artifact, localApkFile)
                 if (failure != null) {
                     error.value = failure
                 } else if (localApkFile.exists()) {
@@ -414,15 +431,7 @@ class ProjectDetailViewModel @Inject constructor(
                 val destFile = File(destDir, safeName)
                 val locationName = if (destDir == publicDownloads) "Downloads" else "App Downloads"
 
-                var lastEvent: TransferEvent? = null
-                remoteFileSystem.download(srvId, artifact.path, destFile, resume = false)
-                    .collect { event ->
-                        lastEvent = event
-                        if (event is TransferEvent.Failed) {
-                            error.value = event.error
-                        }
-                    }
-                val failure = apkTransferFailure(lastEvent)
+                val failure = transferApk(srvId, artifact, destFile)
                 if (failure != null) {
                     error.value = failure
                 } else {
@@ -479,15 +488,7 @@ class ProjectDetailViewModel @Inject constructor(
                 val tempDir = File(context.cacheDir, "whatsapp_apks").apply { mkdirs() }
                 val localApkFile = File(tempDir, safeName)
 
-                var lastEvent: TransferEvent? = null
-                remoteFileSystem.download(srvId, artifact.path, localApkFile, resume = false)
-                    .collect { event ->
-                        lastEvent = event
-                        if (event is TransferEvent.Failed) {
-                            error.value = event.error
-                        }
-                    }
-                val failure = apkTransferFailure(lastEvent)
+                val failure = transferApk(srvId, artifact, localApkFile)
                 if (failure != null) {
                     error.value = failure
                     return@launch
@@ -671,38 +672,83 @@ class ProjectDetailViewModel @Inject constructor(
         notificationMessage.value = null
     }
 
-    private fun pollGithubApkBuild(repoFullName: String) {
-        githubBuildPollJob?.cancel()
+    private fun monitorBuild(build: CloudBuild) {
+        if (githubBuildPollJob?.isActive == true || isDownloadingApk.value) return
         githubBuildPollJob = viewModelScope.launch {
-            repeat(GITHUB_BUILD_POLL_ATTEMPTS) {
-                delay(GITHUB_BUILD_POLL_INTERVAL_MILLIS)
-                if (!isActive) return@launch
-                val runsRes = gitHubRepositoryClient.listWorkflowRuns(repoFullName, perPage = 3)
-                val latest = (runsRes as? VmResult.Success)?.value?.firstOrNull() ?: return@repeat
-                when (latest.status.lowercase()) {
-                    "completed" -> {
-                        val conclusion = latest.conclusion ?: "finished"
-                        buildStatusMessage.value = "Cloud build #${latest.runNumber}: $conclusion"
-                        notificationMessage.value = if (conclusion.equals("success", ignoreCase = true)) {
-                            "GitHub APK build succeeded! Ready to install."
-                        } else {
-                            "GitHub APK build $conclusion."
-                        }
-                        scanApkArtifacts()
-                        return@launch
-                    }
-                    else -> {
-                        buildStatusMessage.value = "GitHub Actions #${latest.runNumber}: ${latest.status.replace('_', ' ')}..."
-                    }
-                }
+            isBuildingApk.value = true
+            try {
+                track(build)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (exception: Exception) {
+                buildStatusMessage.value = exception.message ?: "Could not check this run."
+            } finally {
+                isBuildingApk.value = false
             }
         }
     }
 
+    private suspend fun track(build: CloudBuild) {
+        val label = "${build.branch} · #${build.runId}"
+        var commit: String? = null
+        repeat(120) {
+            val status = gitHubRepositoryClient.trackedRun(build.repo, build.runId, build.branch, build.workflowId)
+            when (status) {
+                is VmResult.Failure -> {
+                    buildStatusMessage.value = "$label · ${status.error.summary}. Tap Check run to resume."
+                    return
+                }
+                is VmResult.Success -> {
+                    val (phase, sha) = status.value
+                    check(commit == null || commit == sha) { "Build revision changed. Check GitHub Actions." }
+                    commit = sha
+                    buildStatusMessage.value = "$label · ${sha.take(7)} · ${phase.replace('_', ' ')}"
+                    if (phase == "success") {
+                        clearCachedApks()
+                        buildStatusMessage.value = "$label · Checking APK archives…"
+                        val files = gitHubRepositoryClient.fetchApks(context, build)
+                        apkArtifacts.value = files
+                        buildStatusMessage.value = if (files.isEmpty()) "$label · No installable APK found."
+                            else "$label · ${sha.take(7)} · ${files.size} APK(s)"
+                        return
+                    }
+                    if (phase !in setOf("queued", "in_progress", "waiting", "pending", "requested")) return
+                }
+            }
+            delay(15_000L)
+        }
+        buildStatusMessage.value = "$label · Monitoring paused. Tap Check run to resume."
+    }
+
+    private fun clearCachedApks() {
+        apkArtifacts.value.filter { it.fromGitHub }.forEach { File(it.path).delete() }
+        apkArtifacts.value = emptyList()
+    }
+
+    override fun onCleared() {
+        clearCachedApks()
+        super.onCleared()
+    }
+
+    private suspend fun transferApk(server: String, artifact: ApkArtifact, target: File): VmError? {
+        if (artifact.fromGitHub) {
+            return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                try {
+                    require(artifact in apkArtifacts.value)
+                    File(artifact.path).copyTo(target, overwrite = true)
+                    null
+                } catch (exception: Exception) {
+                    VmError.Storage(summary = "Could not copy the APK. Check the run again.", reason = exception.message)
+                }
+            }
+        }
+        var last: TransferEvent? = null
+        remoteFileSystem.download(server, artifact.path, target, resume = false).collect { last = it }
+        return apkTransferFailure(last)
+    }
+
     companion object {
         private const val TASK_ID_LENGTH = 8
-        private const val GITHUB_BUILD_POLL_ATTEMPTS = 18
-        private const val GITHUB_BUILD_POLL_INTERVAL_MILLIS = 10_000L
     }
 }
 

@@ -219,7 +219,8 @@ class AgentTurnExecutor @Inject constructor(
             }
 
             var resolvedPrompt = request.resolvedPrompt
-            if (resolvedPrompt.contains("@git-diff") && server.isNotBlank() && workDir.isNotBlank()) {
+            val mentions = chatMentions(request.displayPrompt)
+            if ("git-diff" in mentions && server.isNotBlank() && workDir.isNotBlank()) {
                 when (val diffRes = gitService.diffAll(server, workDir)) {
                     is GitResult.Success -> {
                         val diffSnippet = diffRes.value.files.joinToString("\n") { file ->
@@ -234,8 +235,8 @@ class AgentTurnExecutor @Inject constructor(
                 }
             }
 
-            val fileMentions = Regex("""@file:\s*([^\s]+)""")
-                .findAll(resolvedPrompt)
+            val fileMentions = Regex("""(?<![\w@./+-])@file:\s*([^\s]+)""")
+                .findAll(request.displayPrompt)
                 .map { it.groupValues[1] }
                 .distinct()
                 .toList()
@@ -266,52 +267,41 @@ class AgentTurnExecutor @Inject constructor(
                 }
             }
 
-            val mentionMatches = Regex("""@"([^"]+)"|@([a-zA-Z0-9_\-\./]+)""").findAll(resolvedPrompt)
-            val candidateTokens = mentionMatches
-                .map { it.groupValues[1].ifEmpty { it.groupValues[2] } }
-                .distinct()
-                .filterNot { token ->
-                    token.startsWith("file:") ||
-                        token.equals("git-diff", ignoreCase = true) ||
-                        token.equals("terminal", ignoreCase = true)
-                }
-                .toList()
-
+            val reserved = setOf("git-diff", "terminal", "swarm", "web", "architect", "research", "explorer",
+                "coder", "developer", "security", "auditor", "tester", "qa", "frontend", "backend", "reviewer")
+            val candidateTokens = mentions.filterNot { it.lowercase() in reserved }
             val matchedProjects = candidateTokens.mapNotNull { token ->
-                request.availableProjects.firstOrNull { project ->
-                    project.name.equals(token, ignoreCase = true) ||
-                        project.name.replace(" ", "-").equals(token, ignoreCase = true) ||
-                        project.id.equals(token, ignoreCase = true)
+                request.availableProjects.singleOrNull { project ->
+                    project.name.equals(token, true) || project.name.replace(" ", "-").equals(token, true) ||
+                        project.id.equals(token, true)
                 }
             }.distinctBy { it.id }
-
+            val names = request.githubRepositories.map { it.fullName }
             val matchedRepos = candidateTokens.mapNotNull { token ->
-                request.githubRepositories.firstOrNull { repo ->
-                    repo.fullName.equals(token, ignoreCase = true) ||
-                        repo.fullName.substringAfterLast('/').equals(token, ignoreCase = true)
-                } ?: if (token.contains('/') && !token.contains(':') && !token.startsWith("http") && token.count { it == '/' } == 1) {
-                    GitHubRepository(
-                        id = token.hashCode().toLong(),
-                        fullName = token,
-                        description = null,
-                        defaultBranch = "main",
-                        cloneUrl = "https://github.com/$token.git",
-                        isPrivate = false,
+                val match = matchingRepository(token, names)
+                if (match == null && names.count { it.substringAfterLast('/').equals(token, true) } > 1) {
+                    handle.emitEvent(AgentEvent.Diagnostic("Multiple repositories match @$token. Use @owner/$token.", false))
+                }
+                match?.let { fullName ->
+                    request.githubRepositories.firstOrNull { it.fullName == fullName } ?: GitHubRepository(
+                        id = fullName.hashCode().toLong(), fullName = fullName, description = null,
+                        defaultBranch = "HEAD", cloneUrl = "https://github.com/$fullName.git", isPrivate = false,
                     )
-                } else null
+                }
             }.distinctBy { it.fullName.lowercase() }
 
-            val isSwarmRequested = resolvedPrompt.contains("@swarm", ignoreCase = true)
-            val isWebSearchRequested = resolvedPrompt.contains("@web", ignoreCase = true)
+            val commands = mentions.map { it.lowercase() }.toSet()
+            val isSwarmRequested = "swarm" in commands
+            val isWebSearchRequested = "web" in commands
             val requestedRoles = buildList {
-                if (resolvedPrompt.contains("@architect", ignoreCase = true)) add("Architect (System Design)")
-                if (resolvedPrompt.contains("@research", ignoreCase = true) || resolvedPrompt.contains("@explorer", ignoreCase = true)) add("Researcher (Codebase & Symbols)")
-                if (resolvedPrompt.contains("@coder", ignoreCase = true) || resolvedPrompt.contains("@developer", ignoreCase = true)) add("Developer (Implementation)")
-                if (resolvedPrompt.contains("@security", ignoreCase = true) || resolvedPrompt.contains("@auditor", ignoreCase = true)) add("Auditor (Security & Vulnerabilities)")
-                if (resolvedPrompt.contains("@tester", ignoreCase = true) || resolvedPrompt.contains("@qa", ignoreCase = true)) add("Tester (QA & Edge Cases)")
-                if (resolvedPrompt.contains("@frontend", ignoreCase = true)) add("Frontend (UI/Web/Compose)")
-                if (resolvedPrompt.contains("@backend", ignoreCase = true)) add("Backend (APIs/Databases)")
-                if (resolvedPrompt.contains("@reviewer", ignoreCase = true)) add("Reviewer (Diff Audit/QA)")
+                if ("architect" in commands) add("Architect (System Design)")
+                if ("research" in commands || "explorer" in commands) add("Researcher (Codebase & Symbols)")
+                if ("coder" in commands || "developer" in commands) add("Developer (Implementation)")
+                if ("security" in commands || "auditor" in commands) add("Auditor (Security & Vulnerabilities)")
+                if ("tester" in commands || "qa" in commands) add("Tester (QA & Edge Cases)")
+                if ("frontend" in commands) add("Frontend (UI/Web/Compose)")
+                if ("backend" in commands) add("Backend (APIs/Databases)")
+                if ("reviewer" in commands) add("Reviewer (Diff Audit/QA)")
             }
 
             if (matchedProjects.isNotEmpty() || matchedRepos.isNotEmpty() || isSwarmRequested || isWebSearchRequested || requestedRoles.isNotEmpty()) {
@@ -369,25 +359,28 @@ class AgentTurnExecutor @Inject constructor(
                     }
                     matchedRepos.forEachIndexed { idx, r ->
                         append("${idx + 1}. GitHub Repository \"${r.fullName}\"\n")
-                        append("   - Accessible Path: /github/${r.fullName}\n")
-                        append("   - Default Branch: ${r.defaultBranch}\n")
+                        append("   - Workspace path: /github/${r.fullName}\n")
+                        append("   - Default ref: ${r.defaultBranch}\n")
                         if (!r.description.isNullOrBlank()) append("   - Description: ${r.description}\n")
                         try {
                             val ref = branch?.takeIf { workspace?.repoFullName.equals(r.fullName, ignoreCase = true) }
                                 ?: r.defaultBranch
                             val treeResult = githubRepositoryClient.getRepositoryTree(r.fullName, ref = ref)
                             if (treeResult is VmResult.Success) {
+                                append("   - Verified tree read at $ref. Write permission is unknown.\n")
                                 val topFiles = treeResult.value.take(25).map { if (it.type == "tree") "${it.path}/" else it.path }
                                 if (topFiles.isNotEmpty()) {
                                     append("   - Structure Preview: " + topFiles.joinToString(", ") + "\n")
                                 }
+                            } else {
+                                append("   - Tree unavailable. Report unverified access and do not assume file contents.\n")
                             }
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
                         } catch (e: Exception) {
+                            append("   - Tree lookup failed. Access is unverified.\n")
                             VmLog.w(LogCategory.AI, TAG, "Failed to pre-fetch repository tree for ${r.fullName}", e)
                         }
-                    }
-                    if (matchedRepos.isNotEmpty()) {
-                        append("You have DIRECT zero-clone access to read and inspect referenced GitHub repositories! Use list_directory('/github/<repo>'), read_file('/github/<repo>/<path>'), and edit_file('/github/<repo>/<path>').\n")
                     }
                     append("Cross-reference and consider all referenced projects above when answering or fulfilling instructions.\n")
                 }
@@ -424,11 +417,8 @@ class AgentTurnExecutor @Inject constructor(
             handle.bindTaskId(taskId)
 
             val currentPrefs = preferenceStore.preferences.first()
-            val gdriveToken = when (val token = googleWorkspaceTokenProvider.accessToken()) {
-                is VmResult.Success -> token.value
-                is VmResult.Failure -> null
-            }
-            val gsheetsToken = readCredentialSecret(currentPrefs.googleSheetsTokenCredentialId) ?: gdriveToken
+            val driveAccess = googleWorkspaceTokenProvider.chatAccess()
+            val gsheetsToken = readCredentialSecret(currentPrefs.googleSheetsTokenCredentialId)
             val allPrefs = preferences.preferences.first()
             val runtimePrompt = buildRuntimeContextPrompt(
                 serverId = server,
@@ -453,7 +443,7 @@ class AgentTurnExecutor @Inject constructor(
                 webAccessEnabled = isWebSearchRequested || allPrefs.aiWebAccessEnabled,
                 maxIterations = allPrefs.agentMaxIterations,
                 maxCommandsPerRun = allPrefs.agentMaxCommandsPerRun,
-                googleDriveToken = gdriveToken,
+                driveAccess = driveAccess,
                 googleSheetsToken = gsheetsToken,
                 sharedDriveAvailable = currentPrefs.hubUserTokenCredentialId != null ||
                     currentPrefs.hubApiKeyCredentialId != null,

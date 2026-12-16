@@ -182,6 +182,15 @@ class ConnectorDetailViewModel @Inject constructor(
         }
     }
 
+    fun connectGoogle(data: android.content.Intent? = null, resolve: (android.app.PendingIntent) -> Unit) {
+        val connector = registry.find("google-drive") as? GoogleDriveConnector ?: return
+        activeJob?.cancel()
+        activeJob = viewModelScope.launch {
+            _uiState.update { it.copy(testResult = null, configResult = null, error = null, authorizationError = null) }
+            connector.connectDevice(data, resolve)
+        }
+    }
+
     fun startOneClickOAuth(openUrl: (String) -> Unit) {
         val connector = registry.find(uiState.value.connectorId.orEmpty()) ?: return
         activeJob?.cancel()

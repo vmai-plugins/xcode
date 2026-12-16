@@ -184,16 +184,9 @@ fun ProjectDetailScreen(
                             onSendWhatsApp = viewModel::sendApkViaWhatsApp,
                         )
                     }
-                } else {
-                    item(key = "quick-build") {
-                        val isGithub = project.remotePath.startsWith("/github/")
-                        QuickBuildCard(
-                            isBuilding = state.isBuildingApk,
-                            isGithubRepo = isGithub,
-                            statusMessage = state.buildStatusMessage,
-                            onBuild = viewModel::buildAndroidApk,
-                            onScan = viewModel::scanApkArtifacts,
-                        )
+                } else if (state.buildStatusMessage != null) {
+                    item(key = "build-notice") {
+                        Text(state.buildStatusMessage, style = MaterialTheme.typography.bodyMedium)
                     }
                 }
 
@@ -501,81 +494,6 @@ private fun ProjectActionsRow(
     }
 }
 
-@Composable
-private fun QuickBuildCard(
-    isBuilding: Boolean,
-    isGithubRepo: Boolean = false,
-    statusMessage: String?,
-    onBuild: () -> Unit,
-    onScan: () -> Unit,
-) {
-    val spacing = VmTheme.spacing
-    VmCard(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(spacing.md),
-            verticalArrangement = Arrangement.spacedBy(spacing.xs),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(spacing.xs),
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.PlayArrow,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Text(
-                        text = if (isGithubRepo) "Cloud Actions APK Build" else "Build & Deploy Actions",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-                if (isBuilding) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                }
-            }
-
-            statusMessage?.let { msg ->
-                Text(
-                    text = msg,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(spacing.sm),
-            ) {
-                VmButton(
-                    text = when {
-                        isBuilding -> "Building..."
-                        isGithubRepo -> "Cloud Build APK (Actions)"
-                        else -> "1-Tap Build APK"
-                    },
-                    onClick = onBuild,
-                    loading = isBuilding,
-                    enabled = !isBuilding,
-                    icon = Icons.Default.PlayArrow,
-                    style = VmButtonStyle.Primary,
-                    modifier = Modifier.weight(1f),
-                )
-                VmButton(
-                    text = "Scan Outputs",
-                    onClick = onScan,
-                    icon = Icons.Default.Refresh,
-                    style = VmButtonStyle.Secondary,
-                )
-            }
-        }
-    }
-}
 
 @Composable
 private fun ProjectAndroidBuildCard(
@@ -634,7 +552,7 @@ private fun ProjectAndroidBuildCard(
                 horizontalArrangement = Arrangement.spacedBy(spacing.sm),
             ) {
                 VmButton(
-                    text = if (state.isBuildingApk) "Building APK..." else "Build Android APK",
+                    text = if (state.isBuildingApk) "Working…" else "Build APK",
                     onClick = onBuildApk,
                     enabled = !state.isBuildingApk && !state.isDownloadingApk,
                     loading = state.isBuildingApk,
@@ -643,7 +561,8 @@ private fun ProjectAndroidBuildCard(
                     modifier = Modifier.weight(1f),
                 )
                 VmButton(
-                    text = "Scan APKs",
+                    text = if (state.project?.remotePath?.startsWith("/github/") == true) "Check run" else "Scan APKs",
+                    enabled = !state.isBuildingApk && !state.isDownloadingApk,
                     onClick = onScanApks,
                     icon = Icons.Default.Refresh,
                     style = VmButtonStyle.Secondary,

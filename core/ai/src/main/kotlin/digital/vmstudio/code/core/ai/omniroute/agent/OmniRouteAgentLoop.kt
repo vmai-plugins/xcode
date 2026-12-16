@@ -458,12 +458,12 @@ class OmniRouteAgentLoop @Inject constructor(
             add(OmniRouteTool.WEB_FETCH)
         }
         if (hasSshWorkspace) add(OmniRouteTool.LIST_APKS)
-        if (!config.googleDriveToken.isNullOrBlank()) {
+        if (config.driveAccess != null) {
             add(OmniRouteTool.GOOGLE_DRIVE_LIST)
             add(OmniRouteTool.GOOGLE_DRIVE_READ)
         }
         if (config.sharedDriveAvailable) add(OmniRouteTool.XBRAIN_DRIVE_LIST)
-        val sheetsAvailable = !config.googleSheetsToken.isNullOrBlank() || !config.googleDriveToken.isNullOrBlank()
+        val sheetsAvailable = !config.googleSheetsToken.isNullOrBlank() || config.driveAccess != null
         if (sheetsAvailable) {
             add(OmniRouteTool.GOOGLE_SHEET_READ)
         }
@@ -701,8 +701,8 @@ class OmniRouteAgentLoop @Inject constructor(
                             autonomyLevel = autonomyLevel,
                             permissionMode = config.permissionMode,
                             allowedTools = allowedTools,
-                            driveToken = config.googleDriveToken,
-                            sheetsToken = config.googleSheetsToken ?: config.googleDriveToken,
+                            driveAccess = config.driveAccess,
+                            sheetsToken = config.googleSheetsToken,
                             prompt = config.prompt,
                             workspaceBranch = config.workspaceBranch,
                         )
@@ -717,8 +717,8 @@ class OmniRouteAgentLoop @Inject constructor(
                         autonomyLevel = autonomyLevel,
                         permissionMode = config.permissionMode,
                         allowedTools = allowedTools,
-                        driveToken = config.googleDriveToken,
-                        sheetsToken = config.googleSheetsToken ?: config.googleDriveToken,
+                        driveAccess = config.driveAccess,
+                        sheetsToken = config.googleSheetsToken,
                         prompt = config.prompt,
                         workspaceBranch = config.workspaceBranch,
                     )
@@ -907,7 +907,7 @@ class OmniRouteAgentLoop @Inject constructor(
         autonomyLevel: AgentAutonomyLevel,
         permissionMode: AgentPermissionMode,
         allowedTools: Set<OmniRouteTool>,
-        driveToken: String? = null,
+        driveAccess: digital.vmstudio.code.core.ai.model.DriveAccess? = null,
         sheetsToken: String? = null,
         prompt: String? = null,
         workspaceBranch: String? = null,
@@ -953,11 +953,11 @@ class OmniRouteAgentLoop @Inject constructor(
             OmniRouteTool.RUN_BUILD -> runBuild(call, serverId, workingDirectory)
             OmniRouteTool.LIST_APKS -> listApks(call, serverId, workingDirectory)
             OmniRouteTool.WEB_FETCH -> webFetch(call)
-            OmniRouteTool.GOOGLE_DRIVE_LIST -> googleDriveList(call, driveToken)
-            OmniRouteTool.GOOGLE_DRIVE_READ -> googleDriveRead(call, driveToken)
+            OmniRouteTool.GOOGLE_DRIVE_LIST -> googleDriveList(call, driveAccess)
+            OmniRouteTool.GOOGLE_DRIVE_READ -> googleDriveRead(call, driveAccess)
             OmniRouteTool.XBRAIN_DRIVE_LIST -> listXBrainDrive(call)
-            OmniRouteTool.GOOGLE_SHEET_READ -> googleSheetRead(call, sheetsToken ?: driveToken)
-            OmniRouteTool.GOOGLE_SHEET_APPEND -> googleSheetAppend(call, sheetsToken ?: driveToken)
+            OmniRouteTool.GOOGLE_SHEET_READ -> googleSheetRead(call, driveAccess, sheetsToken)
+            OmniRouteTool.GOOGLE_SHEET_APPEND -> googleSheetAppend(call, driveAccess, sheetsToken)
             OmniRouteTool.WORDPRESS_FILE_LIST -> wordpressFileList(call)
             OmniRouteTool.WORDPRESS_FILE_READ -> wordpressFileRead(call)
             OmniRouteTool.WORDPRESS_FILE_WRITE -> wordpressFileWrite(call)
@@ -1009,51 +1009,34 @@ class OmniRouteAgentLoop @Inject constructor(
         }
     }
 
-    private suspend fun resolveGoogleAccessToken(
-        call: OmniRouteToolCall,
-        fallbackToken: String?,
-        preferSheets: Boolean = false,
-    ): String? {
-        val explicit = (argumentJsonStrFromString(call.argumentsJson, "token") ?: argumentJsonStrFromString(call.argumentsJson, "access_token") ?: fallbackToken)?.trim()
-        if (!explicit.isNullOrBlank()) return explicit
-        val prefs = userPreferencesRepository.preferences.first()
-        val credId = if (preferSheets) {
-            prefs.googleSheetsTokenCredentialId ?: prefs.googleDriveTokenCredentialId
-        } else {
-            prefs.googleDriveTokenCredentialId ?: prefs.googleSheetsTokenCredentialId
-        } ?: return null
-        return when (val res = credentialStore.read(credId)) {
-            is VmResult.Success -> {
-                val t = res.value.useAsString { it.trim() }
-                res.value.wipe()
-                t.takeIf { it.isNotBlank() }
-            }
-            is VmResult.Failure -> null
-        }
+    private suspend fun googleRequest(
+        access: digital.vmstudio.code.core.ai.model.DriveAccess?,
+        request: Request,
+        sheetsToken: String? = null,
+    ): VmResult<String> {
+        suspend fun send(token: String) = httpClient.execute(
+            request.newBuilder().header("Authorization", "Bearer $token").build(), RetryPolicy.NONE,
+        )
+        if (!sheetsToken.isNullOrBlank()) return send(sheetsToken)
+        return access?.execute { send(it) }
+            ?: VmResult.Failure(VmError.Authentication("Connect Google Workspace to use this tool."))
     }
 
-    private suspend fun googleDriveList(call: OmniRouteToolCall, driveToken: String?): ToolOutcome {
-        val token = resolveGoogleAccessToken(call, driveToken)
-            ?: return ToolOutcome("Google Drive operation requires an authenticated Google token.", isError = true)
+    private suspend fun googleDriveList(call: OmniRouteToolCall, access: digital.vmstudio.code.core.ai.model.DriveAccess?): ToolOutcome {
         val folderId = argumentJsonStrFromString(call.argumentsJson, "folder_id")?.ifBlank { null } ?: "root"
         val customQuery = argumentJsonStrFromString(call.argumentsJson, "query")?.ifBlank { null }
         val query = customQuery ?: "'$folderId' in parents and trashed = false"
         val encodedQuery = java.net.URLEncoder.encode(query, "UTF-8")
-        val url = "https://www.googleapis.com/drive/v3/files?q=$encodedQuery&pageSize=50&fields=files(id,name,mimeType,size,modifiedTime)"
-        val request = Request.Builder()
-            .url(url)
-            .addHeader("Authorization", "Bearer $token")
-            .get()
-            .build()
-        return when (val result = httpClient.execute(request)) {
+        val page = argumentJsonStrFromString(call.argumentsJson, "page_token")?.takeIf { it.isNotBlank() }
+            ?.let { "&pageToken=" + java.net.URLEncoder.encode(it, "UTF-8") }.orEmpty()
+        val url = "https://www.googleapis.com/drive/v3/files?q=$encodedQuery&pageSize=50&fields=nextPageToken,files(id,name,mimeType,size,modifiedTime)$page"
+        return when (val result = googleRequest(access, Request.Builder().url(url).build())) {
             is VmResult.Success -> ToolOutcome(result.value, isError = false)
             is VmResult.Failure -> ToolOutcome("Failed to list Google Drive files: ${result.error.summaryWithReasonLocal()}", isError = true)
         }
     }
 
-    private suspend fun googleDriveRead(call: OmniRouteToolCall, driveToken: String?): ToolOutcome {
-        val token = resolveGoogleAccessToken(call, driveToken)
-            ?: return ToolOutcome("Google Drive operation requires an authenticated Google token.", isError = true)
+    private suspend fun googleDriveRead(call: OmniRouteToolCall, access: digital.vmstudio.code.core.ai.model.DriveAccess?): ToolOutcome {
         val rawFileId = argumentJsonStrFromString(call.argumentsJson, "file_id")
             ?: return ToolOutcome("Missing required argument \"file_id\".", isError = true)
         val fileId = extractGoogleId(rawFileId)
@@ -1068,54 +1051,27 @@ class OmniRouteAgentLoop @Inject constructor(
             else ->
                 "https://www.googleapis.com/drive/v3/files/$encodedFileId?alt=media"
         }
-        val request = Request.Builder()
-            .url(url)
-            .addHeader("Authorization", "Bearer $token")
-            .get()
-            .build()
-        return when (val result = httpClient.execute(request)) {
+        return when (val result = googleRequest(access, Request.Builder().url(url).build())) {
             is VmResult.Success -> ToolOutcome(result.value, isError = false)
-            is VmResult.Failure -> {
-                val fallbackExportUrl = "https://www.googleapis.com/drive/v3/files/$encodedFileId/export?mimeType=text/plain"
-                val fbReq = Request.Builder().url(fallbackExportUrl).addHeader("Authorization", "Bearer $token").get().build()
-                when (val fbRes = httpClient.execute(fbReq)) {
-                    is VmResult.Success -> ToolOutcome(fbRes.value, isError = false)
-                    is VmResult.Failure -> ToolOutcome("Failed to read Google Drive file: ${result.error.summaryWithReasonLocal()}", isError = true)
-                }
-            }
+            is VmResult.Failure -> ToolOutcome("Drive read failed. ${result.error.summary}", isError = true)
         }
     }
 
-    private suspend fun googleSheetRead(call: OmniRouteToolCall, driveToken: String?): ToolOutcome {
+    private suspend fun googleSheetRead(call: OmniRouteToolCall, access: digital.vmstudio.code.core.ai.model.DriveAccess?, sheetsToken: String?): ToolOutcome {
         val rawSpreadsheetId = argumentJsonStrFromString(call.argumentsJson, "spreadsheet_id")
             ?: return ToolOutcome("Missing required argument \"spreadsheet_id\".", isError = true)
         val spreadsheetId = extractGoogleId(rawSpreadsheetId)
         val range = argumentJsonStrFromString(call.argumentsJson, "range")
             ?: return ToolOutcome("Missing required argument \"range\".", isError = true)
-        val token = resolveGoogleAccessToken(call, driveToken, preferSheets = true)
-        val apiKey = argumentJsonStrFromString(call.argumentsJson, "api_key")?.trim()
         val encodedRange = java.net.URLEncoder.encode(range, "UTF-8").replace("+", "%20")
-        val url = if (!apiKey.isNullOrBlank()) {
-            "https://sheets.googleapis.com/v4/spreadsheets/$spreadsheetId/values/$encodedRange?key=$apiKey"
-        } else {
-            "https://sheets.googleapis.com/v4/spreadsheets/$spreadsheetId/values/$encodedRange"
-        }
-        val requestBuilder = Request.Builder().url(url).get()
-        if (!token.isNullOrBlank()) {
-            requestBuilder.addHeader("Authorization", "Bearer $token")
-        }
-        return when (val result = httpClient.execute(requestBuilder.build())) {
+        val url = "https://sheets.googleapis.com/v4/spreadsheets/$spreadsheetId/values/$encodedRange"
+        return when (val result = googleRequest(access, Request.Builder().url(url).build(), sheetsToken)) {
             is VmResult.Success -> ToolOutcome(result.value, isError = false)
-            is VmResult.Failure -> {
-                when (val fetchResult = webFetcher.fetch(url)) {
-                    is VmResult.Success -> ToolOutcome(fetchResult.value, isError = false)
-                    is VmResult.Failure -> ToolOutcome("Failed to read Google Sheet: ${result.error.summaryWithReasonLocal()}", isError = true)
-                }
-            }
+            is VmResult.Failure -> ToolOutcome("Sheet read failed. ${result.error.summary}", isError = true)
         }
     }
 
-    private suspend fun googleSheetAppend(call: OmniRouteToolCall, driveToken: String?): ToolOutcome {
+    private suspend fun googleSheetAppend(call: OmniRouteToolCall, access: digital.vmstudio.code.core.ai.model.DriveAccess?, sheetsToken: String?): ToolOutcome {
         val rawSpreadsheetId = argumentJsonStrFromString(call.argumentsJson, "spreadsheet_id")
             ?: return ToolOutcome("Missing required argument \"spreadsheet_id\".", isError = true)
         val spreadsheetId = extractGoogleId(rawSpreadsheetId)
@@ -1123,11 +1079,6 @@ class OmniRouteAgentLoop @Inject constructor(
             ?: return ToolOutcome("Missing required argument \"range\".", isError = true)
         val values = argumentJsonStrFromString(call.argumentsJson, "values")
             ?: return ToolOutcome("Missing required argument \"values\".", isError = true)
-        val token = resolveGoogleAccessToken(call, driveToken, preferSheets = true)
-            ?: return ToolOutcome(
-                output = "Google Sheets append requires an authenticated Google account or 'token' parameter. Connect Google in Settings > Connectors.",
-                isError = true,
-            )
         val encodedRange = java.net.URLEncoder.encode(range, "UTF-8").replace("+", "%20")
         val url = "https://sheets.googleapis.com/v4/spreadsheets/$spreadsheetId/values/$encodedRange:append?valueInputOption=USER_ENTERED"
         val rowsArray = try {
@@ -1148,10 +1099,9 @@ class OmniRouteAgentLoop @Inject constructor(
         }
         val request = Request.Builder()
             .url(url)
-            .addHeader("Authorization", "Bearer $token")
             .post(bodyObj.toString().toRequestBody("application/json; charset=UTF-8".toMediaType()))
             .build()
-        return when (val result = httpClient.execute(request)) {
+        return when (val result = googleRequest(access, request, sheetsToken)) {
             is VmResult.Success -> ToolOutcome("Appended row(s) to Google Sheet $spreadsheetId: ${result.value}", isError = false)
             is VmResult.Failure -> ToolOutcome("Failed to append to Google Sheet: ${result.error.summaryWithReasonLocal()}", isError = true)
         }

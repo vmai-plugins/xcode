@@ -168,16 +168,7 @@ class GitHubSettingsViewModel @Inject constructor(
             val isAndroidProject = when (treeResult) {
                 is VmResult.Failure -> null
                 is VmResult.Success -> treeResult.value.let { tree ->
-                    val rootFiles = tree.asSequence()
-                        .filter { it.type == "blob" && '/' !in it.path }
-                        .map { it.path }
-                    val hasAndroidManifest = tree.any {
-                        it.type == "blob" && (it.path == "src/main/AndroidManifest.xml" ||
-                            it.path.endsWith("/src/main/AndroidManifest.xml"))
-                    }
-                    hasAndroidManifest && "gradlew" in rootFiles && rootFiles.any {
-                        it in setOf("settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts")
-                    }
+                    digital.vmstudio.code.core.git.supportsAndroidBuild(tree.filter { it.type == "blob" }.map { it.path })
                 }
             }
 
@@ -186,7 +177,7 @@ class GitHubSettingsViewModel @Inject constructor(
                     batch.map { workflow ->
                         async {
                             val file = github.getFileContent(repoFullName, workflow.path, repo?.defaultBranch?.ifBlank { null })
-                            workflow.path.takeIf { file is VmResult.Success && declaresManualDispatch(file.value) }
+                            workflow.path.takeIf { file is VmResult.Success && digital.vmstudio.code.core.git.canDispatchWithoutInputs(file.value) }
                         }
                     }.awaitAll().filterNotNull()
                 }.toSet()
@@ -288,10 +279,7 @@ class GitHubSettingsViewModel @Inject constructor(
             val branch = repo?.defaultBranch?.ifBlank { "main" } ?: "main"
             val tree = github.getRepositoryTree(repoFullName, branch)
             val isAndroidProject = (tree as? VmResult.Success)?.value?.let { files ->
-                val rootFiles = files.filter { it.type == "blob" && '/' !in it.path }.map { it.path }.toSet()
-                "gradlew" in rootFiles && rootFiles.any {
-                    it in setOf("settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts")
-                }
+                digital.vmstudio.code.core.git.supportsAndroidBuild(files.filter { it.type == "blob" }.map { it.path })
             } == true
             if (!isAndroidProject) {
                 val reason = (tree as? VmResult.Failure)?.error?.summary

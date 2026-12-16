@@ -157,13 +157,6 @@ data class AgentChatUiState(
     val backgroundRuns: List<BackgroundRun> = emptyList(),
     val backgroundRunsUnavailable: Boolean = false,
     val isStartingBackgroundRun: Boolean = false,
-    /**
-     * Set when a detached run has just started and the watcher should begin.
-     *
-     * Carried in state rather than started here directly: the service lives in the
-     * app module, and a feature module must not depend on it.
-     */
-    val watchServerId: String? = null,
     val initialPrompt: String? = null,
     val newChatSequence: Long = 0,
     val error: VmError? = null,
@@ -734,6 +727,7 @@ class AgentChatViewModel @Inject constructor(
     fun sendInBackground(
         rawPrompt: String,
         attachments: List<Uri> = emptyList(),
+        watchServer: (String) -> Unit = {},
         onStarted: () -> Unit = {},
     ) {
         val state = _uiState.value
@@ -762,27 +756,6 @@ class AgentChatViewModel @Inject constructor(
         val instruction = resolveChatInstruction(promptText, state.permissionMode)
         _uiState.update { it.copy(isStartingBackgroundRun = true, error = null) }
         applicationScope.launch(Dispatchers.Main.immediate) {
-            var prompt = instruction.prompt
-            if (attachments.isNotEmpty()) {
-                when (val staged = attachmentStager.stage(server, directory, attachments)) {
-                    is VmResult.Failure -> {
-                        _uiState.update { it.copy(isStartingBackgroundRun = false, error = staged.error) }
-                        return@launch
-                    }
-                    is VmResult.Success -> {
-                        if (staged.value.remotePaths.isNotEmpty()) {
-                            prompt += "\n\nAttached files on the server:\n" +
-                                staged.value.remotePaths.joinToString("\n") { "- $it" }
-                        }
-                        if (staged.value.inlinedTextFiles.isNotEmpty()) {
-                            prompt += "\n\nAttached file contents:\n" +
-                                staged.value.inlinedTextFiles.entries.joinToString("\n\n") { (name, content) ->
-                                    "--- $name ---\n$content"
-                                }
-                        }
-                    }
-                }
-            }
             val chatId = state.conversationId ?: when (val created = conversations.create(
                 title = promptText.lineSequence().first().take(80),
                 providerId = AiProviderKind.OMNIROUTE.name,
@@ -793,48 +766,86 @@ class AgentChatViewModel @Inject constructor(
             )) {
                 is VmResult.Success -> created.value
                 is VmResult.Failure -> {
-                    _uiState.update { it.copy(isStartingBackgroundRun = false, error = created.error) }
+                    if (isShowingWorkspace(state)) _uiState.update { it.copy(isStartingBackgroundRun = false, error = created.error) }
                     return@launch
                 }
             }
-            val runWorkspace = state.copy(conversationId = chatId)
-            if (isShowingWorkspace(state)) _uiState.update { it.copy(conversationId = chatId) }
-
-            val result = serverSideRunner.start(
-                serverId = server,
-                workingDirectory = directory,
-                prompt = prompt,
-                model = state.selectedModel,
-                permissionMode = instruction.mode,
-                history = state.transcript.toConversationTurns(),
-                contextChars = preferences.contextChars(),
-                workspaceBranch = branch,
-                conversationId = chatId,
-            )
-            if (!isShowingWorkspace(runWorkspace)) {
-                _uiState.update { it.copy(isStartingBackgroundRun = false) }
-                return@launch
+            val runWorkspace = state.copy(conversationId = chatId, workspaceBranch = branch)
+            if (isShowingWorkspace(state)) _uiState.update { it.copy(conversationId = chatId, workspaceBranch = branch) }
+            suspend fun recordFailure(error: VmError) {
+                conversations.record(chatId, AgentEvent.Failed(error))
+                if (isShowingWorkspace(runWorkspace)) append(TranscriptItem.Failure(nextId(), error))
             }
-            when (result) {
-                is VmResult.Success -> {
-                    onStarted()
-                    append(
-                        TranscriptItem.Diagnostic(
-                            id = nextId(),
-                            text = "Started in the background as ${result.value}. " +
-                                "It keeps running if you leave the app.",
-                            isStderr = false,
-                        ),
-                    )
-                    _uiState.update { it.copy(watchServerId = server) }
+            var attempted = false
+            try {
+                val saved = conversations.appendUserPrompt(chatId, promptText)
+                if (saved is VmResult.Failure) {
+                    if (isShowingWorkspace(runWorkspace)) _uiState.update { it.copy(error = saved.error) }
+                    return@launch
                 }
-                is VmResult.Failure -> _uiState.update { it.copy(error = result.error) }
+                if (isShowingWorkspace(runWorkspace)) append(TranscriptItem.UserPrompt(nextId(), promptText))
+                var prompt = instruction.prompt
+                if (attachments.isNotEmpty()) {
+                    when (val staged = attachmentStager.stage(server, directory, attachments)) {
+                        is VmResult.Failure -> {
+                            recordFailure(staged.error)
+                            return@launch
+                        }
+                        is VmResult.Success -> {
+                            if (staged.value.remotePaths.isNotEmpty()) {
+                                prompt += "\n\nAttached files on the server:\n" +
+                                    staged.value.remotePaths.joinToString("\n") { "- $it" }
+                            }
+                            if (staged.value.inlinedTextFiles.isNotEmpty()) {
+                                prompt += "\n\nAttached file contents:\n" +
+                                    staged.value.inlinedTextFiles.entries.joinToString("\n\n") { (name, content) ->
+                                        "--- $name ---\n$content"
+                                    }
+                            }
+                        }
+                    }
+                }
+                attempted = true
+                val result = serverSideRunner.start(
+                    serverId = server,
+                    workingDirectory = directory,
+                    prompt = prompt,
+                    model = state.selectedModel,
+                    permissionMode = instruction.mode,
+                    history = state.transcript.toConversationTurns(),
+                    contextChars = preferences.contextChars(),
+                    workspaceBranch = branch,
+                    conversationId = chatId,
+                )
+                when (result) {
+                    is VmResult.Success -> {
+                        val message = "Started background run ${result.value} in $directory."
+                        val recorded = conversations.record(chatId, AgentEvent.AssistantMessage(message))
+                        if (isShowingWorkspace(runWorkspace)) {
+                            append(TranscriptItem.AssistantText(nextId(), message))
+                            if (recorded is VmResult.Failure) _uiState.update { it.copy(error = recorded.error) }
+                        }
+                        onStarted()
+                    }
+                    is VmResult.Failure -> recordFailure(result.error)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                recordFailure(VmError.Unexpected(
+                    summary = if (attempted) "Launch status unknown. Check runs before retrying." else "Could not prepare the background run.",
+                ))
+            } finally {
+                // Even a timed-out start may have reached the VPS. Watch the original server.
+                if (attempted) watchServer(server)
+                if (isShowingWorkspace(runWorkspace)) {
+                    _uiState.update { it.copy(isStartingBackgroundRun = false) }
+                    if (attempted) {
+                        listRunsUntil.set(System.currentTimeMillis() + PENDING_START_MILLIS)
+                        refreshBackgroundRuns()
+                    }
+                }
             }
-            // A disconnected launch can also have registered a run. Reconcile the
-            // original chat on subsequent polls before the user attempts a restart.
-            listRunsUntil.set(System.currentTimeMillis() + PENDING_START_MILLIS)
-            refreshBackgroundRuns()
-            _uiState.update { it.copy(isStartingBackgroundRun = false) }
         }
     }
 
@@ -842,6 +853,7 @@ class AgentChatViewModel @Inject constructor(
         val current = _uiState.value
         return current.serverId == snapshot.serverId &&
             current.workingDirectory == snapshot.workingDirectory &&
+            current.newChatSequence == snapshot.newChatSequence &&
             current.conversationId == snapshot.conversationId &&
             current.effectiveWorkspaceBranch == snapshot.effectiveWorkspaceBranch
     }
@@ -1853,6 +1865,7 @@ class AgentChatViewModel @Inject constructor(
             it.copy(
                 transcript = emptyList(),
                 conversationId = null,
+                isStartingBackgroundRun = false,
                 newChatSequence = it.newChatSequence + 1,
                 providerSessionId = null,
                 queuedMessages = emptyList(),
@@ -1862,10 +1875,6 @@ class AgentChatViewModel @Inject constructor(
         }
     }
 
-    /** Clears the watch signal once the app layer has acted on it. */
-    fun onWatchStarted() {
-        _uiState.update { it.copy(watchServerId = null) }
-    }
 
     fun dismissError() {
         _uiState.update { it.copy(error = null) }

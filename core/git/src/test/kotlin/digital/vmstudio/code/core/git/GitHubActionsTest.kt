@@ -6,6 +6,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GitHubActionsTest {
+    @Test fun androidBuildNeedsManifestAndManualApkWorkflow() {
+        val gradle = listOf("gradlew", "build.gradle.kts")
+        assertEquals(false, supportsAndroidBuild(gradle))
+        assertTrue(supportsAndroidBuild(gradle + "app/src/main/AndroidManifest.xml"))
+        val jobs = "\njobs:\n  build:\n    steps:\n      - run: ./gradlew assembleDebug\n      - path: app/*.apk"
+        assertTrue(isApkWorkflow("on: [push, workflow_dispatch]" + jobs))
+        assertEquals(false, isApkWorkflow("on: push" + jobs))
+        assertEquals(false, isApkWorkflow("on:\n  workflow_dispatch:\n    inputs:\n      key:\n        required: true" + jobs))
+        assertEquals(false, isApkWorkflow("on: workflow_dispatch\njobs:\n  lint: {}"))
+    }
 
     @Test
     fun workflowDataModelVerification() {

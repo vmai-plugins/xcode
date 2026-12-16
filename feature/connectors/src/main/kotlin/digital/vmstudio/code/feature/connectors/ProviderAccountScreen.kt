@@ -67,6 +67,19 @@ internal fun ProviderAccountScreen(
     val openBrowser: (String) -> Unit = { url ->
         openOAuthBrowser(context, url, viewModel::cancelAuthorization)
     }
+    val consent = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result ->
+        val data = result.data
+        if (result.resultCode == android.app.Activity.RESULT_OK && data != null) {
+            viewModel.connectGoogle(data) { viewModel.cancelAuthorization("Google still needs permission. Try again.") }
+        } else viewModel.cancelAuthorization()
+    }
+    val connectGoogle = {
+        viewModel.connectGoogle { intent ->
+            consent.launch(androidx.activity.result.IntentSenderRequest.Builder(intent).build())
+        }
+    }
     var confirmDisconnect by rememberSaveable { mutableStateOf(false) }
 
     Scaffold(
@@ -169,7 +182,7 @@ internal fun ProviderAccountScreen(
                         }
                     } else {
                         Button(
-                            onClick = { viewModel.startOneClickOAuth(openBrowser) },
+                            onClick = { if (isGitHub) viewModel.startOneClickOAuth(openBrowser) else connectGoogle() },
                             enabled = !busy && state.connectorId != null,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
@@ -186,7 +199,14 @@ internal fun ProviderAccountScreen(
                     contentColor = MaterialTheme.colorScheme.onErrorContainer,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(error, modifier = Modifier.padding(14.dp), style = MaterialTheme.typography.bodyMedium)
+                    Column(Modifier.padding(14.dp)) {
+                        Text(error, style = MaterialTheme.typography.bodyMedium)
+                        if (!isGitHub && !authorizing) {
+                            TextButton(onClick = { viewModel.startOneClickOAuth(openBrowser) }, enabled = !busy) {
+                                Text("Try browser sign-in")
+                            }
+                        }
+                    }
                 }
             } else if (verified) {
                 state.testResult?.message?.let {
@@ -194,7 +214,10 @@ internal fun ProviderAccountScreen(
                 }
             }
             if (connected && !authorizing) {
-                TextButton(onClick = { confirmDisconnect = true }, enabled = !busy) { Text("Disconnect") }
+                Row {
+                    if (!isGitHub) TextButton(onClick = connectGoogle, enabled = !busy) { Text("Reconnect Google") }
+                    TextButton(onClick = { confirmDisconnect = true }, enabled = !busy) { Text("Disconnect") }
+                }
             }
         }
     }

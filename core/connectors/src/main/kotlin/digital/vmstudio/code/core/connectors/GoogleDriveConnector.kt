@@ -55,6 +55,52 @@ class GoogleDriveConnector @Inject constructor(
     override suspend fun currentFieldValues(): Map<String, String> =
         preferences.preferences.first().googleWorkspaceEmail?.let { mapOf("email" to it) }.orEmpty()
 
+    suspend fun connectDevice(data: android.content.Intent?, resolve: (android.app.PendingIntent) -> Unit) {
+        cancelAuthorization()
+        oauth.update(GoogleDriveAuthorization.Completing)
+        try {
+            val grant = if (data == null) googleAuthClient.authorizeDevice(null) else googleAuthClient.finishDevice(data)
+            when (grant) {
+                is digital.vmstudio.code.core.connectors.google.DeviceGrant.Consent -> resolve(grant.intent)
+                is digital.vmstudio.code.core.connectors.google.DeviceGrant.Authorized -> {
+                    val email = when (val result = googleAuthClient.driveEmail(grant.token)) {
+                        is VmResult.Success -> result.value
+                        is VmResult.Failure -> {
+                            oauth.update(GoogleDriveAuthorization.Failed("Could not verify My Drive. ${result.error.summary}"))
+                            return
+                        }
+                    }
+                    val secret = digital.vmstudio.code.core.security.model.Secret.of(grant.token)
+                    val saved = try {
+                        credentialStore.put(
+                            type = digital.vmstudio.code.core.security.model.SecretType.OAUTH_ACCESS_TOKEN,
+                            label = digital.vmstudio.code.core.connectors.google.DEVICE_GOOGLE,
+                            secret = secret,
+                        )
+                    } finally {
+                        secret.wipe()
+                    }
+                    when (saved) {
+                        is VmResult.Failure -> oauth.update(GoogleDriveAuthorization.Failed("Unable to store Google access securely."))
+                        is VmResult.Success -> {
+                            val old = preferences.preferences.first()
+                            preferences.setGoogleWorkspaceConnection(accessId = saved.value.id, refreshId = null, email = email)
+                            tokenProvider.clearCache()
+                            oauth.update(GoogleDriveAuthorization.Idle)
+                            listOfNotNull(old.googleDriveTokenCredentialId, old.googleDriveRefreshTokenCredentialId)
+                                .distinct().filterNot { it == saved.value.id }.forEach { credentialStore.delete(it) }
+                        }
+                    }
+                }
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            oauth.update(GoogleDriveAuthorization.Idle)
+            throw cancelled
+        } catch (error: Exception) {
+            oauth.update(GoogleDriveAuthorization.Failed(digital.vmstudio.code.core.connectors.google.deviceGrantError(error)))
+        }
+    }
+
     override suspend fun startOneClickOAuth(openUrl: (String) -> Unit): ConnectorResult {
         val url = googleAuthClient.buildWorkspaceAuthorizationUri().toString()
         oauth.update(GoogleDriveAuthorization.InBrowser(url))

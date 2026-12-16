@@ -24,7 +24,11 @@ class GoogleWorkspaceTokenProvider @Inject constructor(
 
     suspend fun accessToken(): VmResult<String> = refreshMutex.withLock { resolveAccessToken() }
 
-    private suspend fun resolveAccessToken(): VmResult<String> {
+    private suspend fun connection(): String = preferencesRepository.preferences.first().let {
+        "${it.googleDriveRefreshTokenCredentialId}:${it.googleDriveTokenCredentialId}:${it.googleWorkspaceEmail}"
+    }
+
+    private suspend fun resolveAccessToken(expired: String? = null): VmResult<String> {
         val now = android.os.SystemClock.elapsedRealtime()
         val prefs = preferencesRepository.preferences.first()
         val refreshId = prefs.googleDriveRefreshTokenCredentialId
@@ -68,6 +72,27 @@ class GoogleWorkspaceTokenProvider @Inject constructor(
         if (reference is VmResult.Success && reference.value.label == "Hub Google Drive Token") {
             return VmResult.Failure(VmError.Authentication(summary = "Connect your Google account to open personal Drive."))
         }
+        if (reference is VmResult.Success && reference.value.label == DEVICE_GOOGLE) {
+            val email = prefs.googleWorkspaceEmail ?: return reconnectRequired()
+            return try {
+                when (val grant = authClient.authorizeDevice(email, expired)) {
+                    is DeviceGrant.Consent -> reconnectRequired()
+                    is DeviceGrant.Authorized -> {
+                        val confirmed = authClient.driveEmail(grant.token)
+                        if (confirmed is VmResult.Failure) return confirmed
+                        if (confirmed !is VmResult.Success || !confirmed.value.equals(email, true)) return reconnectRequired()
+                        cachedCredentialIds = credentialIds
+                        cachedToken = grant.token
+                        expiresAtMillis = now + 45 * 60_000L
+                        VmResult.Success(grant.token)
+                    }
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                VmResult.Failure(VmError.Authentication(deviceGrantError(error)))
+            }
+        }
         return when (val stored = credentialStore.read(accessId)) {
             is VmResult.Success -> {
                 val token = try {
@@ -88,43 +113,25 @@ class GoogleWorkspaceTokenProvider @Inject constructor(
         }
     }
 
-    suspend fun <T> withDriveAccess(request: suspend (String) -> VmResult<T>): VmResult<T> {
-        val token = when (val access = accessToken()) {
-            is VmResult.Failure -> return access
-            is VmResult.Success -> access.value
-        }
-        val result = request(token)
-        if (!result.isExpiredAccess()) return result
+    /** Pin the account at turn start. Resolve the actual token only when a tool runs. */
+    suspend fun chatAccess(): digital.vmstudio.code.core.ai.model.DriveAccess? {
+        val prefs = preferencesRepository.preferences.first()
+        if (prefs.googleDriveRefreshTokenCredentialId == null && prefs.googleDriveTokenCredentialId == null) return null
+        val pinned = "${prefs.googleDriveRefreshTokenCredentialId}:${prefs.googleDriveTokenCredentialId}:${prefs.googleWorkspaceEmail}"
+        return digital.vmstudio.code.core.ai.model.DriveAccess { request -> withPinnedAccess(pinned, request) }
+    }
 
-        val renewed = refreshMutex.withLock {
-            if (cachedToken == token) expiresAtMillis = 0L
-            val prefs = preferencesRepository.preferences.first()
-            if (prefs.googleDriveRefreshTokenCredentialId == null) return@withLock reconnectRequired()
-            resolveAccessToken()
-        }
-        val retry = when (renewed) {
-            is VmResult.Failure -> renewed
-            is VmResult.Success -> request(renewed.value)
-        }
-        if (retry.isExpiredAccess()) {
+    suspend fun <T> withDriveAccess(request: suspend (String) -> VmResult<T>): VmResult<T> =
+        withPinnedAccess(connection(), request)
+
+    private suspend fun <T> withPinnedAccess(pinned: String, request: suspend (String) -> VmResult<T>): VmResult<T> =
+        guardedGoogleRequest(pinned, ::connection, { expired ->
             refreshMutex.withLock {
-                if (renewed is VmResult.Success && cachedToken == renewed.value) expiresAtMillis = 0L
+                if (connection() != pinned) return@withLock accountChanged()
+                if (expired != null && cachedToken == expired) expiresAtMillis = 0L
+                resolveAccessToken(expired)
             }
-            return reconnectRequired()
-        }
-        return if (renewed is VmResult.Failure && renewed.error is VmError.Authentication) {
-            reconnectRequired()
-        } else retry
-    }
-
-    private fun VmResult<*>.isExpiredAccess(): Boolean {
-        val error = (this as? VmResult.Failure)?.error ?: return false
-        return (error is VmError.Authentication && error.summary.contains("401")) ||
-            (error is VmError.Network && error.statusCode == 401)
-    }
-
-    private fun reconnectRequired() =
-        VmResult.Failure(VmError.Authentication(summary = "Reconnect Google Workspace to restore Drive access"))
+        }, request)
 
     suspend fun clearCache() = refreshMutex.withLock {
         cachedToken = null
@@ -132,3 +139,40 @@ class GoogleWorkspaceTokenProvider @Inject constructor(
         cachedCredentialIds = null
     }
 }
+
+internal suspend fun <T> guardedGoogleRequest(
+    pinned: String,
+    connection: suspend () -> String,
+    resolve: suspend (String?) -> VmResult<String>,
+    request: suspend (String) -> VmResult<T>,
+): VmResult<T> {
+    var expired: String? = null
+    repeat(2) {
+        if (connection() != pinned) return accountChanged()
+        val access = resolve(expired)
+        if (connection() != pinned) return accountChanged()
+        val token = when (access) {
+            is VmResult.Failure -> return access
+            is VmResult.Success -> access.value
+        }
+        if (token == expired) return reconnectRequired()
+        val result = request(token)
+        if (connection() != pinned) return accountChanged()
+        if (!result.isExpiredAccess()) return result
+        expired = token
+    }
+    return reconnectRequired()
+}
+
+private fun accountChanged() = VmResult.Failure(
+    VmError.Authentication("The Google account changed. Open Drive again to continue."),
+)
+
+private fun VmResult<*>.isExpiredAccess(): Boolean {
+    val error = (this as? VmResult.Failure)?.error ?: return false
+    return (error is VmError.Authentication && error.summary.contains("401")) ||
+        (error is VmError.Network && error.statusCode == 401)
+}
+
+private fun reconnectRequired() =
+    VmResult.Failure(VmError.Authentication(summary = "Reconnect Google Workspace to restore Drive access"))

@@ -13,6 +13,13 @@ The first patch addresses 01–05 with staged imports, one binary-safe Git tree 
 - [ ] Switch between two chats with attachments, run a queued `/plan` and confirm no write tools run. Drafts are held in memory for the current screen only.
 - [ ] Switch GitHub accounts during refresh, deny a repository permission and change the default branch.
 
+### Follow-up verification · 16 December 2026
+
+- [ ] **10–12** Dispatch a manual Android workflow on a feature branch while lint runs elsewhere. Reopen Project Details and use Check run. Confirm the exact run, revision and parsed APK variants. Multiple matching workflows require selection in GitHub Projects.
+- [ ] **14–15** Switch chats during attachment upload and again during VPS launch. Check the original conversation for the saved prompt and run ID or failure. Confirm the second chat retains its draft.
+- [ ] **19–20** Register the Android package and signing SHA-1 in Google Cloud for each build variant. Authorize Drive and Sheets on a phone, list a second page and switch accounts during a read. Browser sign-in remains a separate fallback.
+- [ ] **21–22** Test two repositories named site, an email address, an inaccessible tree and a successful retry of a failed tool. Confirm the old error stays in history without a persistent Auto-Fix chip.
+
 ### P0 · Protect user files and intent first
 
 - [ ] **01 · Cloning can erase a different project or unsynced work.** The phone destination drops the owner. Both `alpha/site` and `beta/site` target `projects/site`. The importer deletes the destination before replacement and accepts zero extracted files. Use an owner-aware, unique destination, check existing markers and pending edits, validate staging and metadata, and retain the previous copy until registration succeeds. **Check** two owners, a dirty repeat clone, an empty archive and failed promotion. The original files must survive each case. [GitHubSettingsViewModel L440](https://github.com/vmai-plugins/xcode/blob/3f2823e556c54c4b21af9714bd4b8337a81eba4f/feature/settings/src/main/kotlin/digital/vmstudio/code/feature/settings/GitHubSettingsViewModel.kt#L440) [GitHubRepositoryClient L1098](https://github.com/vmai-plugins/xcode/blob/3f2823e556c54c4b21af9714bd4b8337a81eba4f/core/git/src/main/kotlin/digital/vmstudio/code/core/git/GitHubRepositoryClient.kt#L1098) [GitHubRepositoryClient L1137](https://github.com/vmai-plugins/xcode/blob/3f2823e556c54c4b21af9714bd4b8337a81eba4f/core/git/src/main/kotlin/digital/vmstudio/code/core/git/GitHubRepositoryClient.kt#L1137)

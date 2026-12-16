@@ -244,12 +244,6 @@ fun AgentChatScreen(
 
     val groupedTranscript = remember(state.transcript) { groupTranscript(state.transcript) }
 
-    state.watchServerId?.let { server ->
-        LaunchedEffect(server) {
-            onWatchBackgroundRuns(server)
-            viewModel.onWatchStarted()
-        }
-    }
 
     FollowTail(listState, state.transcript)
 
@@ -1014,6 +1008,7 @@ fun AgentChatScreen(
                 else state.transcript.asReversed()
                     .takeWhile { it !is TranscriptItem.UserPrompt }
                     .filterIsInstance<TranscriptItem.ToolCall>()
+                    .distinctBy { Triple(it.name, it.affectedPath, it.summary) }
                     .firstOrNull { it.isError }
             }
             if (artifacts.isNotEmpty() || (onOpenBrowser != null && detectedLocalPreviewUrl != null) || latestFailedTool != null) {
@@ -1113,9 +1108,10 @@ fun AgentChatScreen(
                     attachments = emptyList()
                 },
                 onSendInBackground = { text, cleared ->
-                    viewModel.sendInBackground(text, attachments) {
-                        attachments = emptyList()
-                        cleared()
+                    val originalAttachments = attachments
+                    viewModel.sendInBackground(text, originalAttachments, onWatchBackgroundRuns) {
+                        if (attachments == originalAttachments) attachments = emptyList()
+                        if (composerTextState.text == text) cleared()
                     }
                 },
                 onStop = viewModel::stop,
