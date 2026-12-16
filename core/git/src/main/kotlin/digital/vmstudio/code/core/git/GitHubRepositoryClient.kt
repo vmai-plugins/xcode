@@ -24,6 +24,12 @@ import java.nio.charset.StandardCharsets
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/** GitHub API constants. */
+internal const val MAX_PAGES = 10
+internal const val PAGE_SIZE = 100
+internal const val REPOSITORIES_URL = "https://api.github.com/user/repos?per_page=$PAGE_SIZE&sort=updated"
+internal const val USER_URL = "https://api.github.com/user"
+
 data class GitHubRepository(
     val id: Long,
     val fullName: String,
