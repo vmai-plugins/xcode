@@ -18,6 +18,7 @@ class EvolutionApiConnector @Inject constructor(
     private val evolutionClient: EvolutionApiClient,
     private val preferencesRepository: UserPreferencesRepository,
     private val credentialStore: SecureCredentialStore,
+    private val whatsAppNotifier: WhatsAppNotifier,
 ) : Connector {
 
     @Volatile
