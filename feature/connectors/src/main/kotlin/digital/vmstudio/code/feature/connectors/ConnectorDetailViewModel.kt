@@ -81,6 +81,7 @@ class ConnectorDetailViewModel @Inject constructor(
                 configFields = info.configFields,
                 fieldValues = if (it.connectorId == info.id && it.fieldValues.isNotEmpty()) it.fieldValues else initialDefaults,
                 primaryOAuthLabel = info.primaryOAuthLabel,
+                availableActions = connector.supportedActions(),
                 error = null,
             )
         }
