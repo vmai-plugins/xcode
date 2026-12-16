@@ -199,6 +199,10 @@ class EvolutionApiConnector @Inject constructor(
                     notificationsEnabled = settings["notificationsEnabled"] == "true",
                 )
                 preferencesRepository.setEvolutionApiKeyCredential(stored.value.id)
+                // The notifier caches a "not configured" verdict; configuring is the
+                // only thing that clears it, and without this a user who fills the
+                // settings in after an earlier failed lookup would keep getting silence.
+                whatsAppNotifier.resetUnconfiguredCache()
                 previousId?.takeIf { it != stored.value.id }?.let { oldId ->
                     runCatching { credentialStore.delete(oldId) }
                 }
