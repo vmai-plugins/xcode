@@ -167,8 +167,8 @@ fun GitHubSettingsScreen(
         if (state.hasToken && androidTarget != null) {
             item {
                 val workflow = state.workflows.firstOrNull {
-                    it.path in state.dispatchableAndroidWorkflows &&
-                        it.path.substringAfterLast('/').lowercase() in setOf("build.yml", "android.yml")
+                    it.path in state.dispatchableWorkflows &&
+                        it.path.substringAfterLast('/').lowercase() in setOf("build.yml", "android.yml", "build.yaml", "android.yaml")
                 }
                 val canBuild = !state.isLoading && !state.isLoadingActions &&
                     state.isAndroidProject == true && workflow != null
@@ -372,12 +372,12 @@ fun GitHubSettingsScreen(
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
                                         }
-                                        Surface(
+                                        if (wf.path in state.dispatchableWorkflows) Surface(
                                             shape = RoundedCornerShape(6.dp),
                                             color = MaterialTheme.colorScheme.primaryContainer,
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(6.dp))
-                                                .clickable {
+                                                .clickable(enabled = !state.isLoading && !state.isLoadingActions) {
                                                     viewModel.triggerBuild(
                                                         workflowFileName = wf.path.substringAfterLast('/'),
                                                         repo = selectedRepo.fullName,

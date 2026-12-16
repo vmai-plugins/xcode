@@ -106,7 +106,13 @@ class GoogleWorkspaceTokenProvider @Inject constructor(
             is VmResult.Failure -> renewed
             is VmResult.Success -> request(renewed.value)
         }
-        return if (retry.isExpiredAccess() || renewed is VmResult.Failure && renewed.error is VmError.Authentication) {
+        if (retry.isExpiredAccess()) {
+            refreshMutex.withLock {
+                if (renewed is VmResult.Success && cachedToken == renewed.value) expiresAtMillis = 0L
+            }
+            return reconnectRequired()
+        }
+        return if (renewed is VmResult.Failure && renewed.error is VmError.Authentication) {
             reconnectRequired()
         } else retry
     }
@@ -125,6 +131,4 @@ class GoogleWorkspaceTokenProvider @Inject constructor(
         expiresAtMillis = 0L
         cachedCredentialIds = null
     }
-
-
 }

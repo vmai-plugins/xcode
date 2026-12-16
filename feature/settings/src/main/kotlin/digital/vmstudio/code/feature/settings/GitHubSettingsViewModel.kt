@@ -17,6 +17,9 @@ import digital.vmstudio.code.core.project.ProjectRepository
 import digital.vmstudio.code.core.ui.component.openOAuthBrowser
 import java.io.File
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -48,7 +51,7 @@ data class GitHubSettingsUiState(
     /** True only when the repository root contains the Gradle wrapper/build files used by the generated APK workflow. */
     val isAndroidProject: Boolean? = null,
     val workflows: List<GitHubWorkflow> = emptyList(),
-    val dispatchableAndroidWorkflows: Set<String> = emptySet(),
+    val dispatchableWorkflows: Set<String> = emptySet(),
     val repositoriesIncomplete: Boolean = false,
     val workflowRuns: List<GitHubWorkflowRun> = emptyList(),
     val selectedRunJobs: List<GitHubWorkflowJob> = emptyList(),
@@ -105,7 +108,7 @@ class GitHubSettingsViewModel @Inject constructor(
                 selectedRunJobs = emptyList(),
                 selectedRunId = null,
                 workflows = emptyList(),
-                dispatchableAndroidWorkflows = emptySet(),
+                dispatchableWorkflows = emptySet(),
                 workflowRuns = emptyList(),
                 isAndroidProject = null,
             )
@@ -154,20 +157,23 @@ class GitHubSettingsViewModel @Inject constructor(
                 }
             }
 
-            val dispatchable = workflows.filter { workflow ->
-                if (isAndroidProject != true || !workflow.state.equals("active", ignoreCase = true) ||
-                    workflow.path.substringAfterLast('/').lowercase() !in setOf("build.yml", "android.yml")
-                ) return@filter false
-                val file = github.getFileContent(repoFullName, workflow.path, repo?.defaultBranch?.ifBlank { null })
-                file is VmResult.Success && declaresManualDispatch(file.value)
-            }.map { it.path }.toSet()
+            val dispatchable = coroutineScope {
+                workflows.filter { it.state.equals("active", ignoreCase = true) }.chunked(4).flatMap { batch ->
+                    batch.map { workflow ->
+                        async {
+                            val file = github.getFileContent(repoFullName, workflow.path, repo?.defaultBranch?.ifBlank { null })
+                            workflow.path.takeIf { file is VmResult.Success && declaresManualDispatch(file.value) }
+                        }
+                    }.awaitAll().filterNotNull()
+                }.toSet()
+            }
 
             _uiState.update {
                 if (it.selectedRepo?.fullName != repoFullName) return@update it
                 it.copy(
                     isLoadingActions = false,
                     workflows = workflows,
-                    dispatchableAndroidWorkflows = dispatchable,
+                    dispatchableWorkflows = dispatchable,
                     workflowRuns = runs,
                     isAndroidProject = isAndroidProject,
                     actionsMessage = failures.distinct().joinToString(" • ").takeIf { msg -> msg.isNotBlank() },
@@ -187,15 +193,13 @@ class GitHubSettingsViewModel @Inject constructor(
             onTriggered(false, "No repository selected. Please choose a repository first.")
             return
         }
-        val effectiveWorkflow = workflowFileName?.takeIf { it.isNotBlank() } ?: run {
-            val activePaths = _uiState.value.workflows
-                .filter { it.state.equals("active", ignoreCase = true) }
-                .map { it.path.substringAfterLast('/') }
-            activePaths.firstOrNull { it.equals("build.yml", ignoreCase = true) }
-                ?: activePaths.firstOrNull { it.equals("android.yml", ignoreCase = true) }
+        val current = _uiState.value
+        val verifiedNames = current.dispatchableWorkflows.map { it.substringAfterLast('/') }
+        val effectiveWorkflow = workflowFileName ?: verifiedNames.firstOrNull {
+            it.lowercase() in setOf("build.yml", "android.yml", "build.yaml", "android.yaml")
         }
-        if (effectiveWorkflow.isNullOrBlank()) {
-            onTriggered(false, "No active Android build workflow was found. Choose a configured workflow first.")
+        if (current.selectedRepo?.fullName != targetRepo || effectiveWorkflow == null || effectiveWorkflow !in verifiedNames) {
+            onTriggered(false, "Refresh this repository and select a workflow verified for manual runs.")
             return
         }
 
@@ -367,7 +371,7 @@ class GitHubSettingsViewModel @Inject constructor(
                 repositories = emptyList(),
                 selectedRepo = null,
                 workflows = emptyList(),
-                dispatchableAndroidWorkflows = emptySet(),
+                dispatchableWorkflows = emptySet(),
                 workflowRuns = emptyList(),
                 selectedRunJobs = emptyList(),
                 selectedRunId = null,
