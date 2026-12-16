@@ -46,7 +46,7 @@ class PhoneShadowCache @Inject constructor() {
             val age = System.currentTimeMillis() - entry.timestamp
             if (age <= freshnessWindowMillis) {
                 val hitCount = hits.incrementAndGet()
-                VmLog.d(LogCategory.SFTP, TAG, "Phone Shadow Cache HIT (#$hitCount): $path (age: ${age}ms)")
+                VmLog.d(LogCategory.SFTP, TAG, "Cache hit #$hitCount (age ${age}ms)")
                 return entry.content
             }
         }
@@ -68,7 +68,7 @@ class PhoneShadowCache @Inject constructor() {
             entry.remoteMtimeSeconds == remoteMtimeSeconds && entry.sizeBytes == sizeBytes
         ) {
             val hitCount = hits.incrementAndGet()
-            VmLog.d(LogCategory.SFTP, TAG, "Phone Shadow Cache HIT via mtime (#$hitCount): $path")
+            VmLog.d(LogCategory.SFTP, TAG, "Cache hit via mtime #$hitCount")
             return entry.content
         }
         return get(serverId, path)
@@ -114,7 +114,7 @@ class PhoneShadowCache @Inject constructor() {
     fun invalidate(serverId: String, path: String) {
         val removed = cache.remove(key(serverId, path))
         if (removed != null) {
-            VmLog.d(LogCategory.SFTP, TAG, "Invalidated shadow cache for $path")
+            VmLog.d(LogCategory.SFTP, TAG, "Cache invalidated")
         }
     }
 

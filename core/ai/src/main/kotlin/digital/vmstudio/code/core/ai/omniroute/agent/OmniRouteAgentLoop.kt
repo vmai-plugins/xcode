@@ -540,7 +540,7 @@ class OmniRouteAgentLoop @Inject constructor(
     ): VmResult<Pair<OmniRouteTurn, String>> {
         val assembler = OmniRouteStreamAssembler(target.dialect)
         val streamKey = target.baseUrl + "|" + target.model
-        var droppedConnection = false
+        var streamRejected = false
         val streamed = if (streamKey in nonStreaming) null else try {
             val req = buildRequest(
                 target = target,
@@ -568,24 +568,24 @@ class OmniRouteAgentLoop @Inject constructor(
             // unsupported": retrying the same turn without streaming hammered a
             // rate-limited gateway and switched streaming off for good.
             if (streamFailure.error.isFinalForTurn()) return VmResult.Failure(streamFailure.error)
+            streamRejected = streamFailure.error.isStreamRejection()
             VmLog.i(
                 LogCategory.AI,
                 TAG,
-                "Streaming turn failed, retrying without: ${streamFailure.error.summary}",
+                "Stream failed (HTTP ${(streamFailure.error as? VmError.Network)?.statusCode ?: "unavailable"}). Trying a buffered reply.",
             )
             null
         } catch (transport: IOException) {
             // A timeout or dropped connection mid-stream: retry this turn whole
             // rather than failing the run, but keep streaming for later turns.
-            VmLog.i(LogCategory.AI, TAG, "Stream dropped, retrying without: ${transport.message}")
-            droppedConnection = true
+            VmLog.i(LogCategory.AI, TAG, "Stream dropped (${transport.javaClass.simpleName}). Trying a buffered reply.")
             null
         }
         if (streamed != null && streamed !is OmniRouteTurn.ParseFailed) {
             return VmResult.Success(streamed to assembler.textSoFar)
         }
-        // Don't pay for a failing stream attempt on every later turn.
-        if (!droppedConnection && streamKey !in nonStreaming) nonStreaming += streamKey
+        // A transient disconnect or a truncated event must not disable streaming for later turns.
+        val fallback = streamKey !in nonStreaming
 
         val request = buildRequest(
             target = target,
@@ -596,9 +596,21 @@ class OmniRouteAgentLoop @Inject constructor(
             extraSystemPrompt = extraSystemPrompt,
         )
         return when (val result = httpClient.execute(request, RetryPolicy(maxAttempts = 2))) {
-            is VmResult.Failure -> result
+            is VmResult.Failure -> {
+                if (fallback) VmLog.w(LogCategory.AI, TAG, "Buffered retry failed")
+                result
+            }
             is VmResult.Success -> {
                 val parsed = OmniRouteToolCodec.parseResponse(target.dialect, result.value)
+                if (fallback) {
+                    when (parsed) {
+                        is OmniRouteTurn.Text, is OmniRouteTurn.ToolCalls -> {
+                            if (streamRejected) nonStreaming += streamKey
+                            VmLog.i(LogCategory.AI, TAG, "Buffered retry succeeded")
+                        }
+                        else -> VmLog.w(LogCategory.AI, TAG, "Buffered retry returned no usable response")
+                    }
+                }
                 val text = when (parsed) {
                     is OmniRouteTurn.Text -> parsed.text
                     is OmniRouteTurn.ToolCalls -> parsed.text.orEmpty()
@@ -2651,6 +2663,11 @@ private fun VmError.isFinalForTurn(): Boolean =
     this is VmError.Authentication || (this as? VmError.Network)?.statusCode in FINAL_STATUSES
 
 private val FINAL_STATUSES = setOf(401, 403, 404, 413, 429)
+
+internal fun VmError.isStreamRejection(): Boolean =
+    this is VmError.Network && statusCode in STREAM_REJECTIONS
+
+private val STREAM_REJECTIONS = setOf(400, 405, 406, 415, 422, 501)
 
 internal fun isFailoverCandidate(error: VmError): Boolean {
     val status = (error as? VmError.Network)?.statusCode

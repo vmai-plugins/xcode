@@ -134,22 +134,21 @@ class DiagnosticsLogSink @Inject constructor() : LogSink {
     fun exportAsText(categories: Set<LogCategory>? = null): String {
         val formatter = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
         val snapshot = synchronized(lock) { buffer.toList() }
+            .filter { categories == null || it.category in categories }
         return buildString {
             appendLine("X-codes diagnostics export")
             appendLine("Generated: ${formatter.format(Date())}")
             appendLine("Entries: ${snapshot.size}")
-            appendLine("Secrets are removed at capture time; this file contains no credentials.")
+            appendLine("Known secrets are masked. Review for private details before sharing.")
             appendLine("-".repeat(72))
-            snapshot
-                .filter { categories == null || it.category in categories }
-                .forEach { entry ->
-                    append(formatter.format(Date(entry.timestampMillis)))
-                    append(' ').append(entry.level.name.first())
-                    append(" [").append(entry.category.name).append("] ")
-                    append(entry.tag).append(": ").append(entry.message)
-                    appendLine()
-                    entry.throwableText?.let { appendLine(it.prependIndent("    ")) }
-                }
+            snapshot.forEach { entry ->
+                append(formatter.format(Date(entry.timestampMillis)))
+                append(' ').append(entry.level.name.first())
+                append(" [").append(entry.category.name).append("] ")
+                append(entry.tag).append(": ").append(entry.message)
+                appendLine()
+                entry.throwableText?.let { appendLine(it.prependIndent("    ")) }
+            }
         }
     }
 

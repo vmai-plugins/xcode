@@ -263,7 +263,8 @@ class AgentExecutionCoordinator @Inject constructor(
         prompt: String,
         runner: suspend (ExecutionHandle) -> Unit,
     ): ActiveRun {
-        VmLog.d(LogCategory.AI, TAG, "Starting execution in conversation $conversationId: ${prompt.take(60)}")
+        val logId = java.util.UUID.randomUUID().toString().take(8)
+        VmLog.i(LogCategory.AI, TAG, "Run $logId started")
 
         val eventFlow = MutableSharedFlow<AgentEvent>(
             replay = 0,
@@ -381,6 +382,13 @@ class AgentExecutionCoordinator @Inject constructor(
                 }
                 wakeLockManager.release()
                 if (shouldStopService) notifyServiceStop()
+                val outcome = when {
+                    activeRun.explicitlyStopped -> "stopped or replaced"
+                    lastEvent.get() is AgentEvent.Completed -> "completed"
+                    lastEvent.get() is AgentEvent.Failed -> "failed"
+                    else -> "ended without a final event"
+                }
+                VmLog.i(LogCategory.AI, TAG, "Run $logId $outcome")
             }
         }
 

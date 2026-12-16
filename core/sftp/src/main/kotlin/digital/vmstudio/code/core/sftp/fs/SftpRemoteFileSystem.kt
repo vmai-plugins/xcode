@@ -160,7 +160,7 @@ class SftpRemoteFileSystem @Inject constructor(
         return withSftp(serverId, path) { sftp ->
             val normalised = expandPath(sftp, path)
             safeMkdirs(sftp, normalised)
-            VmLog.i(LogCategory.SFTP, TAG, "Created directory $path")
+            VmLog.i(LogCategory.SFTP, TAG, "Created directory")
         }
     }
 
@@ -188,7 +188,7 @@ class SftpRemoteFileSystem @Inject constructor(
                     }
                 }
             }
-            VmLog.i(LogCategory.SFTP, TAG, "Created file $path")
+            VmLog.i(LogCategory.SFTP, TAG, "Created file")
         }
     }
 
@@ -200,7 +200,7 @@ class SftpRemoteFileSystem @Inject constructor(
         if (isLocalOrVirtual(serverId, from) || isLocalOrVirtual(serverId, to)) return localFs.rename(from, to)
         return withSftp(serverId, from) { sftp ->
             sftp.rename(expandPath(sftp, from), expandPath(sftp, to))
-            VmLog.i(LogCategory.SFTP, TAG, "Renamed $from to $to")
+            VmLog.i(LogCategory.SFTP, TAG, "Renamed entry")
         }
     }
 
@@ -227,7 +227,7 @@ class SftpRemoteFileSystem @Inject constructor(
             } else {
                 sftp.rm(normalised)
             }
-            VmLog.i(LogCategory.SFTP, TAG, "Deleted $path (recursive=$recursive)")
+            VmLog.i(LogCategory.SFTP, TAG, "Deleted entry (recursive=$recursive)")
         }
     }
 
@@ -358,11 +358,11 @@ class SftpRemoteFileSystem @Inject constructor(
                 try {
                     sftp.rm(tempPath)
                 } catch (cleanupEx: Exception) {
-                    VmLog.w(LogCategory.SFTP, TAG, "Failed to clean up temp file $tempPath: ${cleanupEx.message}")
+                    VmLog.w(LogCategory.SFTP, TAG, "Failed to clean up temporary file (${cleanupEx.javaClass.simpleName})")
                 }
                 throw t
             }
-            VmLog.i(LogCategory.SFTP, TAG, "Wrote ${bytes.size} bytes to $path")
+            VmLog.i(LogCategory.SFTP, TAG, "Wrote ${bytes.size} bytes")
         }
     }
 

@@ -2,6 +2,7 @@ package digital.vmstudio.code.crash
 
 import android.content.Context
 import android.os.Build
+import digital.vmstudio.code.core.common.log.SecretRedactor
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -70,9 +71,9 @@ object CrashReporter {
         appendLine("Time: $time")
         appendLine("Thread: $threadName")
         appendLine()
-        appendLine(error.stackTraceToString().take(MAX_TRACE_CHARS))
+        appendLine(SecretRedactor.redactThrowable(error).orEmpty().take(MAX_TRACE_CHARS))
         if (recentLogs.isNotBlank()) {
-            appendLine("Recent log (secrets removed):")
+            appendLine("Recent log (review before sharing):")
             appendLine(recentLogs.takeLast(MAX_LOG_CHARS))
         }
     }

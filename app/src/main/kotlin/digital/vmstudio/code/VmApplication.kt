@@ -45,6 +45,9 @@ class VmApplication : Application() {
         super.onCreate()
         installLogging()
         CrashReporter.install(this, BuildConfig.VERSION_NAME) { diagnosticsLogSink.exportAsText() }
+        applicationScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            digital.vmstudio.code.crash.recordPreviousExits(this@VmApplication)
+        }
         applicationScope.launch { preferencesRepository.get().migrateLegacyAiDefaults() }
         reconcileInterruptedWork()
         wireCloudChatSync()
