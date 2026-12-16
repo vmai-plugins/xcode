@@ -145,8 +145,7 @@ class AgentRunService : Service() {
                 }
                 failedPolls -= serverId
 
-                result.newlyFinished.forEach(notifications::notifyFinished)
-                result.newlyBlocked.forEach(notifications::notifyBlocked)
+                announce(result.newlyFinished, result.newlyBlocked)
 
                 watcher.markAnnounced(
                     finishedIds = result.newlyFinished.mapNotNull { it.id },
