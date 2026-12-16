@@ -39,6 +39,17 @@ class AgentRunService : Service() {
 
     @Inject lateinit var notifications: AgentRunNotifications
 
+    /**
+     * Mirrors the local notification onto WhatsApp when the user enabled it.
+     *
+     * Injected lazily by being resolved on first use rather than in `onCreate`:
+     * building the WhatsApp notifier pulls the preference store, the credential
+     * store and the HTTP client into the service's construction, and a user who
+     * never configured WhatsApp should not pay for any of it. It is only touched
+     * after [pollLoop] actually finds a transition worth announcing.
+     */
+    @Inject lateinit var whatsAppNotifier: dagger.Lazy<WhatsAppNotifier>
+
     private val scope = CoroutineScope(SupervisorJob())
     private var pollJob: Job? = null
 
