@@ -164,6 +164,8 @@ data class LocalFileChange(
     val relativePath: String,
     val type: ChangeType,
     val file: java.io.File?,
+    val blobSha: String? = null,
+    val originalId: String? = null,
 ) {
     enum class ChangeType { ADDED, MODIFIED, DELETED }
 }

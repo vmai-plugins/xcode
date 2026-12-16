@@ -17,9 +17,13 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
-import java.util.zip.ZipInputStream
+import digital.vmstudio.code.core.common.result.VmErrorException
+import digital.vmstudio.code.core.common.result.getOrThrow
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import javax.inject.Inject
@@ -127,6 +131,7 @@ class GitHubRepositoryClient @Inject constructor(
     private val repositoryCacheMutex = Mutex()
     private var cachedCredentialId: String? = null
     private var cachedRepositories: List<GitHubRepository>? = null
+    private val phoneWorkspaceLock = Mutex()
 
 
     suspend fun saveToken(token: String): VmResult<Unit> {
@@ -1051,17 +1056,31 @@ class GitHubRepositoryClient @Inject constructor(
         ref: String? = null,
         allowUnauthenticatedPublicFallback: Boolean = false,
         onProgress: (String) -> Unit = {},
+    ): VmResult<File> = withContext(Dispatchers.IO) {
+        phoneWorkspaceLock.withLock {
+            clonePhoneArchive(repoFullName, destinationDirectory, ref, allowUnauthenticatedPublicFallback, onProgress)
+        }
+    }
+
+    private suspend fun clonePhoneArchive(
+        repoFullName: String,
+        destinationDirectory: File,
+        ref: String?,
+        allowUnauthenticatedPublicFallback: Boolean,
+        onProgress: (String) -> Unit,
     ): VmResult<File> {
+        if (destinationDirectory.exists()) {
+            return VmResult.Failure(VmError.Validation("This folder already exists. Open it or choose a new folder."))
+        }
         invalidRepoSlugError(repoFullName)?.let { return VmResult.Failure(it) }
         val secret = when (val result = readToken()) {
             is VmResult.Success -> result.value
             is VmResult.Failure -> if (allowUnauthenticatedPublicFallback) null else return result
         }
 
-        val parentDir = destinationDirectory.parentFile ?: destinationDirectory
+        val parentDir = destinationDirectory.absoluteFile.parentFile!!
         if (!parentDir.exists()) parentDir.mkdirs()
         val tempZip = File(parentDir, "${destinationDirectory.name}_${System.currentTimeMillis()}.zip")
-        val stagingDir = File(parentDir, ".stage_${System.currentTimeMillis()}_${destinationDirectory.name}")
 
         return try {
             val token = secret?.useAsString { it.trim() }
@@ -1088,76 +1107,7 @@ class GitHubRepositoryClient @Inject constructor(
                 is VmResult.Failure -> downloadResult
                 is VmResult.Success -> {
                     onProgress("Unpacking files into phone storage...")
-                    stagingDir.mkdirs()
-
-                    var fileCount = 0
-                    var entryCount = 0
-                    var totalDecompressedBytes = 0L
-                    val indexJson = org.json.JSONObject()
-
-                    ZipInputStream(FileInputStream(tempZip)).use { zipIn ->
-                        var entry = zipIn.nextEntry
-                        val buffer = ByteArray(16 * 1024)
-                        while (entry != null) {
-                            entryCount++
-                            if (entryCount > MAX_ZIP_ENTRIES) {
-                                throw java.io.IOException("Archive contains too many entries (exceeds $MAX_ZIP_ENTRIES)")
-                            }
-                            val entryPath = entry.name.replace('\\', '/')
-                            val segments = entryPath.split('/', limit = 2)
-                            if (segments.size > 1 && segments[1].isNotBlank()) {
-                                val relativePath = segments[1]
-                                val candidate = safeZipEntryFile(stagingDir, relativePath)
-                                if (candidate != null) {
-                                    if (entry.isDirectory) {
-                                        candidate.mkdirs()
-                                    } else {
-                                        candidate.parentFile?.mkdirs()
-                                        FileOutputStream(candidate).use { out ->
-                                            while (true) {
-                                                val read = zipIn.read(buffer)
-                                                if (read < 0) break
-                                                totalDecompressedBytes += read
-                                                if (totalDecompressedBytes > MAX_ZIP_DECOMPRESSED_BYTES) {
-                                                    throw java.io.IOException("Archive exceeds uncompressed limit of 500 MB")
-                                                }
-                                                out.write(buffer, 0, read)
-                                            }
-                                        }
-                                        fileCount++
-                                        indexJson.put(relativePath, candidate.lastModified())
-                                    }
-                                }
-                            }
-                            zipIn.closeEntry()
-                            entry = zipIn.nextEntry
-                        }
-                    }
-
-                    if (destinationDirectory.exists()) {
-                        destinationDirectory.deleteRecursively()
-                    }
-                    if (!stagingDir.renameTo(destinationDirectory)) {
-                        destinationDirectory.mkdirs()
-                        stagingDir.copyRecursively(destinationDirectory, overwrite = true)
-                        stagingDir.deleteRecursively()
-                    }
-
-                    val indexFile = File(destinationDirectory, ".github_index.json")
-                    indexFile.writeText(indexJson.toString())
-
-                    val markerFile = File(destinationDirectory, ".github_workspace.json")
-                    markerFile.writeText(
-                        """
-                        {
-                            "repoFullName": "$repoFullName",
-                            "branch": "${cleanRef ?: "main"}",
-                            "clonedAtMillis": ${System.currentTimeMillis()},
-                            "fileCount": $fileCount
-                        }
-                        """.trimIndent(),
-                    )
-
+                    val fileCount = importPhoneArchive(tempZip, destinationDirectory, repoFullName, cleanRef ?: "main")
                     onProgress("Unpacked $fileCount files to phone memory.")
                     VmResult.Success(destinationDirectory)
                 }
@@ -1173,342 +1123,79 @@ class GitHubRepositoryClient @Inject constructor(
                 ),
             )
         } finally {
-            if (tempZip.exists()) tempZip.delete()
-            if (stagingDir.exists()) stagingDir.deleteRecursively()
+            tempZip.delete()
             secret?.wipe()
         }
     }
 
-    /**
-     * Scans a local phone repository directory for files that have been created, modified,
-     * or deleted relative to the initial clone snapshot (.github_index.json).
-     */
-    fun scanLocalChanges(destinationDirectory: File): List<LocalFileChange> {
-        val workspaceMarker = File(destinationDirectory, ".github_workspace.json")
-        if (!workspaceMarker.exists()) return emptyList()
+    fun scanLocalChanges(destinationDirectory: File): List<LocalFileChange> =
+        scanPhoneSnapshot(destinationDirectory).changes
 
-        val indexFile = File(destinationDirectory, ".github_index.json")
-        val indexMap = mutableMapOf<String, Long>()
-        if (indexFile.exists()) {
-            val text = indexFile.readText()
-            Regex("\"([^\"]+)\"\\s*:\\s*(\\d+)").findAll(text).forEach { match ->
-                val key = match.groupValues[1]
-                val value = match.groupValues[2].toLongOrNull() ?: 0L
-                indexMap[key] = value
-            }
-        }
-
-        val changes = mutableListOf<LocalFileChange>()
-        val seenPaths = mutableSetOf<String>()
-
-        destinationDirectory.walkTopDown().forEach { file ->
-            if (file.isFile) {
-                val relPath = file.relativeTo(destinationDirectory).path.replace('\\', '/')
-                if (relPath != ".github_workspace.json" &&
-                    relPath != ".github_index.json" &&
-                    !relPath.startsWith(".git/") &&
-                    !relPath.startsWith("build/") &&
-                    !relPath.startsWith(".gradle/") &&
-                    !relPath.startsWith(".idea/")
-                ) {
-                    seenPaths.add(relPath)
-                    val originalTimestamp = indexMap[relPath]
-                    if (originalTimestamp == null) {
-                        changes.add(LocalFileChange(relPath, LocalFileChange.ChangeType.ADDED, file))
-                    } else if (file.lastModified() > originalTimestamp + 1000L) {
-                        changes.add(LocalFileChange(relPath, LocalFileChange.ChangeType.MODIFIED, file))
-                    }
-                }
-            }
-        }
-
-        for ((indexedPath, _) in indexMap) {
-            if (!seenPaths.contains(indexedPath)) {
-                changes.add(LocalFileChange(indexedPath, LocalFileChange.ChangeType.DELETED, null))
-            }
-        }
-
-        return changes
-    }
-
-    /**
-     * Commits and pushes local file modifications from phone memory directly to GitHub
-     * using the GitHub Git Database API with zero VPS, SSH, or Termux dependency.
-     */
     suspend fun syncPhoneRepositoryToGitHub(
         repoDirectory: File,
         commitMessage: String,
         branch: String? = null,
+        reviewedChanges: List<LocalFileChange>? = null,
+        reviewedRepo: String? = null,
         onProgress: (String) -> Unit = {},
-    ): VmResult<GitHubSyncResult> {
-        val workspaceMarker = File(repoDirectory, ".github_workspace.json")
-        if (!workspaceMarker.exists()) {
-            return VmResult.Failure(
-                VmError.FileSystem(
-                    summary = "Not a valid phone-cloned GitHub workspace",
-                    path = repoDirectory.absolutePath,
-                    reason = "Missing .github_workspace.json",
-                ),
-            )
-        }
-
-        val wsJson = try {
-            org.json.JSONObject(workspaceMarker.readText())
-        } catch (e: Exception) {
-            return VmResult.Failure(
-                VmError.FileSystem(
-                    summary = "Corrupt workspace metadata",
-                    path = workspaceMarker.absolutePath,
-                    reason = e.message,
-                ),
-            )
-        }
-
-        val repoFullName = wsJson.optString("repoFullName")
-        if (repoFullName.isBlank()) {
-            return VmResult.Failure(
-                VmError.FileSystem(
-                    summary = "Invalid repository metadata",
-                    path = workspaceMarker.absolutePath,
-                    reason = "Missing repoFullName in workspace metadata",
-                ),
-            )
-        }
-        val targetBranch = branch?.takeIf { it.isNotBlank() }
-            ?: wsJson.optString("branch").takeIf { it.isNotBlank() }
-            ?: "main"
-
-        onProgress("Scanning for modified files on phone...")
-        val changes = scanLocalChanges(repoDirectory)
-        if (changes.isEmpty()) {
-            return VmResult.Success(
-                GitHubSyncResult(
-                    repoFullName = repoFullName,
-                    branch = targetBranch,
-                    commitSha = null,
-                    filesChanged = 0,
-                    message = "Working tree clean; no changes to commit.",
-                ),
-            )
-        }
-
-        val secret = when (val tokenRes = readToken()) {
-            is VmResult.Success -> tokenRes.value
-            is VmResult.Failure -> return tokenRes
-        }
-
-        return try {
-            val token = secret.useAsString { it.trim() }
-
-            // 1. Try atomic Git Database Trees API
-            onProgress("Querying latest branch ref on GitHub...")
-            val refUrl = "https://api.github.com/repos/$repoFullName/git/ref/heads/${encodeParam(targetBranch)}"
-            val refReq = Request.Builder()
-                .url(refUrl)
-                .header("Authorization", "Bearer $token")
-                .header("Accept", "application/vnd.github+json")
-                .header("X-GitHub-Api-Version", "2022-11-28")
-                .build()
-
-            val refResp = httpClient.execute(refReq, RetryPolicy.NONE)
-            val headSha = when (refResp) {
-                is VmResult.Success -> runCatching {
-                    org.json.JSONObject(refResp.value).getJSONObject("object").getString("sha")
-                }.getOrNull()
-                is VmResult.Failure -> null
+    ): VmResult<GitHubSyncResult> = withContext(Dispatchers.IO) {
+        phoneWorkspaceLock.withLock {
+            try {
+                syncPhoneSnapshot(repoDirectory, commitMessage, branch, reviewedChanges, reviewedRepo, onProgress)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: VmErrorException) {
+                VmResult.Failure(error.error)
+            } catch (error: Exception) {
+                VmResult.Failure(VmError.Unexpected(summary = error.message ?: "Could not sync the phone workspace"))
             }
+        }
+    }
 
-            var committedSha: String? = null
-
-            if (headSha != null) {
-                // Get commit to find base_tree
-                val commitReq = Request.Builder()
-                    .url("https://api.github.com/repos/$repoFullName/git/commits/$headSha")
+    private suspend fun syncPhoneSnapshot(
+        root: File,
+        message: String,
+        branch: String?,
+        reviewedChanges: List<LocalFileChange>?,
+        reviewedRepo: String?,
+        onProgress: (String) -> Unit,
+    ): VmResult<GitHubSyncResult> {
+        val marker = File(root, WORKSPACE_MARKER)
+        val metadata = org.json.JSONObject(marker.readText())
+        val repo = metadata.getString("repoFullName")
+        invalidRepoSlugError(repo)?.let { return VmResult.Failure(it) }
+        val target = metadata.optString("branch").ifBlank { "main" }
+        require(branch.isNullOrBlank() || branch == target) { "This phone copy belongs to $target. Select that branch to sync." }
+        onProgress("Checking local changes…")
+        val snapshot = scanPhoneSnapshot(root)
+        val changes = snapshot.changes
+        if ((reviewedRepo != null && repo != reviewedRepo) ||
+            (reviewedChanges != null && changes.toSet() != reviewedChanges.toSet())
+        ) {
+            return VmResult.Failure(VmError.Validation("The file list changed. Review the updated list before pushing."))
+        }
+        if (changes.isEmpty()) {
+            return VmResult.Success(GitHubSyncResult(repo, target, null, 0, "No changes to commit."))
+        }
+        val secret = readToken().getOrThrow()
+        try {
+            val token = secret.useAsString { it.trim() }
+            val commit = pushPhoneSnapshot(snapshot, encodePath(target), message, onProgress) { method, path, body ->
+                val request = Request.Builder()
+                    .url("https://api.github.com/repos/$repo/git/$path")
+                    .method(method, body?.toString()?.toRequestBody("application/json; charset=utf-8".toMediaType()))
                     .header("Authorization", "Bearer $token")
                     .header("Accept", "application/vnd.github+json")
                     .header("X-GitHub-Api-Version", "2022-11-28")
                     .build()
-
-                val commitResp = httpClient.execute(commitReq, RetryPolicy.NONE)
-                val baseTreeSha = when (commitResp) {
-                    is VmResult.Success -> runCatching {
-                        org.json.JSONObject(commitResp.value).getJSONObject("tree").getString("sha")
-                    }.getOrNull()
-                    is VmResult.Failure -> null
-                }
-
-                if (baseTreeSha != null) {
-                    val treeArray = org.json.JSONArray()
-                    var uploadError: VmError? = null
-
-                    for ((idx, change) in changes.withIndex()) {
-                        onProgress("Uploading file ${idx + 1}/${changes.size}: ${change.relativePath}")
-                        if (change.type == LocalFileChange.ChangeType.DELETED) {
-                            uploadError = VmError.Unexpected(summary = "Deletion detected; using contents API fallback")
-                            break
-                        }
-
-                        val fileBytes = change.file?.readBytes() ?: ByteArray(0)
-                        val base64Content = android.util.Base64.encodeToString(fileBytes, android.util.Base64.NO_WRAP)
-                        val blobBody = org.json.JSONObject().apply {
-                            put("content", base64Content)
-                            put("encoding", "base64")
-                        }.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
-
-                        val blobReq = Request.Builder()
-                            .url("https://api.github.com/repos/$repoFullName/git/blobs")
-                            .post(blobBody)
-                            .header("Authorization", "Bearer $token")
-                            .header("Accept", "application/vnd.github+json")
-                            .header("X-GitHub-Api-Version", "2022-11-28")
-                            .build()
-
-                        when (val blobResp = httpClient.execute(blobReq, RetryPolicy.NONE)) {
-                            is VmResult.Failure -> {
-                                uploadError = blobResp.error
-                                break
-                            }
-                            is VmResult.Success -> {
-                                val blobSha = org.json.JSONObject(blobResp.value).getString("sha")
-                                treeArray.put(
-                                    org.json.JSONObject().apply {
-                                        put("path", change.relativePath)
-                                        put("mode", "100644")
-                                        put("type", "blob")
-                                        put("sha", blobSha)
-                                    },
-                                )
-                            }
-                        }
-                    }
-
-                    if (uploadError == null && treeArray.length() == changes.size) {
-                        onProgress("Assembling Git Tree on GitHub...")
-                        val treeBody = org.json.JSONObject().apply {
-                            put("base_tree", baseTreeSha)
-                            put("tree", treeArray)
-                        }.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
-
-                        val treeReq = Request.Builder()
-                            .url("https://api.github.com/repos/$repoFullName/git/trees")
-                            .post(treeBody)
-                            .header("Authorization", "Bearer $token")
-                            .header("Accept", "application/vnd.github+json")
-                            .header("X-GitHub-Api-Version", "2022-11-28")
-                            .build()
-
-                        val treeResp = httpClient.execute(treeReq, RetryPolicy.NONE)
-                        val newTreeSha = when (treeResp) {
-                            is VmResult.Success -> runCatching {
-                                org.json.JSONObject(treeResp.value).getString("sha")
-                            }.getOrNull()
-                            is VmResult.Failure -> null
-                        }
-
-                        if (newTreeSha != null) {
-                            onProgress("Creating Commit on GitHub...")
-                            val newCommitBody = org.json.JSONObject().apply {
-                                put("message", commitMessage)
-                                put("tree", newTreeSha)
-                                put("parents", org.json.JSONArray().apply { put(headSha) })
-                            }.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
-
-                            val newCommitReq = Request.Builder()
-                                .url("https://api.github.com/repos/$repoFullName/git/commits")
-                                .post(newCommitBody)
-                                .header("Authorization", "Bearer $token")
-                                .header("Accept", "application/vnd.github+json")
-                                .header("X-GitHub-Api-Version", "2022-11-28")
-                                .build()
-
-                            val newCommitResp = httpClient.execute(newCommitReq, RetryPolicy.NONE)
-                            val newCommitSha = when (newCommitResp) {
-                                is VmResult.Success -> runCatching {
-                                    org.json.JSONObject(newCommitResp.value).getString("sha")
-                                }.getOrNull()
-                                is VmResult.Failure -> null
-                            }
-
-                            if (newCommitSha != null) {
-                                onProgress("Updating $targetBranch reference...")
-                                val updateRefBody = org.json.JSONObject().apply {
-                                    put("sha", newCommitSha)
-                                    put("force", false)
-                                }.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
-
-                                val patchRefReq = Request.Builder()
-                                    .url(refUrl)
-                                    .patch(updateRefBody)
-                                    .header("Authorization", "Bearer $token")
-                                    .header("Accept", "application/vnd.github+json")
-                                    .header("X-GitHub-Api-Version", "2022-11-28")
-                                    .build()
-
-                                when (val patchResp = httpClient.execute(patchRefReq, RetryPolicy.NONE)) {
-                                    is VmResult.Success -> {
-                                        committedSha = newCommitSha
-                                    }
-                                    is VmResult.Failure -> {
-                                        // fall back to Contents API
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                Json.parseToJsonElement(httpClient.execute(request, RetryPolicy.NONE).getOrThrow()).jsonObject
             }
-
-            // Fallback: File-by-file contents API
-            if (committedSha == null) {
-                onProgress("Syncing ${changes.size} file(s) via GitHub Contents API...")
-                for ((idx, change) in changes.withIndex()) {
-                    onProgress("Syncing ${idx + 1}/${changes.size}: ${change.relativePath}")
-                    val content = change.file?.readText() ?: ""
-                    val fileCommitMsg = "$commitMessage (${change.relativePath})"
-                    when (val putRes = putFileContent(repoFullName, change.relativePath, content, fileCommitMsg, targetBranch)) {
-                        is VmResult.Failure -> return putRes
-                        is VmResult.Success -> Unit
-                    }
-                }
-                committedSha = "contents-api"
-            }
-
-            // Update local index timestamps to match current disk state
-            val updatedIndex = org.json.JSONObject()
-            repoDirectory.walkTopDown().forEach { file ->
-                if (file.isFile) {
-                    val relPath = file.relativeTo(repoDirectory).path.replace('\\', '/')
-                    if (relPath != ".github_workspace.json" && relPath != ".github_index.json" && !relPath.startsWith(".git/")) {
-                        updatedIndex.put(relPath, file.lastModified())
-                    }
-                }
-            }
-            File(repoDirectory, ".github_index.json").writeText(updatedIndex.toString())
-
-            // Update workspace marker with last sync timestamp
-            wsJson.put("lastSyncedAtMillis", System.currentTimeMillis())
-            wsJson.put("lastCommitSha", committedSha)
-            workspaceMarker.writeText(wsJson.toString(2))
-
-            onProgress("Sync complete!")
-            VmResult.Success(
-                GitHubSyncResult(
-                    repoFullName = repoFullName,
-                    branch = targetBranch,
-                    commitSha = committedSha,
-                    filesChanged = changes.size,
-                    message = "Successfully committed & pushed ${changes.size} file(s) to $repoFullName ($targetBranch)",
-                ),
-            )
-        } catch (cancellation: CancellationException) {
-            throw cancellation
-        } catch (e: Exception) {
-            VmResult.Failure(
-                VmError.Network(
-                    summary = "Failed to sync local repository to GitHub",
-                    reason = e.message,
-                ),
-            )
+            metadata.put("lastSyncedAtMillis", System.currentTimeMillis())
+            metadata.put("lastCommitSha", commit)
+            savePhoneMarker(root, metadata.toString())
+            savePhoneIndex(root, snapshot.current)
+            return VmResult.Success(GitHubSyncResult(repo, target, commit, changes.size,
+                "Synced ${changes.size} files to $repo on $target"))
         } finally {
             secret.wipe()
         }
@@ -1627,8 +1314,6 @@ class GitHubRepositoryClient @Inject constructor(
         const val DEFAULT_DEVICE_CLIENT_ID = "Ov23linRe0v10vxdEASC"
         const val PAGE_SIZE = 100
         const val MAX_PAGES = 10
-        const val MAX_ZIP_ENTRIES = 20_000
-        const val MAX_ZIP_DECOMPRESSED_BYTES = 500L * 1024 * 1024
         const val USER_URL = "https://api.github.com/user"
         const val REPOSITORIES_URL =
             "https://api.github.com/user/repos?sort=updated&per_page=$PAGE_SIZE&affiliation=owner,collaborator,organization_member"

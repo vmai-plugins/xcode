@@ -976,15 +976,23 @@ fun GitHubSettingsScreen(
             onConfirm = {
                 viewModel.syncPhoneProject(target, commitMessageInput, context) { success, msg ->
                     Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                    if (success) syncingProject = null
+                    if (success || msg.contains("file list changed", ignoreCase = true)) syncingProject = null
                 }
             },
         ) {
             Text(
-                "Commits all local phone edits directly to GitHub via the GitHub Git Database API with zero VPS or SSH dependency.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                "${target.repoFullName} · ${target.branch}",
+                style = MaterialTheme.typography.titleSmall,
             )
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 180.dp)) {
+                items(target.changes, key = { it.relativePath }) { change ->
+                    Text(
+                        "${change.type.name.lowercase()}  ${change.relativePath}",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(vertical = 4.dp),
+                    )
+                }
+            }
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
                 value = commitMessageInput,

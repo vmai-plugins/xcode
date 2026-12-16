@@ -4,6 +4,15 @@
 
 Reviewed the Android app at [3f2823e5](https://github.com/vmai-plugins/xcode/commit/3f2823e556c54c4b21af9714bd4b8337a81eba4f). Source links below point to that revision. This pass traced production callers, storage, navigation, background jobs and test coverage. Race conditions describe possible event orderings. The checks below still need execution against fixtures or a device. Earlier checked items are historical, including the import and setup claims that conflict with the current code.
 
+### Implementation pass · 16 December 2026
+
+The first patch addresses 01–05 with staged imports, one binary-safe Git tree update, local exclusions and a reviewed snapshot, read-only Plan turns and content-based change detection. It also changes remote conflict handling (06), account and repository refresh (07–09), draft isolation (15), project creation (16), background scanning (23) and queued attachment cleanup (24). Keep the original device checks open until verified.
+
+- [ ] Try two repositories with the same short name, cancel a clone, then repeat with unsynced edits.
+- [ ] Change a reviewed file before confirmation, reject a branch update and try a legacy timestamp-only copy. Confirm pending changes survive. Older copies require a fresh clone and manual comparison for changed or deleted tracked files.
+- [ ] Switch between two chats with attachments, run a queued `/plan` and confirm no write tools run. Drafts are held in memory for the current screen only.
+- [ ] Switch GitHub accounts during refresh, deny a repository permission and change the default branch.
+
 ### P0 · Protect user files and intent first
 
 - [ ] **01 · Cloning can erase a different project or unsynced work.** The phone destination drops the owner. Both `alpha/site` and `beta/site` target `projects/site`. The importer deletes the destination before replacement and accepts zero extracted files. Use an owner-aware, unique destination, check existing markers and pending edits, validate staging and metadata, and retain the previous copy until registration succeeds. **Check** two owners, a dirty repeat clone, an empty archive and failed promotion. The original files must survive each case. [GitHubSettingsViewModel L440](https://github.com/vmai-plugins/xcode/blob/3f2823e556c54c4b21af9714bd4b8337a81eba4f/feature/settings/src/main/kotlin/digital/vmstudio/code/feature/settings/GitHubSettingsViewModel.kt#L440) [GitHubRepositoryClient L1098](https://github.com/vmai-plugins/xcode/blob/3f2823e556c54c4b21af9714bd4b8337a81eba4f/core/git/src/main/kotlin/digital/vmstudio/code/core/git/GitHubRepositoryClient.kt#L1098) [GitHubRepositoryClient L1137](https://github.com/vmai-plugins/xcode/blob/3f2823e556c54c4b21af9714bd4b8337a81eba4f/core/git/src/main/kotlin/digital/vmstudio/code/core/git/GitHubRepositoryClient.kt#L1137)

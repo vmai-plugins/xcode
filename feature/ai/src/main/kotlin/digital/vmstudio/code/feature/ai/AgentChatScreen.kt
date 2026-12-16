@@ -92,6 +92,19 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import kotlinx.coroutines.launch
 
+private data class DraftKey(
+    val conversation: String?,
+    val newChatSequence: Long,
+    val server: String?,
+    val directory: String,
+    val branch: String?,
+)
+
+private class ChatDraft(initial: String) {
+    val composer = ComposerTextState(initial)
+    val attachments = mutableStateOf(emptyList<Uri>())
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AgentChatScreen(
@@ -120,14 +133,20 @@ fun AgentChatScreen(
     val spacing = VmTheme.spacing
     val listState = rememberLazyListState()
     val composerFocusRequester = remember { FocusRequester() }
-    val composerTextState = remember { ComposerTextState(state.initialPrompt.orEmpty()) }
+    val drafts = remember { LinkedHashMap<DraftKey, ChatDraft>() }
+    val draftKey = DraftKey(
+        state.conversationId, state.newChatSequence, state.serverId, state.workingDirectory, state.workspaceBranch,
+    )
+    val draft = remember(draftKey) {
+        drafts.getOrPut(draftKey) {
+            val initial = if (drafts.isEmpty()) state.initialPrompt.orEmpty() else ""
+            if (drafts.size >= 24) drafts.remove(drafts.keys.first())
+            ChatDraft(initial)
+        }
+    }
+    val composerTextState = draft.composer
     val lastUserPrompt = remember(state.transcript) {
         state.transcript.filterIsInstance<TranscriptItem.UserPrompt>().lastOrNull()?.text
-    }
-    androidx.compose.runtime.LaunchedEffect(state.initialPrompt) {
-        if (!state.initialPrompt.isNullOrBlank() && composerTextState.text.isBlank()) {
-            composerTextState.text = state.initialPrompt.orEmpty()
-        }
     }
     var showDirectoryDialog by remember { mutableStateOf(false) }
     var showServerPickerDialog by remember { mutableStateOf(false) }
@@ -282,7 +301,7 @@ fun AgentChatScreen(
     val openDiff: (String) -> Unit = remember(state.serverId) {
         { path -> state.serverId?.let { onOpenDiff(it, path) } }
     }
-    var attachments by remember { mutableStateOf(emptyList<Uri>()) }
+    var attachments by draft.attachments
     var showGithubTreeSheet by remember { mutableStateOf(false) }
     val githubRepoFullName = remember(state.workingDirectory) {
         GitHubPaths.parseWorkspacePath(state.workingDirectory)?.repoFullName

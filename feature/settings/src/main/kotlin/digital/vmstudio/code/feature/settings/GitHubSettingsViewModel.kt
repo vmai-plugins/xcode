@@ -26,6 +26,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 typealias GitHubRepo = GitHubRepository
@@ -35,9 +37,11 @@ data class PhoneClonedProject(
     val folderName: String,
     val directory: File,
     val branch: String,
-    val pendingChangesCount: Int,
+    val changes: List<digital.vmstudio.code.core.git.LocalFileChange>,
     val lastSyncedMillis: Long,
-)
+) {
+    val pendingChangesCount: Int get() = changes.size
+}
 
 data class GitHubSettingsUiState(
     val isLoading: Boolean = false,
@@ -83,18 +87,38 @@ class GitHubSettingsViewModel @Inject constructor(
     init {
         viewModelScope.launch {
             authCoordinator.state.collect { auth ->
+                val previous = _uiState.value.selectedRepo
+                val repos = if (auth.isConnected) auth.repositories else emptyList()
+                val selected = repos.firstOrNull { it.id == previous?.id } ?: repos.firstOrNull()
+                val targetChanged = previous?.fullName != selected?.fullName ||
+                    previous?.defaultBranch != selected?.defaultBranch
+                if (targetChanged) {
+                    actionsLoad?.cancel()
+                    inspectedRunLoad?.cancel()
+                }
                 _uiState.update { current ->
-                    current.copy(
+                    val updated = current.copy(
                         hasToken = auth.isConnected,
-                        username = auth.username ?: current.username,
+                        username = auth.username,
                         deviceAuth = auth.pendingDeviceAuth,
                         isPollingDeviceAuth = auth.isAuthenticating,
-                        repositories = if (auth.repositories.isNotEmpty()) auth.repositories else if (!auth.isConnected) emptyList() else current.repositories,
-                        selectedRepo = if (!auth.isConnected) null else current.selectedRepo ?: auth.repositories.firstOrNull(),
+                        repositories = repos,
+                        selectedRepo = selected,
                         error = auth.error?.summary ?: current.error,
                         repositoriesIncomplete = auth.isConnected && auth.repositoriesIncomplete,
                     )
+                    if (targetChanged) updated.copy(
+                        workflows = emptyList(),
+                        dispatchableWorkflows = emptySet(),
+                        workflowRuns = emptyList(),
+                        selectedRunJobs = emptyList(),
+                        selectedRunId = null,
+                        isAndroidProject = null,
+                        isLoadingActions = false,
+                        actionsMessage = null,
+                    ) else updated
                 }
+                if (targetChanged && selected != null) loadActionsForRepo(selected.fullName)
             }
         }
         loadRepositories()
@@ -391,23 +415,9 @@ class GitHubSettingsViewModel @Inject constructor(
             _uiState.update { it.copy(isLoading = true, hasToken = true, error = null) }
             try {
                 when (val result = authCoordinator.refreshRepositories(forceRefresh = true)) {
-                    is VmResult.Success -> {
-                        val repos = result.value
-                        val initialSelected = repos.firstOrNull()
-                        _uiState.update {
-                            it.copy(
-                                repositories = repos,
-                                selectedRepo = it.selectedRepo ?: initialSelected,
-                                hasToken = true,
-                                isLoading = false,
-                            )
-                        }
-                        if (initialSelected != null && _uiState.value.workflows.isEmpty()) {
-                            loadActionsForRepo(initialSelected.fullName)
-                        }
-                    }
+                    is VmResult.Success -> _uiState.update { it.copy(isLoading = false) }
                     is VmResult.Failure -> _uiState.update {
-                        it.copy(isLoading = false, hasToken = true, error = result.error.summary)
+                        it.copy(isLoading = false, error = result.error.summary)
                     }
                 }
             } catch (cancellation: CancellationException) {
@@ -439,7 +449,7 @@ class GitHubSettingsViewModel @Inject constructor(
             try {
                 val base = context.getExternalFilesDir(null) ?: context.filesDir
                 val projectsDir = File(base, "projects")
-                val repoFolderName = repo.fullName.substringAfter("/").ifBlank { "repo" }
+                val repoFolderName = repo.fullName.replace('/', '@')
                 val destDir = File(projectsDir, repoFolderName)
 
                 val result = github.cloneRepositoryToPhone(
@@ -487,30 +497,30 @@ class GitHubSettingsViewModel @Inject constructor(
      * Scans phone storage for cloned GitHub repositories and calculates pending changes.
      */
     fun loadPhoneProjects(context: Context) {
+        val projectsDir = File(context.getExternalFilesDir(null) ?: context.filesDir, "projects")
         viewModelScope.launch {
             try {
-                val base = context.getExternalFilesDir(null) ?: context.filesDir
-                val projectsDir = File(base, "projects")
-                val dirs = github.listClonedRepositories(projectsDir)
-                val projects = dirs.mapNotNull { dir ->
-                    val marker = File(dir, ".github_workspace.json")
-                    if (!marker.exists()) return@mapNotNull null
-                    runCatching {
-                        val json = org.json.JSONObject(marker.readText())
-                        val changes = github.scanLocalChanges(dir)
-                        PhoneClonedProject(
-                            repoFullName = json.optString("repoFullName", dir.name),
-                            folderName = dir.name,
-                            directory = dir,
-                            branch = json.optString("branch", "main"),
-                            pendingChangesCount = changes.size,
-                            lastSyncedMillis = json.optLong("lastSyncedAtMillis", json.optLong("clonedAtMillis", 0L)),
-                        )
-                    }.getOrNull()
+                val projects = withContext(Dispatchers.IO) {
+                    github.listClonedRepositories(projectsDir).mapNotNull { dir ->
+                        runCatching {
+                            val marker = File(dir, ".github_workspace.json")
+                            val json = org.json.JSONObject(marker.readText())
+                            PhoneClonedProject(
+                                repoFullName = json.getString("repoFullName"),
+                                folderName = dir.name,
+                                directory = dir,
+                                branch = json.optString("branch", "main"),
+                                changes = github.scanLocalChanges(dir),
+                                lastSyncedMillis = json.optLong("lastSyncedAtMillis", json.optLong("clonedAtMillis", 0L)),
+                            )
+                        }.getOrNull()
+                    }
                 }
                 _uiState.update { it.copy(phoneProjects = projects) }
-            } catch (e: Exception) {
-                // Non-critical scan failure
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _uiState.update { it.copy(error = error.message ?: "Could not scan phone projects") }
             }
         }
     }
@@ -536,15 +546,17 @@ class GitHubSettingsViewModel @Inject constructor(
                     repoDirectory = project.directory,
                     commitMessage = commitMessage.ifBlank { "Update files from X-Codes phone memory" },
                     branch = project.branch,
+                    reviewedChanges = project.changes,
+                    reviewedRepo = project.repoFullName,
                     onProgress = { msg ->
                         _uiState.update { it.copy(phoneSyncProgressMessage = msg) }
                     },
                 )
                 _uiState.update { it.copy(isSyncingPhoneProject = false, phoneSyncProgressMessage = null) }
+                loadPhoneProjects(context)
                 when (result) {
                     is VmResult.Failure -> onComplete(false, result.error.summary)
                     is VmResult.Success -> {
-                        loadPhoneProjects(context)
                         onComplete(true, result.value.message)
                     }
                 }

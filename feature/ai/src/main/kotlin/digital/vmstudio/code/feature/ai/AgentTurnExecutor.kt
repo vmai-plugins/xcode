@@ -181,7 +181,10 @@ class AgentTurnExecutor @Inject constructor(
                 }
             }
 
-            if (!request.activeAntigravitySessionId.isNullOrBlank() && server.isNotBlank()) {
+            // The daemon bridge cannot enforce a per-turn read-only policy.
+            if (request.permissionMode != AgentPermissionMode.PLAN &&
+                !request.activeAntigravitySessionId.isNullOrBlank() && server.isNotBlank()
+            ) {
                 val runtimeContext = buildRuntimeContextPrompt(server, workDir, agentToolsEnabled = true)
                 executeAntigravityTurn(
                     handle,

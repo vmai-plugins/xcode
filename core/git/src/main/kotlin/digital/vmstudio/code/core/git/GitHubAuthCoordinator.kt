@@ -345,7 +345,10 @@ class GitHubAuthCoordinator @Inject constructor(
         }
     }
 
-    suspend fun refreshRepositories(forceRefresh: Boolean = true): VmResult<List<GitHubRepository>> {
+    suspend fun refreshRepositories(forceRefresh: Boolean = true): VmResult<List<GitHubRepository>> =
+        credentialChanges.withLock { refreshCurrentAccount(forceRefresh) }
+
+    private suspend fun refreshCurrentAccount(forceRefresh: Boolean): VmResult<List<GitHubRepository>> {
         if (!githubClient.hasToken()) {
             _state.update {
                 it.copy(
@@ -379,11 +382,9 @@ class GitHubAuthCoordinator @Inject constructor(
                     result
                 }
                 is VmResult.Failure -> {
-                    val isAuthInvalid = result.error is VmError.Authentication ||
-                        result.error.summary.contains("authentication required", ignoreCase = true) ||
-                        result.error.summary.contains("401", ignoreCase = true) ||
-                        result.error.summary.contains("bad credentials", ignoreCase = true) ||
-                        result.error.summary.contains("not connected", ignoreCase = true)
+                    val error = result.error
+                    val isAuthInvalid = error is VmError.Authentication ||
+                        (error is VmError.Network && error.statusCode == 401)
                     if (isAuthInvalid) {
                         runCatching { githubClient.clearToken() }
                         _state.update {
@@ -461,7 +462,9 @@ class GitHubAuthCoordinator @Inject constructor(
                 GitHubConnectionCheck(
                     name = "GitHub API (api.github.com/user)",
                     url = "https://api.github.com/user",
-                    result = when (val res = githubClient.refreshUsername(bypassOfflineCheck = bypassOfflineCheck)) {
+                    result = when (val res = credentialChanges.withLock {
+                        githubClient.refreshUsername(bypassOfflineCheck = bypassOfflineCheck)
+                    }) {
                         is VmResult.Success -> GitHubConnectionResult.Ok("GitHub API reachable (user=${res.value ?: "unknown"})")
                         is VmResult.Failure -> GitHubConnectionResult.Failed(res.error.summary, res.error.reason)
                     },
@@ -485,8 +488,10 @@ class GitHubAuthCoordinator @Inject constructor(
             listOfNotNull(authPollingJob, callbackJob).also { cancelSignIn() }
         }
         jobs.forEach { it.join() }
-        credentialChanges.withLock { githubClient.clearToken() }
-        _state.value = GitHubAuthState()
+        credentialChanges.withLock {
+            githubClient.clearToken()
+            _state.value = GitHubAuthState()
+        }
     }
 
     fun signOut(onComplete: (() -> Unit)? = null) {

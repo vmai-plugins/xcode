@@ -165,6 +165,7 @@ data class AgentChatUiState(
      */
     val watchServerId: String? = null,
     val initialPrompt: String? = null,
+    val newChatSequence: Long = 0,
     val error: VmError? = null,
     val availableProjects: List<Project> = emptyList(),
     val agentToolsEnabled: Boolean = false,
@@ -758,9 +759,10 @@ class AgentChatViewModel @Inject constructor(
             return
         }
         val branch = state.effectiveWorkspaceBranch
+        val instruction = resolveChatInstruction(promptText, state.permissionMode)
         _uiState.update { it.copy(isStartingBackgroundRun = true, error = null) }
         applicationScope.launch(Dispatchers.Main.immediate) {
-            var prompt = promptText
+            var prompt = instruction.prompt
             if (attachments.isNotEmpty()) {
                 when (val staged = attachmentStager.stage(server, directory, attachments)) {
                     is VmResult.Failure -> {
@@ -803,7 +805,7 @@ class AgentChatViewModel @Inject constructor(
                 workingDirectory = directory,
                 prompt = prompt,
                 model = state.selectedModel,
-                permissionMode = state.permissionMode,
+                permissionMode = instruction.mode,
                 history = state.transcript.toConversationTurns(),
                 contextChars = preferences.contextChars(),
                 workspaceBranch = branch,
@@ -1670,17 +1672,9 @@ class AgentChatViewModel @Inject constructor(
             }
         }
 
-        var resolvedInput = effectivePrompt
-        if (trimmed.startsWith("/plan", ignoreCase = true)) {
-            val task = trimmed.removePrefix("/plan").removePrefix(":").trim()
-            resolvedInput = "[ARCHITECTURAL PLAN MODE - DO NOT MODIFY FILES YET]\n" +
-                "Produce a step-by-step architectural design and plan for: $task\n\n" +
-                "1. Scope & Requirements Analysis\n" +
-                "2. System Architecture & Design Decisions\n" +
-                "3. Detailed Implementation Plan (exact files to create or modify)\n" +
-                "4. Verification & Testing Strategy\n\n" +
-                "Do not make file changes or execute build commands yet. Wait for user confirmation."
-        } else if (trimmed.startsWith("/goal", ignoreCase = true)) {
+        val instruction = resolveChatInstruction(effectivePrompt, state.permissionMode)
+        var resolvedInput = instruction.prompt
+        if (trimmed.startsWith("/goal", ignoreCase = true)) {
             val task = trimmed.removePrefix("/goal").removePrefix(":").trim()
             resolvedInput = "[AUTONOMOUS GOAL PERSISTENCE]\n" +
                 "You operate in persistent autonomous goal mode. Continue executing, testing, and self-correcting without stopping until the following objective is 100% complete:\n" +
@@ -1691,20 +1685,17 @@ class AgentChatViewModel @Inject constructor(
         val convId = state.conversationId ?: java.util.UUID.randomUUID().toString()
         val isNewConv = state.conversationId == null
         val queueItemId = nextId()
-        if (attachments.isNotEmpty()) {
-            queuedAttachmentsById[queueItemId] = attachments
-        }
         val request = TurnRequest(
             conversationId = convId,
             isNewConversation = isNewConv,
-            displayPrompt = resolvedInput,
+            displayPrompt = effectivePrompt,
             resolvedPrompt = resolvedInput,
             serverId = state.serverId.orEmpty(),
             workingDirectory = state.workingDirectory.trim(),
             workspaceBranch = state.effectiveWorkspaceBranch,
             selectedModel = state.selectedModel,
             modelFallbackForRecord = state.selectedModel.ifBlank { state.health?.version.orEmpty() },
-            permissionMode = state.permissionMode,
+            permissionMode = instruction.mode,
             attachmentUriStrings = attachments.map { it.toString() },
             activeAntigravitySessionId = state.activeAntigravitySessionId,
             availableProjects = state.availableProjects,
@@ -1713,12 +1704,12 @@ class AgentChatViewModel @Inject constructor(
         )
         val wasRunningOrQueued = state.isRunning || executionCoordinator.isRunning(convId)
         if (!wasRunningOrQueued) {
-            append(TranscriptItem.UserPrompt(nextId(), resolvedInput))
+            append(TranscriptItem.UserPrompt(nextId(), effectivePrompt))
         }
         val result = turnExecutor.enqueueOrStart(queueItemId, request)
         if (result.startedImmediately) {
             if (wasRunningOrQueued) {
-                append(TranscriptItem.UserPrompt(nextId(), resolvedInput))
+                append(TranscriptItem.UserPrompt(nextId(), effectivePrompt))
             }
             _uiState.update { it.copy(conversationId = convId, workspaceBranch = request.workspaceBranch, isRunning = true, error = null) }
             val attached = result.attached
@@ -1726,6 +1717,7 @@ class AgentChatViewModel @Inject constructor(
                 attachAndCollect(convId, attached)
             }
         } else {
+            if (attachments.isNotEmpty()) queuedAttachmentsById[queueItemId] = attachments
             _uiState.update { it.copy(conversationId = convId, workspaceBranch = request.workspaceBranch, isRunning = true, error = null) }
             syncQueuedMessages(executionCoordinator.queuedRuns.value)
         }
@@ -1785,6 +1777,8 @@ class AgentChatViewModel @Inject constructor(
     }
 
     private fun syncQueuedMessages(allQueued: Map<String, List<AgentExecutionCoordinator.QueuedPromptItem>>) {
+        val pendingIds = allQueued.values.flatten().mapTo(mutableSetOf()) { it.id }
+        queuedAttachmentsById.keys.retainAll(pendingIds)
         val convId = _uiState.value.conversationId
         val items = if (convId == null) {
             emptyList()
@@ -1859,6 +1853,7 @@ class AgentChatViewModel @Inject constructor(
             it.copy(
                 transcript = emptyList(),
                 conversationId = null,
+                newChatSequence = it.newChatSequence + 1,
                 providerSessionId = null,
                 queuedMessages = emptyList(),
                 isRunning = false,
