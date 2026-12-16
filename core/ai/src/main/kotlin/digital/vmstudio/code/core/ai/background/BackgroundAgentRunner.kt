@@ -82,14 +82,7 @@ class BackgroundAgentRunner @Inject constructor(
         workingDirectory: String? = null,
         conversationId: String? = null,
     ): VmResult<List<BackgroundRun>> = withContext(ioDispatcher) {
-        val command = ClaudeCodeCommandBuilder.agentsJsonCommand(workingDirectory)
-        val claude = run {
-            when (val result = commandGuard.run(serverId, command, CommandLimits.QUICK, requestedByAgent = true)) {
-                is VmResult.Failure -> result
-                is VmResult.Success ->
-                    VmResult.Success(BackgroundRunParser.parse(result.value.stdout))
-            }
-        }
+        val claude = listClaude(serverId, workingDirectory)
         // Server-side OmniRoute runs are listed alongside, so the chat panel and the
         // finish notifications cover both engines. Either side failing alone (Claude
         // Code not installed, the runner never used) still shows the other.
@@ -103,12 +96,26 @@ class BackgroundAgentRunner @Inject constructor(
         }
     }
 
-    /** One run by short id, or null when the server no longer knows about it. */
-    suspend fun get(serverId: String, runId: String): VmResult<BackgroundRun?> =
-        when (val listed = list(serverId)) {
+    private suspend fun listClaude(serverId: String, directory: String?): VmResult<List<BackgroundRun>> {
+        val command = ClaudeCodeCommandBuilder.agentsJsonCommand(directory)
+        return when (val result = commandGuard.run(serverId, command, CommandLimits.QUICK, requestedByAgent = true)) {
+            is VmResult.Failure -> result
+            is VmResult.Success -> {
+                val runs = if (result.value.isSuccess) BackgroundRunParser.parseOrNull(result.value.stdout) else null
+                if (runs == null) VmResult.Failure(VmError.Command(
+                    summary = "Could not verify Claude runs", exitCode = result.value.exitCode,
+                )) else VmResult.Success(runs)
+            }
+        }
+    }
+
+    suspend fun get(serverId: String, runId: String): VmResult<BackgroundRun?> = withContext(ioDispatcher) {
+        if (isServerSideRun(runId)) return@withContext serverSideRuns.get(serverId, runId)
+        when (val listed = listClaude(serverId, null)) {
             is VmResult.Failure -> listed
             is VmResult.Success -> VmResult.Success(listed.value.firstOrNull { it.id == runId })
         }
+    }
 
     /**
      * A run's recent output as plain text.
@@ -164,7 +171,8 @@ class BackgroundAgentRunner @Inject constructor(
         run {
             when (val result = commandGuard.run(serverId, command, CommandLimits.QUICK, requestedByAgent = true)) {
                 is VmResult.Failure -> result
-                is VmResult.Success -> VmResult.Success(Unit)
+                is VmResult.Success -> if (result.value.isSuccess) VmResult.Success(Unit) else
+                    VmResult.Failure(VmError.Command(summary = "Claude rejected the run action", exitCode = result.value.exitCode))
             }
         }
 
@@ -180,16 +188,16 @@ class BackgroundAgentRunner @Inject constructor(
             is VmResult.Failure -> after
             is VmResult.Success -> {
                 val run = after.value
-                if (run == null || !run.isRunning) {
+                if (run?.isFinished == true) {
                     VmResult.Success(Unit)
                 } else {
                     VmResult.Failure(
                         VmError.Ai(
-                            summary = "The run did not stop",
-                            reason = "The server still reports it as running after 'claude stop'.",
+                            summary = "Stop could not be verified",
+                            reason = "The server did not confirm a finished state.",
                             suggestedAction = "Try again, or check the server directly if this repeats.",
                             retryable = true,
-                            provider = "claude-code",
+                            provider = if (isServerSideRun(runId)) "omniroute" else "claude-code",
                         ),
                     )
                 }

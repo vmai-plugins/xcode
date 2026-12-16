@@ -149,6 +149,21 @@ class OmniRouteBackgroundRunner @Inject constructor(
         }
     }
 
+    /** The general listing is capped. Never infer removal from an absent list entry. */
+    suspend fun get(serverId: String, runId: String): VmResult<BackgroundRun?> = withContext(ioDispatcher) {
+        when (val result = execute(serverId, "$RUNNER status ${quote(runId)}", "VPS run status unavailable")) {
+            is VmResult.Failure -> result
+            is VmResult.Success -> {
+                val run = BackgroundRunParser.parseOrNull(result.value)?.singleOrNull()
+                when {
+                    result.value.trim() == "[]" -> VmResult.Success(null)
+                    run != null && run.id == runId -> VmResult.Success(run)
+                    else -> VmResult.Failure(VmError.Command(summary = "VPS did not confirm this run ID"))
+                }
+            }
+        }
+    }
+
     suspend fun logs(serverId: String, runId: String): VmResult<String> = withContext(ioDispatcher) {
         val id = quote(runId)
         execute(
@@ -298,7 +313,7 @@ class OmniRouteBackgroundRunner @Inject constructor(
     companion object {
         const val RUN_ID_PREFIX = "xo-"
         private const val TAG = "OmniRouteBackground"
-        internal const val RUNNER_VERSION = "7"
+        internal const val RUNNER_VERSION = "8"
         private const val RUNNER_RESOURCE = "/xcodes/xcodes_agent.py"
         private const val RUNNER_PATH = ".xcodes/bin/xcodes_agent.py"
         private const val RUNNER = "python3 ~/.xcodes/bin/xcodes_agent.py"

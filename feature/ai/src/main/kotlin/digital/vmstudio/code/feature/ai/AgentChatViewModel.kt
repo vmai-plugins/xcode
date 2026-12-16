@@ -1222,6 +1222,8 @@ class AgentChatViewModel @Inject constructor(
                 backgroundRuns = emptyList(),
                 backgroundRunsUnavailable = false,
                 conversationId = null,
+                newChatSequence = it.newChatSequence + 1,
+                isStartingBackgroundRun = false,
                 providerSessionId = null,
                 transcript = emptyList(),
                 githubFileTree = emptyList(),
@@ -1287,13 +1289,15 @@ class AgentChatViewModel @Inject constructor(
                     backgroundRuns = emptyList(),
                     backgroundRunsUnavailable = false,
                     conversationId = null,
+                    newChatSequence = it.newChatSequence + 1,
+                    isStartingBackgroundRun = false,
                     providerSessionId = null,
                     transcript = emptyList(),
                     githubFileTree = emptyList(),
                     activeAntigravitySessionId = null,
                 )
             } else {
-                it.copy(workingDirectory = path, workspaceBranch = branch, backgroundRuns = emptyList(), backgroundRunsUnavailable = false, conversationId = null, providerSessionId = null, githubFileTree = emptyList(), activeAntigravitySessionId = null)
+                it.copy(isStartingBackgroundRun = false, newChatSequence = it.newChatSequence + 1, workingDirectory = path, workspaceBranch = branch, backgroundRuns = emptyList(), backgroundRunsUnavailable = false, conversationId = null, providerSessionId = null, githubFileTree = emptyList(), activeAntigravitySessionId = null)
             }
         }
         current.serverId?.let { server ->
@@ -1365,6 +1369,8 @@ class AgentChatViewModel @Inject constructor(
                 workingDirectory = path,
                 workspaceBranch = project?.branch?.takeIf { it.isNotBlank() },
                 conversationId = null,
+                newChatSequence = it.newChatSequence + 1,
+                isStartingBackgroundRun = false,
                 providerSessionId = null,
                 transcript = emptyList(),
                 backgroundRuns = emptyList(),

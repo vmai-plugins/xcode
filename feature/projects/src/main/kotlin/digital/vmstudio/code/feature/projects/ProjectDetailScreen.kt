@@ -186,7 +186,7 @@ fun ProjectDetailScreen(
                     }
                 } else if (state.buildStatusMessage != null) {
                     item(key = "build-notice") {
-                        Text(state.buildStatusMessage, style = MaterialTheme.typography.bodyMedium)
+                        Text(state.buildStatusMessage.orEmpty(), style = MaterialTheme.typography.bodyMedium)
                     }
                 }
 

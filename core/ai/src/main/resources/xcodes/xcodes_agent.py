@@ -10,6 +10,7 @@ Layout:  ~/.xcodes/runs/<id>/{task.json, key, meta.json, events.jsonl}
 Commands:
   run <run_dir>        execute a task (started detached by the app)
   list [cwd] [chat]    JSON array of runs, newest first
+  status <id>          check one run independently of the history limit
   logs <id>            the run's recent timeline as plain text
   stop <id>            stop a running task
   rm <id>              delete a finished task's files
@@ -29,7 +30,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-VERSION = "7"
+VERSION = "8"
 HOME = os.path.expanduser("~/.xcodes")
 RUNS = os.path.join(HOME, "runs")
 
@@ -577,6 +578,23 @@ def list_runs(cwd=None, conversation=None):
     print(json.dumps(runs[:50]))
 
 
+def status(run_id):
+    directory = run_dir(run_id)
+    try:
+        os.stat(directory)
+    except FileNotFoundError:
+        if not os.path.isdir(RUNS):
+            raise SystemExit("run store unavailable")
+        print("[]")
+        return
+    meta = read_json(os.path.join(directory, "meta.json"))
+    if not isinstance(meta, dict) or meta.get("id") != run_id:
+        raise SystemExit("run status unavailable")
+    if meta.get("status") == "running" and not alive(meta.get("pid")):
+        meta.update(status="done", state="exited", result="crashed")
+    print(json.dumps([meta]))
+
+
 def show_logs(run_id):
     lines = []
     directory = run_dir(run_id)
@@ -648,6 +666,8 @@ def main(argv):
         run(argv[2])
     elif command == "list":
         list_runs(argv[2] if len(argv) > 2 else None, argv[3] if len(argv) > 3 else None)
+    elif command == "status":
+        status(argv[2])
     elif command == "logs":
         show_logs(argv[2])
     elif command == "stop":
