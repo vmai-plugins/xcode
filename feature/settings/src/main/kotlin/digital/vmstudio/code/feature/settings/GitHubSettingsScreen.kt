@@ -126,11 +126,19 @@ fun GitHubSettingsScreen(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        if (state.hasToken) "${state.repositories.size} repositories"
-                        else "Sign in to browse your repositories and workflows.",
+                        when {
+                            state.hasToken && state.repositoriesIncomplete -> "Partial results · ${state.repositories.size} repositories"
+                            state.hasToken && state.error != null && state.repositories.isEmpty() -> "Could not load repositories"
+                            state.hasToken -> "${state.repositories.size} repositories"
+                            else -> "Sign in to browse your repositories and workflows."
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (state.hasToken && (state.repositoriesIncomplete || state.error != null)) {
+                        if (state.error != null) Text(state.error.orEmpty(), style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = viewModel::loadRepositories) { Text("Retry repository sync") }
+                    }
                     Button(onClick = onManageConnection, modifier = Modifier.fillMaxWidth()) {
                         Text(if (state.hasToken) "Manage connection" else "Connect GitHub")
                     }
@@ -159,7 +167,7 @@ fun GitHubSettingsScreen(
         if (state.hasToken && androidTarget != null) {
             item {
                 val workflow = state.workflows.firstOrNull {
-                    it.state.equals("active", ignoreCase = true) &&
+                    it.path in state.dispatchableAndroidWorkflows &&
                         it.path.substringAfterLast('/').lowercase() in setOf("build.yml", "android.yml")
                 }
                 val canBuild = !state.isLoading && !state.isLoadingActions &&
@@ -176,7 +184,7 @@ fun GitHubSettingsScreen(
                                 state.isLoadingActions -> "Checking repository…"
                                 state.isAndroidProject == null -> "Android build could not be verified."
                                 state.isAndroidProject == false -> "No Android build detected."
-                                workflow == null -> "Android project detected. No matching build workflow found."
+                                workflow == null -> "Android project detected. No manual Android workflow verified."
                                 else -> "${workflow.name} · ${androidTarget.defaultBranch}"
                             },
                             style = MaterialTheme.typography.bodyMedium,

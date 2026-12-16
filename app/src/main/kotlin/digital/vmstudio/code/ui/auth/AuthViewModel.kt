@@ -237,6 +237,7 @@ class AuthViewModel @Inject constructor(
 
     private fun handleGoogleDriveAuthCode(code: String, state: String?) {
         viewModelScope.launch {
+            if (!googleAuthClient.hasPendingDriveAuthorization(state)) return@launch
             _uiState.value = _uiState.value.copy(isLoading = true, error = null)
             driveOAuthState.update(GoogleDriveAuthorization.Completing)
             try {

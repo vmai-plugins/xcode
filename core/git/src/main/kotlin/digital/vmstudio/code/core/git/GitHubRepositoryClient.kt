@@ -128,6 +128,7 @@ class GitHubRepositoryClient @Inject constructor(
     private var cachedCredentialId: String? = null
     private var cachedRepositories: List<GitHubRepository>? = null
 
+
     suspend fun saveToken(token: String): VmResult<Unit> {
         val cleaned = token.trim()
         if (cleaned.isBlank()) {
@@ -224,7 +225,10 @@ class GitHubRepositoryClient @Inject constructor(
         return VmResult.Success(Unit)
     }
 
-    suspend fun repositories(forceRefresh: Boolean = false): VmResult<List<GitHubRepository>> {
+    suspend fun repositories(
+        forceRefresh: Boolean = false,
+        onIncomplete: () -> Unit = {},
+    ): VmResult<List<GitHubRepository>> {
         repositoryCacheMutex.lock()
         try {
             val credentialId = preferences.preferences.first().githubTokenCredentialId
@@ -232,11 +236,16 @@ class GitHubRepositoryClient @Inject constructor(
                 cachedRepositories?.let { return VmResult.Success(it) }
             }
 
-            return when (val result = fetchRepositories()) {
+            var incomplete = false
+            return when (val result = fetchRepositories { incomplete = true }) {
                 is VmResult.Failure -> result
                 is VmResult.Success -> {
-                    cachedCredentialId = credentialId
-                    cachedRepositories = result.value
+                    if (incomplete) {
+                        onIncomplete()
+                    } else {
+                        cachedCredentialId = credentialId
+                        cachedRepositories = result.value
+                    }
                     result
                 }
             }
@@ -245,7 +254,7 @@ class GitHubRepositoryClient @Inject constructor(
         }
     }
 
-    private suspend fun fetchRepositories(): VmResult<List<GitHubRepository>> {
+    private suspend fun fetchRepositories(onIncomplete: () -> Unit): VmResult<List<GitHubRepository>> {
         val secret = when (val result = readToken()) {
             is VmResult.Success -> result.value
             is VmResult.Failure -> return result
@@ -265,14 +274,19 @@ class GitHubRepositoryClient @Inject constructor(
                         .build()
                     when (val response = httpClient.execute(request, RetryPolicy.NONE)) {
                         is VmResult.Failure -> {
-                            // If we already loaded at least one page, return what we have rather than total failure
-                            if (repositories.isNotEmpty()) return VmResult.Success(repositories)
+                            if (repositories.isNotEmpty()) {
+                                onIncomplete()
+                                return VmResult.Success(repositories)
+                            }
                             return response
                         }
                         is VmResult.Success -> {
                             when (val parsed = parseRepositories(response.value)) {
                                 is VmResult.Failure -> {
-                                    if (repositories.isNotEmpty()) return VmResult.Success(repositories)
+                                    if (repositories.isNotEmpty()) {
+                                        onIncomplete()
+                                        return VmResult.Success(repositories)
+                                    }
                                     return parsed
                                 }
                                 is VmResult.Success -> {
@@ -284,6 +298,7 @@ class GitHubRepositoryClient @Inject constructor(
                     }
                 page++
             }
+            if (hasMore) onIncomplete()
             VmResult.Success(repositories)
         } catch (cancellation: CancellationException) {
             throw cancellation

@@ -68,12 +68,9 @@ class GoogleDriveConnector @Inject constructor(
     }
 
     override suspend fun testConnection(): ConnectorResult {
-        return when (val token = tokenProvider.accessToken()) {
-            is VmResult.Failure -> ConnectorResult(false, error = token.error.displayText())
-            is VmResult.Success -> when (val res = driveClient.listFolderPage(token.value, folderId = null)) {
-                is VmResult.Failure -> ConnectorResult(false, error = res.error.displayText())
-                is VmResult.Success -> ConnectorResult(true, "Drive access verified")
-            }
+        return when (val result = tokenProvider.withDriveAccess { driveClient.listFolderPage(it, folderId = null) }) {
+            is VmResult.Failure -> ConnectorResult(false, error = result.error.displayText())
+            is VmResult.Success -> ConnectorResult(true, "Drive access verified")
         }
     }
 

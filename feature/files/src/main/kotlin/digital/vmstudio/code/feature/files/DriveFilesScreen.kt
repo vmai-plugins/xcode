@@ -149,18 +149,25 @@ class DriveFilesViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
+            var previousCredentials: Triple<String?, String?, String?>? = null
             preferences.preferences.map {
-                it.hubUserTokenCredentialId to (it.googleDriveRefreshTokenCredentialId ?: it.googleDriveTokenCredentialId)
+                Triple(it.hubUserTokenCredentialId, it.googleDriveRefreshTokenCredentialId, it.googleDriveTokenCredentialId)
             }
-                .distinctUntilChanged().collect { (hubCredential, _) ->
-                    val updatedHubSignIn = hubCredential != null
-                    if (!startsInPersonalDrive && (updatedHubSignIn != hubSignedIn || load == null)) {
-                        personal = !updatedHubSignIn
+                .distinctUntilChanged().collect { credentials ->
+                    val previous = previousCredentials
+                    previousCredentials = credentials
+                    if (previous == null && !startsInPersonalDrive) personal = credentials.first == null
+                    hubSignedIn = credentials.first != null
+                    if (previous?.first != credentials.first) hubNeedsSignIn = false
+                    val activeSourceChanged = if (personal) {
+                        previous?.second != credentials.second || previous?.third != credentials.third
+                    } else {
+                        previous?.first != credentials.first
                     }
-                    hubSignedIn = updatedHubSignIn
-                    hubNeedsSignIn = false
-                    folders = emptyList()
-                    refresh()
+                    if (previous == null || activeSourceChanged) {
+                        folders = emptyList()
+                        refresh()
+                    }
                 }
         }
     }
@@ -203,12 +210,9 @@ class DriveFilesViewModel @Inject constructor(
         loading = true
         load = viewModelScope.launch {
             val result = if (personalSource) {
-                when (val token = tokens.accessToken()) {
-                    is VmResult.Failure -> token
-                    is VmResult.Success -> drive.listFolderPage(token.value, id, pageToken).map { page ->
-                        page.files.map { DriveFileRow(it.id, it.name, it.isFolder) } to
-                            page.nextPageToken?.takeUnless { it.isBlank() || it == pageToken }
-                    }
+                tokens.withDriveAccess { token -> drive.listFolderPage(token, id, pageToken) }.map { page ->
+                    page.files.map { DriveFileRow(it.id, it.name, it.isFolder) } to
+                        page.nextPageToken?.takeUnless { it.isBlank() || it == pageToken }
                 }
             } else hub.listSharedDriveFiles(id, pageToken).map { page ->
                 page.files.map { DriveFileRow(it.id, it.name, it.isFolder) } to page.nextPageToken

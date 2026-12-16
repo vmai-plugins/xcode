@@ -19,6 +19,8 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -28,6 +30,7 @@ data class GitHubAuthState(
     val isSyncingRepos: Boolean = false,
     val username: String? = null,
     val repositories: List<GitHubRepository> = emptyList(),
+    val repositoriesIncomplete: Boolean = false,
     val pendingDeviceAuth: GitHubDeviceAuth? = null,
     val authorizationUrl: String? = null,
     val statusMessage: String? = null,
@@ -48,6 +51,8 @@ class GitHubAuthCoordinator @Inject constructor(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private var authPollingJob: Job? = null
+    private var callbackJob: Job? = null
+    private val credentialChanges = Mutex()
     @Volatile
     private var pendingDeepLinkState: String? = null
     @Volatile
@@ -82,11 +87,14 @@ class GitHubAuthCoordinator @Inject constructor(
      * uses X-Brain OAuth Authorization Code + PKCE when configured (`/auth/github/config`),
      * with Device Flow fallback only when Device Flow is enabled for that Client ID.
      */
+    @Synchronized
     fun startOneClickSignIn(
         openUrl: (String) -> Unit,
         onSignedIn: (() -> Unit)? = null,
     ) {
         authPollingJob?.cancel()
+        callbackJob?.cancel()
+        oauthClient.clearPendingFlow()
         pendingOnSignedIn = onSignedIn
         pendingDeepLinkState = java.util.UUID.randomUUID().toString()
         authPollingJob = scope.launch {
@@ -190,7 +198,7 @@ class GitHubAuthCoordinator @Inject constructor(
                         return
                     }
                     is GitHubDevicePollResult.Success -> {
-                        when (val saveRes = githubClient.saveToken(outcome.accessToken)) {
+                        when (val saveRes = credentialChanges.withLock { githubClient.saveToken(outcome.accessToken) }) {
                             is VmResult.Failure -> {
                                 _state.update {
                                     it.copy(
@@ -234,6 +242,7 @@ class GitHubAuthCoordinator @Inject constructor(
     /**
      * Completes sign-in from a `vmstudio://auth/github` browser OAuth callback (`code` + `state`, or direct `token`).
      */
+    @Synchronized
     fun handleDeepLinkCallback(
         accessToken: String?,
         errorMessage: String?,
@@ -241,7 +250,8 @@ class GitHubAuthCoordinator @Inject constructor(
         code: String? = null,
         onSignedIn: (() -> Unit)? = null,
     ) {
-        scope.launch {
+        if (callbackJob?.isActive == true) return
+        callbackJob = scope.launch {
             val cleanedCode = code?.trim().orEmpty()
             if (!errorMessage.isNullOrBlank()) {
                 if (!oauthClient.consumeStateIfValid(state)) return@launch
@@ -296,7 +306,7 @@ class GitHubAuthCoordinator @Inject constructor(
         token: String,
         onSignedIn: (() -> Unit)?,
     ) {
-        when (val saved = githubClient.saveToken(token)) {
+        when (val saved = credentialChanges.withLock { githubClient.saveToken(token) }) {
             is VmResult.Failure -> failSignIn(saved.error)
             is VmResult.Success -> {
                 pendingOnSignedIn = null
@@ -316,7 +326,9 @@ class GitHubAuthCoordinator @Inject constructor(
         }
     }
 
+    @Synchronized
     fun cancelSignIn() {
+        callbackJob?.cancel()
         authPollingJob?.cancel()
         authPollingJob = null
         pendingOnSignedIn = null
@@ -349,7 +361,8 @@ class GitHubAuthCoordinator @Inject constructor(
         return try {
             val username = (githubClient.refreshUsername() as? VmResult.Success)?.value
                 ?: _state.value.username
-            when (val result = githubClient.repositories(forceRefresh)) {
+            var incomplete = false
+            when (val result = githubClient.repositories(forceRefresh) { incomplete = true }) {
                 is VmResult.Success -> {
                     val userBadge = username?.let { "@$it · " }.orEmpty()
                     _state.update {
@@ -358,7 +371,8 @@ class GitHubAuthCoordinator @Inject constructor(
                             isSyncingRepos = false,
                             username = username,
                             repositories = result.value,
-                            statusMessage = "${userBadge}${result.value.size} repositories synced",
+                            repositoriesIncomplete = incomplete,
+                            statusMessage = if (incomplete) "Repository results are incomplete" else "${userBadge}${result.value.size} repositories synced",
                             error = null,
                         )
                     }
@@ -467,8 +481,11 @@ class GitHubAuthCoordinator @Inject constructor(
     }
 
     suspend fun disconnect() {
-        cancelSignIn()
-        githubClient.clearToken()
+        val jobs = synchronized(this) {
+            listOfNotNull(authPollingJob, callbackJob).also { cancelSignIn() }
+        }
+        jobs.forEach { it.join() }
+        credentialChanges.withLock { githubClient.clearToken() }
         _state.value = GitHubAuthState()
     }
 

@@ -157,6 +157,7 @@ class AuthViewModelTest {
     @Test
     fun `Drive OAuth callback routes to workspace session without calling Hub login exchange`() = runTest {
         every { googleAuthClient.isDriveAuthorizationState("drive.xyz") } returns true
+        every { googleAuthClient.hasPendingDriveAuthorization("drive.xyz") } returns true
         coEvery { googleAuthClient.exchangeCodeForWorkspaceSession("drive-code", "drive.xyz") } returns VmResult.Success(
             GoogleWorkspaceSession(
                 profile = GoogleUserProfile(email = "user@vmstudio.digital", name = "Workspace User"),

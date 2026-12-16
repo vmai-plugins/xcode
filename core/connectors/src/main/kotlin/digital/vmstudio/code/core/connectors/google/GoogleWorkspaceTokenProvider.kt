@@ -19,18 +19,18 @@ class GoogleWorkspaceTokenProvider @Inject constructor(
 ) {
     private val refreshMutex = Mutex()
     @Volatile private var cachedToken: String? = null
-    @Volatile private var cachedAtMillis: Long = 0L
+    @Volatile private var expiresAtMillis: Long = 0L
     @Volatile private var cachedCredentialIds: String? = null
 
     suspend fun accessToken(): VmResult<String> = refreshMutex.withLock { resolveAccessToken() }
 
     private suspend fun resolveAccessToken(): VmResult<String> {
-        val now = System.currentTimeMillis()
+        val now = android.os.SystemClock.elapsedRealtime()
         val prefs = preferencesRepository.preferences.first()
         val refreshId = prefs.googleDriveRefreshTokenCredentialId
         val credentialIds = "$refreshId:${prefs.googleDriveTokenCredentialId}"
         cachedToken?.takeIf {
-            cachedCredentialIds == credentialIds && now - cachedAtMillis < TOKEN_CACHE_TTL_MILLIS
+            cachedCredentialIds == credentialIds && now < expiresAtMillis
         }?.let { return VmResult.Success(it) }
         if (!refreshId.isNullOrBlank()) {
             val refreshSecret = when (val stored = credentialStore.read(refreshId)) {
@@ -49,13 +49,15 @@ class GoogleWorkspaceTokenProvider @Inject constructor(
             } finally {
                 refreshSecret.wipe()
             }
-            val token = when (refreshed) {
-                is VmResult.Success -> refreshed.value.trim().takeIf { it.isNotEmpty() }
+            val response = when (refreshed) {
+                is VmResult.Success -> refreshed.value
                 is VmResult.Failure -> return refreshed
-            } ?: return VmResult.Failure(VmError.Authentication(summary = "Google returned an empty access token"))
+            }
+            val token = response.value.trim().takeIf(String::isNotEmpty)
+                ?: return VmResult.Failure(VmError.Authentication(summary = "Google returned an empty access token"))
 
             cachedToken = token
-            cachedAtMillis = now
+            expiresAtMillis = now + (response.expiresInSeconds ?: 0).coerceAtLeast(0) * 1_000L
             cachedCredentialIds = credentialIds
             return VmResult.Success(token)
         }
@@ -73,9 +75,7 @@ class GoogleWorkspaceTokenProvider @Inject constructor(
                 } finally {
                     stored.value.wipe()
                 } ?: return VmResult.Failure(VmError.Authentication(summary = "Google access token is empty"))
-                cachedToken = token
-                cachedAtMillis = now
-                cachedCredentialIds = credentialIds
+
                 VmResult.Success(token)
             }
             is VmResult.Failure -> VmResult.Failure(
@@ -88,13 +88,43 @@ class GoogleWorkspaceTokenProvider @Inject constructor(
         }
     }
 
+    suspend fun <T> withDriveAccess(request: suspend (String) -> VmResult<T>): VmResult<T> {
+        val token = when (val access = accessToken()) {
+            is VmResult.Failure -> return access
+            is VmResult.Success -> access.value
+        }
+        val result = request(token)
+        if (!result.isExpiredAccess()) return result
+
+        val renewed = refreshMutex.withLock {
+            if (cachedToken == token) expiresAtMillis = 0L
+            val prefs = preferencesRepository.preferences.first()
+            if (prefs.googleDriveRefreshTokenCredentialId == null) return@withLock reconnectRequired()
+            resolveAccessToken()
+        }
+        val retry = when (renewed) {
+            is VmResult.Failure -> renewed
+            is VmResult.Success -> request(renewed.value)
+        }
+        return if (retry.isExpiredAccess() || renewed is VmResult.Failure && renewed.error is VmError.Authentication) {
+            reconnectRequired()
+        } else retry
+    }
+
+    private fun VmResult<*>.isExpiredAccess(): Boolean {
+        val error = (this as? VmResult.Failure)?.error ?: return false
+        return (error is VmError.Authentication && error.summary.contains("401")) ||
+            (error is VmError.Network && error.statusCode == 401)
+    }
+
+    private fun reconnectRequired() =
+        VmResult.Failure(VmError.Authentication(summary = "Reconnect Google Workspace to restore Drive access"))
+
     suspend fun clearCache() = refreshMutex.withLock {
         cachedToken = null
-        cachedAtMillis = 0L
+        expiresAtMillis = 0L
         cachedCredentialIds = null
     }
 
-    private companion object {
-        const val TOKEN_CACHE_TTL_MILLIS = 45 * 60 * 1000L
-    }
+
 }
