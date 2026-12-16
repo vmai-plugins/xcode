@@ -352,6 +352,18 @@ class GitHubRepositoryClient @Inject constructor(
     private fun encodeParam(value: String): String =
         URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
+    /** Returns a validation error if [repoFullName] is not a valid `owner/repo` slug. */
+    private fun invalidRepoSlugError(repoFullName: String): VmError? {
+        val parts = repoFullName.trim().split('/')
+        if (parts.size != 2 || parts[0].isBlank() || parts[1].isBlank()) {
+            return VmError.Validation(
+                summary = "Invalid repository name",
+                reason = "'$repoFullName' is not in the expected `owner/repo` format.",
+            )
+        }
+        return null
+    }
+
     suspend fun getFileContent(repoFullName: String, path: String, ref: String? = null): VmResult<String> {
         invalidRepoSlugError(repoFullName)?.let { return VmResult.Failure(it) }
         val cleanPath = path.trim().removePrefix("/")
