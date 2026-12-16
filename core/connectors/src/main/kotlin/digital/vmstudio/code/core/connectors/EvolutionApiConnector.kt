@@ -90,6 +90,42 @@ class EvolutionApiConnector @Inject constructor(
         }
     }
 
+    override fun supportedActions(): List<ConnectorAction> = listOf(ConnectorAction.SEND_TEST_MESSAGE)
+
+    /**
+     * Sends a real WhatsApp message through the configured instance.
+     *
+     * Worth having as a first-class action rather than an extension of
+     * [testConnection]: a connection check only proves Evolution API is reachable
+     * and its instance is linked. It says nothing about whether a message to a real
+     * number is accepted — the failure that actually stops an OTP arriving — and
+     * that can only be proved by sending one.
+     */
+    override suspend fun performAction(action: ConnectorAction): ConnectorResult {
+        if (action != ConnectorAction.SEND_TEST_MESSAGE) {
+            return ConnectorResult(false, null, "$action is not supported")
+        }
+        val prefs = preferencesRepository.preferences.first()
+        val recipient = prefs.evolutionApiRecipientNumber?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return ConnectorResult(false, null, "Set a recipient number before sending a test message")
+
+        val sent = whatsAppNotifier.notifyCustom(
+            destination = recipient,
+            text = "✅ X-Codes WhatsApp test\n\nIf you can read this, message delivery from your " +
+                "Evolution API instance is working.",
+        )
+        return if (sent) {
+            ConnectorResult(true, "Test message sent to $recipient")
+        } else {
+            ConnectorResult(
+                false,
+                null,
+                "Message was not accepted. Check the instance is linked to WhatsApp Web, " +
+                    "the API key is correct, and the number includes its country code.",
+            )
+        }
+    }
+
     override suspend fun testConnection(): ConnectorResult {
         val prefs = preferencesRepository.preferences.first()
         val baseUrl = prefs.evolutionApiBaseUrl
