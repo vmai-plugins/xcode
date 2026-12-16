@@ -95,6 +95,19 @@ interface Connector {
     /** Tests the connector's credentials and endpoint. */
     suspend fun testConnection(): ConnectorResult
 
+    /** Extra actions this connector offers, e.g. sending a real test message. */
+    fun supportedActions(): List<ConnectorAction> = emptyList()
+
+    /**
+     * Runs [action]. [ConnectorResult] reports success or the reason it failed.
+     *
+     * The default returns a failure rather than throwing or silently doing nothing:
+     * a caller that reaches here asked for something the connector never advertised,
+     * which is a programming error worth surfacing.
+     */
+    suspend fun performAction(action: ConnectorAction): ConnectorResult =
+        ConnectorResult(false, null, "$action is not supported by this connector")
+
     /** Configures the connector from user-supplied key-value settings. */
     suspend fun configure(settings: Map<String, String>): ConnectorResult
 
