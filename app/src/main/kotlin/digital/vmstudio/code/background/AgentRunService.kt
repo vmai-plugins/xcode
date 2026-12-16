@@ -129,8 +129,14 @@ class AgentRunService : Service() {
      * A WhatsApp failure is logged and dropped: the Android notification already
      * told the user, and a run that finished must not be reported as failed because
      * the side channel was down.
+     *
+     * Launched into [scope] rather than called inline: a WhatsApp send is an HTTP
+     * round-trip, and [pollLoop] must not be held for its duration. Polls are 20
+     * seconds apart precisely so a slow server does not pile them up, and an
+     * inline send would make that interval hostage to `wa.vmstudio.digital`'s
+     * response time — a hung Evolution API would stall run detection entirely.
      */
-    private suspend fun announce(finished: List<BackgroundRun>, blocked: List<BackgroundRun>) {
+    private fun announce(finished: List<BackgroundRun>, blocked: List<BackgroundRun>) {
         finished.forEach { run ->
             notifications.notifyFinished(run)
             announceOnWhatsApp(
