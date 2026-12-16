@@ -9,8 +9,10 @@ import android.os.IBinder
 import androidx.core.app.ServiceCompat
 import dagger.hilt.android.AndroidEntryPoint
 import digital.vmstudio.code.core.ai.background.AgentRunWatcher
+import digital.vmstudio.code.core.ai.background.BackgroundRun
 import digital.vmstudio.code.core.common.log.LogCategory
 import digital.vmstudio.code.core.common.log.VmLog
+import digital.vmstudio.code.core.connectors.whatsapp.WhatsAppNotifier
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
