@@ -5,6 +5,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import digital.vmstudio.code.core.common.result.VmResult
+import digital.vmstudio.code.core.git.AndroidProjectKind
+import digital.vmstudio.code.core.git.androidProjectKind
+import digital.vmstudio.code.core.git.isApkWorkflow
 import digital.vmstudio.code.core.git.GitHubAuthCoordinator
 import digital.vmstudio.code.core.git.GitHubConnectionDiagnostics
 import digital.vmstudio.code.core.git.GitHubDeviceAuth
@@ -52,8 +55,8 @@ data class GitHubSettingsUiState(
     val deviceAuth: GitHubDeviceAuth? = null,
     val isPollingDeviceAuth: Boolean = false,
     val selectedRepo: GitHubRepo? = null,
-    /** True only when the repository root contains the Gradle wrapper/build files used by the generated APK workflow. */
-    val isAndroidProject: Boolean? = null,
+    val androidKind: AndroidProjectKind? = null,
+    val apkWorkflows: Set<String> = emptySet(),
     val workflows: List<GitHubWorkflow> = emptyList(),
     val dispatchableWorkflows: Set<String> = emptySet(),
     val repositoriesIncomplete: Boolean = false,
@@ -113,7 +116,8 @@ class GitHubSettingsViewModel @Inject constructor(
                         workflowRuns = emptyList(),
                         selectedRunJobs = emptyList(),
                         selectedRunId = null,
-                        isAndroidProject = null,
+                        androidKind = null,
+                        apkWorkflows = emptySet(),
                         isLoadingActions = false,
                         actionsMessage = null,
                     ) else updated
@@ -134,7 +138,8 @@ class GitHubSettingsViewModel @Inject constructor(
                 workflows = emptyList(),
                 dispatchableWorkflows = emptySet(),
                 workflowRuns = emptyList(),
-                isAndroidProject = null,
+                androidKind = null,
+                apkWorkflows = emptySet(),
             )
         }
         loadActionsForRepo(repo.fullName)
@@ -165,22 +170,33 @@ class GitHubSettingsViewModel @Inject constructor(
                     emptyList()
                 }
             }
-            val isAndroidProject = when (treeResult) {
-                is VmResult.Failure -> null
-                is VmResult.Success -> treeResult.value.let { tree ->
-                    digital.vmstudio.code.core.git.supportsAndroidBuild(tree.filter { it.type == "blob" }.map { it.path })
+            val kind = when (treeResult) {
+                is VmResult.Failure -> {
+                    failures += treeResult.error.summary
+                    null
                 }
+                is VmResult.Success -> androidProjectKind(treeResult.value.filter { it.type == "blob" }.map { it.path })
             }
 
-            val dispatchable = coroutineScope {
+            val sources = coroutineScope {
                 workflows.filter { it.state.equals("active", ignoreCase = true) }.chunked(4).flatMap { batch ->
                     batch.map { workflow ->
                         async {
-                            val file = github.getFileContent(repoFullName, workflow.path, repo?.defaultBranch?.ifBlank { null })
-                            workflow.path.takeIf { file is VmResult.Success && digital.vmstudio.code.core.git.canDispatchWithoutInputs(file.value) }
+                            workflow.path to github.getFileContent(repoFullName, workflow.path, repo?.defaultBranch?.ifBlank { null })
                         }
-                    }.awaitAll().filterNotNull()
-                }.toSet()
+                    }.awaitAll()
+                }
+            }
+            val dispatchable = mutableSetOf<String>()
+            val apkWorkflows = mutableSetOf<String>()
+            for ((path, file) in sources) {
+                when (file) {
+                    is VmResult.Failure -> failures += file.error.summary
+                    is VmResult.Success -> if (digital.vmstudio.code.core.git.canDispatchWithoutInputs(file.value)) {
+                        dispatchable += path
+                        if (isApkWorkflow(file.value)) apkWorkflows += path
+                    }
+                }
             }
 
             _uiState.update {
@@ -190,7 +206,8 @@ class GitHubSettingsViewModel @Inject constructor(
                     workflows = workflows,
                     dispatchableWorkflows = dispatchable,
                     workflowRuns = runs,
-                    isAndroidProject = isAndroidProject,
+                    androidKind = kind,
+                    apkWorkflows = apkWorkflows,
                     actionsMessage = failures.distinct().joinToString(" • ").takeIf { msg -> msg.isNotBlank() },
                 )
             }
@@ -210,9 +227,7 @@ class GitHubSettingsViewModel @Inject constructor(
         }
         val current = _uiState.value
         val verifiedNames = current.dispatchableWorkflows.map { it.substringAfterLast('/') }
-        val effectiveWorkflow = workflowFileName ?: verifiedNames.firstOrNull {
-            it.lowercase() in setOf("build.yml", "android.yml", "build.yaml", "android.yaml")
-        }
+        val effectiveWorkflow = workflowFileName ?: current.apkWorkflows.singleOrNull()?.substringAfterLast('/')
         if (current.selectedRepo?.fullName != targetRepo || effectiveWorkflow == null || effectiveWorkflow !in verifiedNames) {
             onTriggered(false, "Refresh this repository and select a workflow verified for manual runs.")
             return
@@ -278,13 +293,13 @@ class GitHubSettingsViewModel @Inject constructor(
             val repo = _uiState.value.repositories.firstOrNull { it.fullName == repoFullName }
             val branch = repo?.defaultBranch?.ifBlank { "main" } ?: "main"
             val tree = github.getRepositoryTree(repoFullName, branch)
-            val isAndroidProject = (tree as? VmResult.Success)?.value?.let { files ->
-                digital.vmstudio.code.core.git.supportsAndroidBuild(files.filter { it.type == "blob" }.map { it.path })
-            } == true
-            if (!isAndroidProject) {
+            val kind = (tree as? VmResult.Success)?.value?.let { files ->
+                androidProjectKind(files.filter { it.type == "blob" }.map { it.path })
+            }
+            if (kind != AndroidProjectKind.ROOT_GRADLE) {
                 val reason = (tree as? VmResult.Failure)?.error?.summary
-                    ?: "This repository has no root Gradle wrapper/build files. Android APK workflows only work in Android/Gradle repositories."
-                _uiState.update { it.copy(isLoadingActions = false, isAndroidProject = false, actionsMessage = reason) }
+                    ?: "The default Gradle template needs a root wrapper. Flutter apps need a Flutter workflow."
+                _uiState.update { it.copy(isLoadingActions = false, actionsMessage = reason) }
                 onResult(false, reason)
                 return@launch
             }
@@ -384,6 +399,8 @@ class GitHubSettingsViewModel @Inject constructor(
                 selectedRepo = null,
                 workflows = emptyList(),
                 dispatchableWorkflows = emptySet(),
+                androidKind = null,
+                apkWorkflows = emptySet(),
                 workflowRuns = emptyList(),
                 selectedRunJobs = emptyList(),
                 selectedRunId = null,

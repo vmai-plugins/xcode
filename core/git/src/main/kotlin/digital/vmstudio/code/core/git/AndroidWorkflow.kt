@@ -48,18 +48,33 @@ private fun hasManualDispatchKey(mapping: String): Boolean {
     return key.containsMatchIn(mapping.substring(entryStart, mapping.lastIndex))
 }
 
-fun supportsAndroidBuild(paths: Collection<String>): Boolean =
-    "gradlew" in paths && paths.any { it == "settings.gradle" || it == "settings.gradle.kts" ||
-        it == "build.gradle" || it == "build.gradle.kts" } &&
-        paths.any { it == "src/main/AndroidManifest.xml" || it.endsWith("/src/main/AndroidManifest.xml") }
+enum class AndroidProjectKind { ROOT_GRADLE, FLUTTER, NONE }
+
+fun androidProjectKind(paths: Collection<String>): AndroidProjectKind {
+    val files = paths.toHashSet()
+    fun hasGradleFile(stem: String) = "$stem.gradle" in files || "$stem.gradle.kts" in files
+    // Flutter regenerates its Android wrapper. The wrapper script need not be tracked.
+    if ("pubspec.yaml" in files && "lib/main.dart" in files &&
+        "android/app/src/main/AndroidManifest.xml" in files && hasGradleFile("android/app/build")
+    ) return AndroidProjectKind.FLUTTER
+    if ("gradlew" in files && (hasGradleFile("settings") || hasGradleFile("build")) &&
+        files.any { it == "src/main/AndroidManifest.xml" || it.endsWith("/src/main/AndroidManifest.xml") }
+    ) return AndroidProjectKind.ROOT_GRADLE
+    return AndroidProjectKind.NONE
+}
+
+fun supportsAndroidBuild(paths: Collection<String>): Boolean = androidProjectKind(paths) != AndroidProjectKind.NONE
 
 fun canDispatchWithoutInputs(source: String): Boolean =
     declaresManualDispatch(source) &&
         !Regex("""(?i)\brequired["']?\s*:\s*["']?true\b""").containsMatchIn(source.substringBefore("\njobs:"))
 
 fun isApkWorkflow(source: String): Boolean {
-    val jobs = source.lineSequence().map { it.substringBefore('#') }.joinToString("\n")
-    return canDispatchWithoutInputs(source) &&
-        Regex("""(?i)\b(?:assemble\w*|build)\b""").containsMatchIn(jobs) &&
-        (jobs.contains(".apk", true) || jobs.contains("outputs/apk", true))
+    if (!canDispatchWithoutInputs(source)) return false
+    val jobs = source.lineSequence().map { it.substringBefore('#') }
+        .dropWhile { !it.trimEnd().matches(Regex("""^['"]?jobs['"]?\s*:.*""")) }
+        .joinToString("\n")
+    val flutter = Regex("""(?i)\bflutter\s+build\s+apk\b""").containsMatchIn(jobs)
+    val gradle = Regex("""(?i)\bgradlew?(?:\.bat)?\s+[^\n]*\b(?:assemble\w*|build)\b""").containsMatchIn(jobs)
+    return flutter || (gradle && (jobs.contains(".apk", true) || jobs.contains("outputs/apk", true)))
 }

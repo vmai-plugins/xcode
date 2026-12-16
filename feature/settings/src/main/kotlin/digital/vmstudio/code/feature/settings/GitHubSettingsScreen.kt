@@ -2,6 +2,7 @@ package digital.vmstudio.code.feature.settings
 
 import android.content.Intent
 import android.net.Uri
+import digital.vmstudio.code.core.git.AndroidProjectKind
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -166,31 +167,44 @@ fun GitHubSettingsScreen(
         val androidTarget = state.selectedRepo
         if (state.hasToken && androidTarget != null) {
             item {
-                val workflow = state.workflows.firstOrNull {
-                    it.path in state.dispatchableWorkflows &&
-                        it.path.substringAfterLast('/').lowercase() in setOf("build.yml", "android.yml", "build.yaml", "android.yaml")
+                val workflow = state.workflows.singleOrNull { it.path in state.apkWorkflows }
+                val latest = workflow?.let { target ->
+                    state.workflowRuns.firstOrNull {
+                        it.workflowId == target.id && it.headBranch == androidTarget.defaultBranch
+                    }
                 }
-                val canBuild = !state.isLoading && !state.isLoadingActions &&
-                    state.isAndroidProject == true && workflow != null
+                val canBuild = !state.isLoading && !state.isLoadingActions && workflow != null
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = MaterialTheme.colorScheme.surfaceContainer,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Android build", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            if (state.androidKind == AndroidProjectKind.FLUTTER) "Flutter · Android APK" else "Android APK",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
                         Text(
                             when {
                                 state.isLoadingActions -> "Checking repository…"
-                                state.isAndroidProject == null -> "Android build could not be verified."
-                                state.isAndroidProject == false -> "No Android build detected."
-                                workflow == null -> "Android project detected. No manual Android workflow verified."
-                                else -> "${workflow.name} · ${androidTarget.defaultBranch}"
+                                workflow != null -> "${workflow.name} · ${androidTarget.defaultBranch}"
+                                state.apkWorkflows.size > 1 -> "Choose an APK workflow below."
+                                state.androidKind == null -> "Could not verify build files. Refresh to try again."
+                                state.androidKind == AndroidProjectKind.NONE -> "No Android app or manual APK workflow recognized."
+                                else -> "Android app found. No verified APK workflow can run without inputs."
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        if (workflow != null && state.isAndroidProject == true) {
+                        if (latest != null && !state.isLoadingActions) {
+                            Text(
+                                "Latest run #${latest.runNumber} · ${latest.conclusion ?: latest.status.replace('_', ' ')}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (latest.conclusion == "failure") MaterialTheme.colorScheme.error
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (workflow != null) {
                             Button(
                                 enabled = canBuild,
                                 modifier = Modifier.fillMaxWidth(),
@@ -201,7 +215,7 @@ fun GitHubSettingsScreen(
                                         branch = androidTarget.defaultBranch,
                                     ) { _, message -> Toast.makeText(context, message, Toast.LENGTH_LONG).show() }
                                 },
-                            ) { Text(if (state.isLoading) "Dispatching…" else "Run Android workflow") }
+                            ) { Text(if (state.isLoading) "Dispatching…" else "Build APK") }
                         }
                     }
                 }
@@ -305,7 +319,7 @@ fun GitHubSettingsScreen(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
-                                    if (state.isAndroidProject == true) Surface(
+                                    if (state.androidKind == AndroidProjectKind.ROOT_GRADLE) Surface(
                                         shape = RoundedCornerShape(8.dp),
                                         color = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier
@@ -330,10 +344,10 @@ fun GitHubSettingsScreen(
                                         }
                                     } else {
                                         Text(
-                                            text = if (state.isAndroidProject == false) {
-                                                "No Android Gradle wrapper found at the repository root. Use a workflow for this repository's language/build system."
-                                            } else {
-                                                "Could not verify Android build files. Check repository access and refresh."
+                                            text = when (state.androidKind) {
+                                                AndroidProjectKind.FLUTTER -> "Add a Flutter workflow with workflow_dispatch and flutter build apk."
+                                                AndroidProjectKind.NONE -> "Configure a workflow for this project’s build system."
+                                                else -> "Could not verify Android build files. Check repository access and refresh."
                                             },
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -372,7 +386,7 @@ fun GitHubSettingsScreen(
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
                                         }
-                                        if (wf.path in state.dispatchableWorkflows) Surface(
+                                        if (wf.path in state.dispatchableWorkflows && state.apkWorkflows.singleOrNull() != wf.path) Surface(
                                             shape = RoundedCornerShape(6.dp),
                                             color = MaterialTheme.colorScheme.primaryContainer,
                                             modifier = Modifier
@@ -387,7 +401,7 @@ fun GitHubSettingsScreen(
                                                 },
                                         ) {
                                             Text(
-                                                "Run",
+                                                if (wf.path in state.apkWorkflows) "Build APK" else "Run",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 fontWeight = FontWeight.Bold,
                                                 color = MaterialTheme.colorScheme.onPrimaryContainer,

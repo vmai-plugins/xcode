@@ -95,6 +95,7 @@ data class GitHubWorkflowRun(
     val htmlUrl: String,
     val createdAt: String,
     val updatedAt: String,
+    val workflowId: Long? = null,
 )
 
 data class GitHubWorkflowJob(
@@ -869,6 +870,7 @@ class GitHubRepositoryClient @Inject constructor(
                                     htmlUrl = item.optString("html_url", ""),
                                     createdAt = item.optString("created_at", ""),
                                     updatedAt = item.optString("updated_at", ""),
+                                    workflowId = item.optLong("workflow_id").takeIf { it > 0 },
                                 ),
                             )
                         }
@@ -1036,10 +1038,10 @@ class GitHubRepositoryClient @Inject constructor(
             is VmResult.Failure -> return result
             is VmResult.Success -> result.value
         }
-        if (!supportsAndroidBuild(tree.filter { it.type == "blob" }.map { it.path })) {
+        if (androidProjectKind(tree.filter { it.type == "blob" }.map { it.path }) != AndroidProjectKind.ROOT_GRADLE) {
             return VmResult.Failure(
                 VmError.Validation(
-                    summary = "This repository is not an Android/Gradle project",
+                    summary = "The default workflow requires a root Gradle wrapper",
                     suggestedAction = "Select a repository with a root Gradle wrapper and build files, or configure a workflow for this repository's language.",
                 ),
             )
