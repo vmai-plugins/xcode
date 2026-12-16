@@ -71,6 +71,7 @@ class AgentTurnExecutor @Inject constructor(
     private val providers: AiProviderRegistry,
     private val conversations: AgentConversationRepository,
     private val tasks: AgentTaskRepository,
+    private val projectMemory: digital.vmstudio.code.core.ai.background.ProjectMemory,
     private val attachmentStager: AttachmentStager,
     private val gitService: GitService,
     private val remoteFileSystem: RemoteFileSystem,
@@ -116,6 +117,12 @@ class AgentTurnExecutor @Inject constructor(
         try {
             val stored = conversations.get(conversationId)
             val workspace = GitHubPaths.parseWorkspacePath(workDir)
+            if (stored?.workspaceBranch != null && request.workspaceBranch != null &&
+                stored.workspaceBranch != request.workspaceBranch
+            ) {
+                handle.emitEvent(AgentEvent.Failed(VmError.Validation("This chat changed branches. Reopen the project before continuing.")))
+                return
+            }
             val branch = stored?.workspaceBranch ?: request.workspaceBranch
             if (stored != null && (stored.serverId.orEmpty() != server || stored.workingDirectory.orEmpty() != workDir)) {
                 handle.emitEvent(AgentEvent.Failed(VmError.Validation("The saved chat workspace changed. Start a new chat for this target.")))
@@ -185,7 +192,8 @@ class AgentTurnExecutor @Inject constructor(
             if (request.permissionMode != AgentPermissionMode.PLAN &&
                 !request.activeAntigravitySessionId.isNullOrBlank() && server.isNotBlank()
             ) {
-                val runtimeContext = buildRuntimeContextPrompt(server, workDir, agentToolsEnabled = true)
+                val runtimeContext = buildRuntimeContextPrompt(server, workDir, agentToolsEnabled = true) +
+                    projectMemory.contextFor(server, workDir, branch)
                 executeAntigravityTurn(
                     handle,
                     request.copy(resolvedPrompt = "$runtimeContext\n\n${request.resolvedPrompt}"),
@@ -314,8 +322,10 @@ class AgentTurnExecutor @Inject constructor(
                 handle.emitEvent(AgentEvent.Diagnostic("Mentioned Context: $elements", isStderr = false))
             }
 
+            val memory = projectMemory.contextFor(server, workDir, branch)
             val fullPrompt = buildString {
                 append(resolvedPrompt)
+                append(memory)
                 if (isWebSearchRequested) {
                     append("\n\n[Web Search & Grounding Directive]\n")
                     append("The user requested live web research for this query. Perform real-time web searches and use web_fetch to consult authoritative online documentation, official references, and up-to-date resources before answering.\n")

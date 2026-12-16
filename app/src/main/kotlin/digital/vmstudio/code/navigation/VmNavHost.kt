@@ -113,6 +113,10 @@ fun VmNavHost(
                 isOnline = isOnline,
                 onNavigateBack = { navController.popBackStack() },
                 onOpenTimeline = { target -> navController.navigate(VmDestination.RunTimeline.routeFor(target)) },
+                onNewChat = { navController.navigate(VmDestination.NewChat.route) },
+                onOpenChat = { id, recover ->
+                    navController.navigate(VmDestination.AgentConversation.routeFor(id, recover = recover))
+                },
             )
         }
 
@@ -250,10 +254,10 @@ fun VmNavHost(
 
         composable(
             route = VmDestination.PersonalDrive.route,
-            arguments = listOf(navArgument(ARG_PERSONAL_DRIVE) {
-                type = NavType.BoolType
-                defaultValue = true
-            }),
+            arguments = listOf(
+                navArgument("collection") { type = NavType.StringType },
+                navArgument(ARG_PERSONAL_DRIVE) { type = NavType.BoolType; defaultValue = true },
+            ),
         ) {
             DriveFilesScreen(
                 onOpenMenu = onOpenMenu,
@@ -402,6 +406,7 @@ fun VmNavHost(
                 navArgument(VmDestination.AgentConversation.ARG_CONVERSATION_ID) {
                     type = NavType.StringType
                 },
+                navArgument("recover") { type = NavType.BoolType; defaultValue = false },
                 navArgument(VmDestination.AgentConversation.ARG_SHOW_RUN) {
                     type = NavType.BoolType
                     defaultValue = false
@@ -546,14 +551,14 @@ fun VmNavHost(
             digital.vmstudio.code.feature.connectors.ConnectorDetailScreen(
                 connectorId = connectorId,
                 onNavigateBack = { navController.popBackStack() },
+                onBrowseGoogle = { collection ->
+                    navController.navigate(VmDestination.PersonalDrive.open(collection))
+                },
                 onOpenWorkspace = {
-                    val destination = if (connectorId == "github") VmDestination.GitHubSettings
-                    else VmDestination.PersonalDrive
+                    val destination = VmDestination.GitHubSettings
                     if (navController.previousBackStackEntry?.destination?.route == destination.route) {
                         navController.popBackStack()
-                    } else {
-                        navController.navigate(destination.route)
-                    }
+                    } else navController.navigate(destination.route)
                 },
             )
         }
@@ -609,6 +614,7 @@ private fun AgentChat(
         },
         onAddNewProject = { navController.navigate(VmDestination.ProjectAdd.routeFor()) },
         onOpenChatHistory = { navController.navigate(VmDestination.Chats.route) },
+        onOpenDashboard = { navController.navigate(VmDestination.RunInbox.route) },
         onOpenBrowser = { url -> navController.navigate(VmDestination.Browser.routeFor(url)) },
     )
 }

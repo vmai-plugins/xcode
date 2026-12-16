@@ -20,6 +20,13 @@ The first patch addresses 01–05 with staged imports, one binary-safe Git tree 
 - [ ] **19–20** Register the Android package and signing SHA-1 in Google Cloud for each build variant. Authorize Drive and Sheets on a phone, list a second page and switch accounts during a read. Browser sign-in remains a separate fallback.
 - [ ] **21–22** Test two repositories named site, an email address, an inaccessible tree and a successful retry of a failed tool. Confirm the old error stays in history without a persistent Auto-Fix chip.
 
+### Dashboard and Google Workspace device checks
+
+- [ ] Run two chats, switch projects, then stop one. Verify the other keeps its VPS, folder and branch. Confirm recovery opens an unsent plan.
+- [ ] Save and clear project notes. Verify a different folder or branch does not receive them.
+- [ ] Cancel Google consent, retry, switch accounts during search and disconnect during preview. Verify old results disappear.
+- [ ] Open each Drive filter, search, paginate, navigate into a folder, create a test sheet and save CSV and TXT using the Android document picker.
+
 ### P0 · Protect user files and intent first
 
 - [ ] **01 · Cloning can erase a different project or unsynced work.** The phone destination drops the owner. Both `alpha/site` and `beta/site` target `projects/site`. The importer deletes the destination before replacement and accepts zero extracted files. Use an owner-aware, unique destination, check existing markers and pending edits, validate staging and metadata, and retain the previous copy until registration succeeds. **Check** two owners, a dirty repeat clone, an empty archive and failed promotion. The original files must survive each case. [GitHubSettingsViewModel L440](https://github.com/vmai-plugins/xcode/blob/3f2823e556c54c4b21af9714bd4b8337a81eba4f/feature/settings/src/main/kotlin/digital/vmstudio/code/feature/settings/GitHubSettingsViewModel.kt#L440) [GitHubRepositoryClient L1098](https://github.com/vmai-plugins/xcode/blob/3f2823e556c54c4b21af9714bd4b8337a81eba4f/core/git/src/main/kotlin/digital/vmstudio/code/core/git/GitHubRepositoryClient.kt#L1098) [GitHubRepositoryClient L1137](https://github.com/vmai-plugins/xcode/blob/3f2823e556c54c4b21af9714bd4b8337a81eba4f/core/git/src/main/kotlin/digital/vmstudio/code/core/git/GitHubRepositoryClient.kt#L1137)

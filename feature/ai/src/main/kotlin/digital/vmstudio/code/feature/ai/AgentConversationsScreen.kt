@@ -116,6 +116,9 @@ fun AgentConversationsScreen(
                     }
                 },
                 actions = {
+                    androidx.compose.material3.TextButton(onClick = onOpenRunInbox) {
+                        Text(if (runningCount > 0) "Agents · $runningCount" else "Agents")
+                    }
                     Box {
                         IconButton(onClick = { showWorkspaceMenu = true }) {
                             Icon(Icons.Default.MoreVert, contentDescription = "Workspace options")
@@ -126,7 +129,6 @@ fun AgentConversationsScreen(
                                 "Targets" to onOpenServers,
                                 "Connectors" to onOpenConnectors,
                                 "Settings" to onOpenSettings,
-                                "Run inbox" to onOpenRunInbox,
                                 "Run history" to onOpenTasks,
                                 "Sync chats" to viewModel::syncWithHub,
                             ).forEach { (label, action) ->

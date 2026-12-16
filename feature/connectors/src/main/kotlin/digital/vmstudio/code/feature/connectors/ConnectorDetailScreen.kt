@@ -54,6 +54,7 @@ fun ConnectorDetailScreen(
     connectorId: String,
     onNavigateBack: () -> Unit,
     onOpenWorkspace: () -> Unit = {},
+    onBrowseGoogle: (String) -> Unit = { onOpenWorkspace() },
     modifier: Modifier = Modifier,
     viewModel: ConnectorDetailViewModel = hiltViewModel(),
 ) {
@@ -71,6 +72,7 @@ fun ConnectorDetailScreen(
             state = state,
             onNavigateBack = onNavigateBack,
             onOpenWorkspace = onOpenWorkspace,
+            onBrowseGoogle = onBrowseGoogle,
             viewModel = viewModel,
             modifier = modifier,
         )

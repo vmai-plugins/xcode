@@ -258,6 +258,7 @@ class AgentChatViewModel @Inject constructor(
     private val xServerClusterClient: XServerClusterClient,
     private val executionCoordinator: AgentExecutionCoordinator,
     private val turnExecutor: AgentTurnExecutor,
+    internal val projectMemory: digital.vmstudio.code.core.ai.background.ProjectMemory,
     private val apkInstaller: digital.vmstudio.code.core.update.ApkInstaller,
     private val antigravityRemoteBridge: digital.vmstudio.code.core.ai.antigravity.AntigravityRemoteBridge,
     @digital.vmstudio.code.core.common.dispatcher.ApplicationScope private val applicationScope: kotlinx.coroutines.CoroutineScope,
@@ -274,7 +275,10 @@ class AgentChatViewModel @Inject constructor(
      * it; decoding again turned "+" into spaces and crashed on a "%".
      */
     private val projectPath: String? = savedStateHandle.get<String>(ARG_PATH)
-    private val initialPrompt: String? = savedStateHandle[ARG_INITIAL_PROMPT]
+    private val initialPrompt: String? = if (savedStateHandle.get<Boolean>("recover") == true) {
+        "/plan Review the last unfinished task in this conversation. Check the workspace and current changes, " +
+            "identify what succeeded and what is still uncertain, then propose the next safe step. Do not repeat completed actions."
+    } else savedStateHandle[ARG_INITIAL_PROMPT]
 
     private val _uiState = MutableStateFlow(AgentChatUiState(serverId = serverId, initialPrompt = initialPrompt, isRestoringWorkspace = existingConversationId != null))
     val uiState: StateFlow<AgentChatUiState> = _uiState.asStateFlow()
@@ -784,7 +788,7 @@ class AgentChatViewModel @Inject constructor(
                     return@launch
                 }
                 if (isShowingWorkspace(runWorkspace)) append(TranscriptItem.UserPrompt(nextId(), promptText))
-                var prompt = instruction.prompt
+                var prompt = instruction.prompt + projectMemory.contextFor(server, directory, branch)
                 if (attachments.isNotEmpty()) {
                     when (val staged = attachmentStager.stage(server, directory, attachments)) {
                         is VmResult.Failure -> {

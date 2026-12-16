@@ -30,7 +30,9 @@ sealed class VmDestination(val route: String) {
      */
     data object Files : VmDestination("files")
     data object DeviceFiles : VmDestination("files/device")
-    data object PersonalDrive : VmDestination("files/personal")
+    data object PersonalDrive : VmDestination("files/personal/{collection}") {
+        fun open(collection: String) = "files/personal/$collection"
+    }
 
     data object Settings : VmDestination("settings")
 
@@ -80,9 +82,13 @@ sealed class VmDestination(val route: String) {
         companion object {
             const val ARG_CONVERSATION_ID = "conversationId"
             const val ARG_SHOW_RUN = "showRun"
-            const val ROUTE_PATTERN = "agent/conversations/{$ARG_CONVERSATION_ID}?$ARG_SHOW_RUN={$ARG_SHOW_RUN}"
-            fun routeFor(conversationId: String, showRun: Boolean = false) =
-                "agent/conversations/$conversationId" + if (showRun) "?$ARG_SHOW_RUN=true" else ""
+            const val ROUTE_PATTERN = "agent/conversations/{$ARG_CONVERSATION_ID}?$ARG_SHOW_RUN={$ARG_SHOW_RUN}&recover={recover}"
+            fun routeFor(conversationId: String, showRun: Boolean = false, recover: Boolean = false) =
+                "agent/conversations/$conversationId" + when {
+                    recover -> "?recover=true"
+                    showRun -> "?$ARG_SHOW_RUN=true"
+                    else -> ""
+                }
         }
     }
 

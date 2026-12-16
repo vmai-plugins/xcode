@@ -2,6 +2,16 @@ package digital.vmstudio.code.feature.files
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.ContentResolver
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.text.style.TextOverflow
+import digital.vmstudio.code.core.connectors.drive.DriveCollection
+import digital.vmstudio.code.core.connectors.drive.GoogleDriveFile
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import android.net.Uri
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -65,9 +75,16 @@ fun DriveFilesScreen(
     viewModel: DriveFilesViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
+    fun openGoogle(file: DriveFileRow) {
+        val url = Uri.parse("https://drive.google.com/open").buildUpon()
+            .appendQueryParameter("id", file.id).build()
+        try { context.startActivity(Intent(Intent.ACTION_VIEW, url)) }
+        catch (_: ActivityNotFoundException) { viewModel.showMessage("No app can open this Drive file.") }
+    }
+    BackHandler(enabled = viewModel.canGoUp) { viewModel.goUp() }
     Scaffold(topBar = {
         TopAppBar(
-            title = { Text("Drive Files") },
+            title = { Text("Drive") },
             navigationIcon = {
                 IconButton(onClick = onNavigateBack ?: onOpenMenu) {
                     if (onNavigateBack == null) Icon(Icons.Default.Menu, "Menu")
@@ -78,35 +95,34 @@ fun DriveFilesScreen(
         )
     }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(viewModel.personal, { viewModel.selectSource(personal = true) }, { Text("My Drive") })
-                FilterChip(!viewModel.personal, { viewModel.selectSource(personal = false) }, { Text("X-Brain Drive") })
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(viewModel.personal, { viewModel.selectSource(true) }, { Text("Google") })
+                FilterChip(!viewModel.personal, { viewModel.selectSource(false) }, { Text("X-Brain Drive") })
+                if (viewModel.personal) TextButton(onClick = onConnectDrive) { Text("Account") }
+                else if (!viewModel.hubSignedIn || viewModel.hubNeedsSignIn) TextButton(onClick = onSignInToHub) { Text("Sign in") }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (viewModel.personal) DriveActions(viewModel, ::openGoogle)
+            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 if (viewModel.canGoUp) TextButton(onClick = viewModel::goUp) { Text("Up") }
+                Text(viewModel.folderName, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
                 TextButton(onClick = viewModel::refresh) { Text("Refresh") }
-                if (viewModel.personal) TextButton(onClick = onConnectDrive) { Text("Google account") }
-                else if (!viewModel.hubSignedIn || viewModel.hubNeedsSignIn) TextButton(onClick = onSignInToHub) { Text("Sign in to X-Brain") }
+                if (viewModel.canCreate) TextButton(onClick = viewModel::startCreate) { Text("+ New") }
             }
-            Text(viewModel.folderName, style = MaterialTheme.typography.titleMedium)
             if (viewModel.loading) CircularProgressIndicator(Modifier.padding(16.dp))
             viewModel.message?.let { Text(it, modifier = Modifier.padding(vertical = 8.dp)) }
             if (!viewModel.loading && viewModel.message == null && viewModel.files.isEmpty()) {
-                Text("No files in this folder.", modifier = Modifier.padding(vertical = 8.dp))
+                Text(if (viewModel.search.isBlank()) "No files here yet." else "No matching files.", modifier = Modifier.padding(vertical = 8.dp))
             }
             LazyColumn(contentPadding = PaddingValues(bottom = 20.dp)) {
                 items(viewModel.files, key = { it.id }) { file ->
                     Column(Modifier.fillMaxWidth().clickable {
                         if (file.folder) viewModel.openFolder(file)
-                        else {
-                            val url = Uri.parse("https://drive.google.com/open").buildUpon()
-                                .appendQueryParameter("id", file.id).build()
-                            try { context.startActivity(Intent(Intent.ACTION_VIEW, url)) }
-                            catch (_: ActivityNotFoundException) { viewModel.showMessage("No app can open this Drive file.") }
-                        }
+                        else if (file.canPreview) viewModel.preview(file)
+                        else openGoogle(file)
                     }.padding(vertical = 12.dp)) {
                         Text(file.name, style = MaterialTheme.typography.bodyLarge)
-                        Text(if (file.folder) "Folder" else "Open in Google Drive", style = MaterialTheme.typography.bodySmall)
+                        Text(file.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 if (viewModel.hasMore && !viewModel.loading) {
@@ -117,7 +133,15 @@ fun DriveFilesScreen(
     }
 }
 
-data class DriveFileRow(val id: String, val name: String, val folder: Boolean)
+data class DriveFileRow(val id: String, val name: String, val folder: Boolean, val google: GoogleDriveFile? = null) {
+    val canPreview get() = google?.let { it.isDoc || it.isSheet } == true
+    val subtitle get() = listOfNotNull(when {
+        folder -> "Folder"
+        google?.isSheet == true -> "Google Sheets"
+        google?.isDoc == true -> "Google Docs"
+        else -> "Open in Drive"
+    }, google?.modifiedTime?.take(10)).joinToString("  ·  ")
+}
 
 @HiltViewModel
 class DriveFilesViewModel @Inject constructor(
@@ -141,7 +165,29 @@ class DriveFilesViewModel @Inject constructor(
     var message by mutableStateOf<String?>(null)
         private set
     private var folders by mutableStateOf(emptyList<DriveFileRow>())
-    val folderName get() = folders.lastOrNull()?.name ?: if (personal) "My Drive" else "X-Brain Drive"
+    var collection by mutableStateOf(DriveCollection.entries.firstOrNull {
+        startsInPersonalDrive && it.name == savedState.get<String>("collection")
+    } ?: DriveCollection.FILES)
+        private set
+    var search by mutableStateOf("")
+        private set
+    val folderName get() = folders.lastOrNull()?.name ?: if (personal) collection.title else "X-Brain Drive"
+    private var connected by mutableStateOf(false)
+    val canCreate get() = personal && connected && search.isBlank() &&
+        (canGoUp || collection == DriveCollection.FILES) && !creating
+    var createDialog by mutableStateOf(false)
+        private set
+    var creating by mutableStateOf(false)
+        private set
+    var selected by mutableStateOf<DriveFileRow?>(null)
+        private set
+    var content by mutableStateOf<String?>(null)
+        private set
+    var previewError by mutableStateOf<String?>(null)
+        private set
+    private var previewJob: Job? = null
+    private var createJob: Job? = null
+    private var pendingExport: String? = null
     val canGoUp get() = folders.isNotEmpty()
     private var nextPageToken by mutableStateOf<String?>(null)
     val hasMore get() = nextPageToken != null
@@ -164,7 +210,10 @@ class DriveFilesViewModel @Inject constructor(
                     } else {
                         previous?.first != credentials.first
                     }
+                    connected = credentials.second != null || credentials.third != null
                     if (previous == null || activeSourceChanged) {
+                        resetActions()
+                        search = ""
                         folders = emptyList()
                         refresh()
                     }
@@ -174,22 +223,120 @@ class DriveFilesViewModel @Inject constructor(
 
     fun selectSource(personal: Boolean) {
         if (this.personal == personal) return
+        resetActions()
         this.personal = personal
+        collection = DriveCollection.FILES
+        search = ""
         folders = emptyList()
         refresh()
     }
 
     fun openFolder(file: DriveFileRow) {
+        search = ""
         folders = folders + file
         refresh()
     }
 
     fun goUp() {
+        search = ""
         folders = folders.dropLast(1)
         refresh()
     }
 
     fun showMessage(text: String) { message = text }
+
+    fun choose(value: DriveCollection) {
+        collection = value
+        folders = emptyList()
+        search = ""
+        refresh()
+    }
+
+    fun updateSearch(value: String) {
+        search = value
+        load?.cancel()
+        files = emptyList()
+        nextPageToken = null
+        loading = true
+        message = null
+        load = viewModelScope.launch {
+            delay(350)
+            loadPage(null)
+        }
+    }
+
+    fun startCreate() { if (canCreate) createDialog = true }
+    fun closeCreate() { createDialog = false }
+
+    fun create(name: String, sheet: Boolean) {
+        if (!canCreate || name.isBlank() || !createDialog) return
+        closeCreate()
+        val parent = folders.lastOrNull()?.id
+        creating = true
+        createJob = viewModelScope.launch {
+            val response = tokens.withDriveAccess { drive.createItem(it, name, parent, sheet) }
+            ensureActive()
+            creating = false
+            when (response) {
+                is VmResult.Failure -> message = response.error.summary
+                is VmResult.Success -> {
+                    refresh()
+                    message = "Created " + response.value.name
+                }
+            }
+        }
+    }
+
+    private fun resetActions() {
+        closePreview()
+        closeCreate()
+        createJob?.cancel()
+        creating = false
+    }
+
+    fun closePreview() {
+        previewJob?.cancel()
+        selected = null
+        content = null
+        pendingExport = null
+        previewError = null
+    }
+
+    fun preview(file: DriveFileRow) {
+        val google = file.google ?: return
+        closePreview()
+        selected = file
+        previewJob = viewModelScope.launch {
+            val result = tokens.withDriveAccess { drive.exportGoogleDocOrSheet(it, file.id, google.mimeType) }
+            ensureActive()
+            when (result) {
+                is VmResult.Success -> content = result.value
+                is VmResult.Failure -> previewError = result.error.summary
+            }
+        }
+    }
+
+    fun prepareExport() { pendingExport = content }
+
+    fun export(uri: Uri?, resolver: ContentResolver) {
+        val data = pendingExport ?: return
+        pendingExport = null
+        if (uri == null) return
+        closePreview()
+        viewModelScope.launch {
+            message = withContext(Dispatchers.IO) {
+                try {
+                    val stream = resolver.openOutputStream(uri, "wt") ?: return@withContext "Could not open the selected file."
+                    stream.bufferedWriter().use { it.write(data) }
+                    "Export saved."
+                } catch (_: java.io.IOException) {
+                    "Could not save this export. Check available storage."
+                } catch (_: SecurityException) {
+                    "No access to the selected location."
+                }
+            }
+        }
+    }
 
     fun refresh() {
         load?.cancel()
@@ -210,8 +357,10 @@ class DriveFilesViewModel @Inject constructor(
         loading = true
         load = viewModelScope.launch {
             val result = if (personalSource) {
-                tokens.withDriveAccess { token -> drive.listFolderPage(token, id, pageToken) }.map { page ->
-                    page.files.map { DriveFileRow(it.id, it.name, it.isFolder) } to
+                val filter = collection
+                val term = search
+                tokens.withDriveAccess { token -> drive.browse(token, filter, id, term, pageToken) }.map { page ->
+                    page.files.map { DriveFileRow(it.id, it.name, it.isFolder, it) } to
                         page.nextPageToken?.takeUnless { it.isBlank() || it == pageToken }
                 }
             } else hub.listSharedDriveFiles(id, pageToken).map { page ->
@@ -221,8 +370,10 @@ class DriveFilesViewModel @Inject constructor(
             when (result) {
                 is VmResult.Success -> {
                     val (rows, continuation) = result.value
-                    files = (files + rows).distinctBy { it.id }
-                        .sortedWith(compareByDescending<DriveFileRow> { it.folder }.thenBy { it.name.lowercase() })
+                    val merged = (files + rows).distinctBy { it.id }
+                    files = if (personalSource) merged else merged.sortedWith(
+                        compareByDescending<DriveFileRow> { it.folder }.thenBy { it.name.lowercase() }
+                    )
                     nextPageToken = continuation
                     if (!personalSource) hubNeedsSignIn = false
                 }

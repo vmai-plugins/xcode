@@ -50,6 +50,7 @@ internal fun ProviderAccountScreen(
     state: ConnectorDetailUiState,
     onNavigateBack: () -> Unit,
     onOpenWorkspace: () -> Unit,
+    onBrowseGoogle: (String) -> Unit,
     viewModel: ConnectorDetailViewModel,
     modifier: Modifier = Modifier,
 ) {
@@ -81,6 +82,15 @@ internal fun ProviderAccountScreen(
         }
     }
     var confirmDisconnect by rememberSaveable { mutableStateOf(false) }
+    var requestedCollection by rememberSaveable { mutableStateOf<String?>(null) }
+    androidx.compose.runtime.LaunchedEffect(connected, authorizing, error) {
+        if (!isGitHub && !authorizing && connected && error == null) {
+            requestedCollection?.let { collection ->
+                requestedCollection = null
+                onBrowseGoogle(collection)
+            }
+        }
+    }
 
     Scaffold(
         modifier = modifier,
@@ -127,7 +137,7 @@ internal fun ProviderAccountScreen(
                                     authorizing -> "Signing in"
                                     verified -> "Access verified"
                                     connected -> "Signed in"
-                                    else -> "Connect your account"
+                                    else -> if (isGitHub) "Connect your account" else "Connect Google Drive"
                                 },
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
@@ -140,7 +150,7 @@ internal fun ProviderAccountScreen(
                     if (!connected && !authorizing) {
                         Text(
                             if (isGitHub) "Access your repositories, branches, and GitHub Actions."
-                            else "Browse My Drive and work with Google Sheets using your Google account.",
+                            else "Find project files, preview documents and save spreadsheets to your phone.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -166,7 +176,7 @@ internal fun ProviderAccountScreen(
                         }
                     } else if (connected) {
                         Button(
-                            onClick = onOpenWorkspace,
+                            onClick = { if (isGitHub) onOpenWorkspace() else onBrowseGoogle("FILES") },
                             enabled = !state.isConfiguring,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
@@ -182,7 +192,7 @@ internal fun ProviderAccountScreen(
                         }
                     } else {
                         Button(
-                            onClick = { if (isGitHub) viewModel.startOneClickOAuth(openBrowser) else connectGoogle() },
+                            onClick = { if (isGitHub) viewModel.startOneClickOAuth(openBrowser) else { requestedCollection = null; connectGoogle() } },
                             enabled = !busy && state.connectorId != null,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
@@ -211,6 +221,12 @@ internal fun ProviderAccountScreen(
             } else if (verified) {
                 state.testResult?.message?.let {
                     Text(it, style = MaterialTheme.typography.bodyMedium, color = VmTheme.colors.connected)
+                }
+            }
+            if (!isGitHub && !authorizing) {
+                WorkspaceShortcuts(connected, !busy && state.connectorId != null) { collection ->
+                    if (connected) onBrowseGoogle(collection)
+                    else { requestedCollection = collection; connectGoogle() }
                 }
             }
             if (connected && !authorizing) {

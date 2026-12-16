@@ -441,6 +441,8 @@ internal fun ChatRunPanel(
     runsUnavailable: Boolean,
     timelineRunId: String?,
     onTimelineSelected: (String?) -> Unit,
+    memory: digital.vmstudio.code.core.ai.background.ProjectMemory?,
+    onOpenDashboard: () -> Unit,
     onDismiss: () -> Unit,
     onReview: (() -> Unit)?,
     onVerify: (() -> Unit)?,
@@ -476,7 +478,10 @@ internal fun ChatRunPanel(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text("Run details", style = MaterialTheme.typography.titleLarge)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Run details", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                TextButton(onClick = onOpenDashboard) { Text("All agents") }
+            }
             Text(target, style = MaterialTheme.typography.titleMedium)
             if (folder.isNotBlank()) Text(folder, style = MaterialTheme.typography.bodyMedium)
             branch?.let { Text("Branch · $it", style = MaterialTheme.typography.bodyMedium) }
@@ -486,6 +491,11 @@ internal fun ChatRunPanel(
                 onVerify?.let { TextButton(onClick = it) { Text("Verify folder") } }
                 onReview?.let { TextButton(onClick = it) { Text("Review") } }
                 if (onChangeBranch != null) TextButton(onClick = { editingBranch = !editingBranch }) { Text("Branch") }
+            }
+            if (memory != null && (!folder.startsWith("/github/") || !branch.isNullOrBlank())) {
+                androidx.compose.runtime.key(serverId, folder, branch) {
+                    ProjectMemoryEditor(memory, serverId, folder, branch)
+                }
             }
             if (editingBranch && onChangeBranch != null) {
                 OutlinedTextField(

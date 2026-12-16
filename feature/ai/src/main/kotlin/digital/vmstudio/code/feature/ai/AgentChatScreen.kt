@@ -124,6 +124,7 @@ fun AgentChatScreen(
     onOpenFiles: (serverId: String, path: String) -> Unit = { _, _ -> },
     onAddNewProject: (() -> Unit)? = null,
     onOpenChatHistory: (() -> Unit)? = null,
+    onOpenDashboard: () -> Unit = {},
     onOpenBrowser: ((String) -> Unit)? = null,
     openRunDetails: Boolean = false,
     viewModel: AgentChatViewModel = hiltViewModel(),
@@ -134,12 +135,13 @@ fun AgentChatScreen(
     val listState = rememberLazyListState()
     val composerFocusRequester = remember { FocusRequester() }
     val drafts = remember { LinkedHashMap<DraftKey, ChatDraft>() }
+    val initialDraft = remember { java.util.concurrent.atomic.AtomicReference(state.initialPrompt) }
     val draftKey = DraftKey(
         state.conversationId, state.newChatSequence, state.serverId, state.workingDirectory, state.workspaceBranch,
     )
     val draft = remember(draftKey) {
         drafts.getOrPut(draftKey) {
-            val initial = if (drafts.isEmpty()) state.initialPrompt.orEmpty() else ""
+            val initial = if (state.isRestoringWorkspace) "" else initialDraft.getAndSet(null).orEmpty()
             if (drafts.size >= 24) drafts.remove(drafts.keys.first())
             ChatDraft(initial)
         }
@@ -351,6 +353,11 @@ fun AgentChatScreen(
             runsUnavailable = state.backgroundRunsUnavailable,
             timelineRunId = timelineRunId,
             onTimelineSelected = { timelineRunId = it },
+            memory = if (state.hasProject) viewModel.projectMemory else null,
+            onOpenDashboard = {
+                showRunPanel = false
+                onOpenDashboard()
+            },
             onDismiss = { showRunPanel = false },
             onReview = if (lastUserPrompt == null) null else {
                 {
