@@ -8,6 +8,7 @@ import digital.vmstudio.code.core.ai.mcp.McpServerConfig
 import digital.vmstudio.code.core.common.error.displayText
 import digital.vmstudio.code.core.common.preferences.UserPreferencesRepository
 import digital.vmstudio.code.core.common.result.VmResult
+import digital.vmstudio.code.core.connectors.ConnectorAction
 import digital.vmstudio.code.core.connectors.ConnectorFieldSpec
 import digital.vmstudio.code.core.connectors.ConnectorRegistry
 import digital.vmstudio.code.core.connectors.ConnectorResult
