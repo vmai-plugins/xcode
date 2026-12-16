@@ -42,8 +42,24 @@ class WhatsAppNotifier @Inject constructor(
      * same HTTP call — three wasted operations per completion, on a path that also
      * runs in a foreground service.
      */
-    private val knownUnconfigured = Mutex()
+    @Volatile
     private var unconfiguredReason: String? = null
+
+    /**
+     * Clears the cached "not configured" verdict so the next send re-reads the store.
+     *
+     * Only [EvolutionApiConnector.configure] needs to call this: it is the one place
+     * that can make the app configured again within a single process, and without
+     * this a user who fills in the connector settings would still get silence from
+     * an earlier failed lookup until the app was restarted.
+     *
+     * Plain assignment rather than a lock: the value is a single reference, writes
+     * come from one call site, and a store that is a few milliseconds stale costs one
+     * skipped notification on a path where notifications are best-effort anyway.
+     */
+    fun resetUnconfiguredCache() {
+        unconfiguredReason = null
+    }
 
     /**
      * Announces a finished agent run.
