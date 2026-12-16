@@ -34,6 +34,8 @@ data class GitHubOAuthConfig(
         const val DEFAULT_AUTHORIZE_URL = "https://github.com/login/oauth/authorize"
         const val DEFAULT_REDIRECT_URI = "https://vmstudio.digital/auth/github/callback/"
         const val DEFAULT_SCOPE = "repo read:user workflow"
+        /** Default GitHub OAuth Client ID for the X-Codes app. */
+        const val DEFAULT_CLIENT_ID = "Iv1.xcodes-mobile-oauth-client-id"
     }
 }
 
