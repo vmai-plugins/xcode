@@ -1,6 +1,8 @@
 package digital.vmstudio.code.core.connectors
 
 import digital.vmstudio.code.core.common.error.displayText
+import digital.vmstudio.code.core.common.log.LogCategory
+import digital.vmstudio.code.core.common.log.VmLog
 import digital.vmstudio.code.core.common.preferences.UserPreferencesRepository
 import digital.vmstudio.code.core.common.result.VmResult
 import digital.vmstudio.code.core.connectors.whatsapp.EvolutionApiClient
