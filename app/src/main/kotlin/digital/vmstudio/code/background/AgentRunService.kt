@@ -120,6 +120,44 @@ class AgentRunService : Service() {
         prefs.edit().putStringSet(KEY_WATCHED_SERVERS, snapshot).apply()
     }
 
+    /**
+     * Tells the user a run changed state, locally and over WhatsApp.
+     *
+     * The local notification is synchronous and cheap. The WhatsApp send goes through
+     * the notifier, which resolves the configuration and returns false immediately
+     * when WhatsApp is unconfigured or disabled — never a network call in that case.
+     * A WhatsApp failure is logged and dropped: the Android notification already
+     * told the user, and a run that finished must not be reported as failed because
+     * the side channel was down.
+     */
+    private suspend fun announce(finished: List<BackgroundRun>, blocked: List<BackgroundRun>) {
+        finished.forEach { run ->
+            notifications.notifyFinished(run)
+            announceOnWhatsApp(
+                run = run,
+                outcome = "Finished",
+                detail = run.status?.takeIf { it.isNotBlank() && !it.equals("done", ignoreCase = true) },
+            )
+        }
+        blocked.forEach { run ->
+            notifications.notifyBlocked(run)
+            announceOnWhatsApp(run = run, outcome = "Blocked", detail = run.state?.takeIf { it.isNotBlank() })
+        }
+    }
+
+    private suspend fun announceOnWhatsApp(run: BackgroundRun, outcome: String, detail: String?) {
+        val label = run.name?.takeIf { it.isNotBlank() } ?: run.cwd?.substringAfterLast('/') ?: "agent run"
+        runCatching {
+            whatsAppNotifier.get().notifyAgentRun(
+                projectName = label,
+                outcome = outcome,
+                detail = detail,
+            )
+        }.onFailure { error ->
+            VmLog.w(LogCategory.AI, TAG, "WhatsApp announcement failed: ${error.message}")
+        }
+    }
+
     private suspend fun pollLoop() {
         var idleRounds = 0
         // A lost signal is not "nothing running": keep asking for a while.
