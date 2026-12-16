@@ -17,6 +17,16 @@ dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         google()
+        // Hosted runners can hit shared Maven Central rate limits on metadata requests.
+        if (System.getenv("GITHUB_ACTIONS") == "true") {
+            exclusiveContent {
+                forRepository { maven("https://maven-central.storage-download.googleapis.com/maven2/") }
+                filter {
+                    includeModule("org.jetbrains.kotlinx", "kotlinx-coroutines-play-services")
+                    includeGroup("org.bouncycastle")
+                }
+            }
+        }
         mavenCentral()
     }
 }
