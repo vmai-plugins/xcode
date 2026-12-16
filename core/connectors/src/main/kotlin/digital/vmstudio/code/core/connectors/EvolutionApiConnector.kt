@@ -3,6 +3,7 @@ package digital.vmstudio.code.core.connectors
 import digital.vmstudio.code.core.common.error.displayText
 import digital.vmstudio.code.core.common.preferences.UserPreferencesRepository
 import digital.vmstudio.code.core.common.result.VmResult
+import digital.vmstudio.code.core.connectors.whatsapp.WhatsAppNotifier
 import digital.vmstudio.code.core.connectors.whatsapp.EvolutionApiClient
 import digital.vmstudio.code.core.connectors.whatsapp.EvolutionConfig
 import digital.vmstudio.code.core.security.model.Secret
