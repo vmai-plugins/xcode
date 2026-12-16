@@ -139,28 +139,35 @@ class AgentRunService : Service() {
     private fun announce(finished: List<BackgroundRun>, blocked: List<BackgroundRun>) {
         finished.forEach { run ->
             notifications.notifyFinished(run)
-            announceOnWhatsApp(
-                run = run,
-                outcome = "Finished",
-                detail = run.status?.takeIf { it.isNotBlank() && !it.equals("done", ignoreCase = true) },
-            )
+            announceOnWhatsApp(run = run, outcome = "Finished", detail = run.status)
         }
         blocked.forEach { run ->
             notifications.notifyBlocked(run)
-            announceOnWhatsApp(run = run, outcome = "Blocked", detail = run.state?.takeIf { it.isNotBlank() })
+            announceOnWhatsApp(run = run, outcome = "Blocked", detail = run.state)
         }
     }
 
-    private suspend fun announceOnWhatsApp(run: BackgroundRun, outcome: String, detail: String?) {
+    /**
+     * Fire-and-forget WhatsApp send on the service's own scope.
+     *
+     * The scope outlives [pollLoop]'s current iteration but is cancelled in
+     * [onDestroy], so a send in flight when the service stops is abandoned rather
+     * than leaked — the Android notification has already delivered the message,
+     * and a partially completed Evolution API request is worth less than a clean
+     * shutdown.
+     */
+    private fun announceOnWhatsApp(run: BackgroundRun, outcome: String, detail: String?) {
         val label = run.name?.takeIf { it.isNotBlank() } ?: run.cwd?.substringAfterLast('/') ?: "agent run"
-        runCatching {
-            whatsAppNotifier.get().notifyAgentRun(
-                projectName = label,
-                outcome = outcome,
-                detail = detail,
-            )
-        }.onFailure { error ->
-            VmLog.w(LogCategory.AI, TAG, "WhatsApp announcement failed: ${error.message}")
+        scope.launch {
+            runCatching {
+                whatsAppNotifier.get().notifyAgentRun(
+                    projectName = label,
+                    outcome = outcome,
+                    detail = detail?.takeIf { it.isNotBlank() },
+                )
+            }.onFailure { error ->
+                VmLog.w(LogCategory.AI, TAG, "WhatsApp announcement failed: ${error.message}")
+            }
         }
     }
 
