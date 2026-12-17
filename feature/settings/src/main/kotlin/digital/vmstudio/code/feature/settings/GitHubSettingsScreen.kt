@@ -71,6 +71,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import digital.vmstudio.code.core.git.codespacesUrl
 import digital.vmstudio.code.core.git.GitHubConnectionDiagnostics
 import digital.vmstudio.code.core.git.GitHubConnectionResult
@@ -88,6 +91,26 @@ fun GitHubSettingsScreen(
     viewModel: GitHubSettingsViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val tools: BuildToolsViewModel = hiltViewModel()
+    val target = state.selectedRepo?.takeIf { state.hasToken }?.let { BuildScope(state.username, it) }
+    val owner = LocalLifecycleOwner.current
+    val primary = state.workflows.singleOrNull { it.path in state.apkWorkflows }
+    val currentRun = primary?.let { wf ->
+        state.workflowRuns.firstOrNull { it.workflowId == wf.id && it.headBranch == target?.repo?.defaultBranch }
+    }
+    val selected = state.workflowRuns.find { it.id == state.selectedRunId }
+    val review = selected ?: currentRun ?: state.workflowRuns.firstOrNull { it.conclusion == "failure" }
+    LaunchedEffect(target, review?.id, review?.updatedAt, review?.conclusion, state.isLoadingActions) {
+        tools.bind(target)
+        if (target != null && review != null && !state.isLoadingActions) tools.inspect(target, review)
+    }
+    val running = state.workflowRuns.any { it.status in setOf("queued", "in_progress", "waiting", "requested", "pending") }
+    LaunchedEffect(target, running, owner) {
+        if (target != null && running) owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            viewModel.watchRuns(target.repo)
+        }
+    }
+    if (target != null) DownloadDialogs(target, tools)
     val context = LocalContext.current
     var showRepositoryPicker by remember { mutableStateOf(false) }
     if (showRepositoryPicker) {
@@ -167,12 +190,8 @@ fun GitHubSettingsScreen(
         val androidTarget = state.selectedRepo
         if (state.hasToken && androidTarget != null) {
             item {
-                val workflow = state.workflows.singleOrNull { it.path in state.apkWorkflows }
-                val latest = workflow?.let { target ->
-                    state.workflowRuns.firstOrNull {
-                        it.workflowId == target.id && it.headBranch == androidTarget.defaultBranch
-                    }
-                }
+                val workflow = primary
+                val latest = currentRun
                 val canBuild = !state.isLoading && !state.isLoadingActions && workflow != null
                 Surface(
                     shape = RoundedCornerShape(18.dp),
@@ -204,6 +223,9 @@ fun GitHubSettingsScreen(
                                     else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
+                        if (latest != null && target != null && !state.isLoadingActions) {
+                            RunActions(target, latest, tools)
+                        }
                         if (workflow != null) {
                             Button(
                                 enabled = canBuild,
@@ -216,6 +238,10 @@ fun GitHubSettingsScreen(
                                     ) { _, message -> Toast.makeText(context, message, Toast.LENGTH_LONG).show() }
                                 },
                             ) { Text(if (state.isLoading) "Dispatching…" else "Build APK") }
+                        }
+                        if (target != null && (state.apkWorkflows.isNotEmpty() || state.androidKind == AndroidProjectKind.FLUTTER ||
+                                state.androidKind == AndroidProjectKind.ROOT_GRADLE)) {
+                            BuildToolsPanel(target, tools, state.signingReferences)
                         }
                     }
                 }
@@ -502,6 +528,11 @@ fun GitHubSettingsScreen(
                                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
+
+                                        if (target != null && run.id != currentRun?.id &&
+                                            (isInspected || review?.id == run.id)) {
+                                            RunActions(target, run, tools)
+                                        }
 
                                         // Inspected Job Steps
                                         AnimatedVisibility(visible = isInspected) {

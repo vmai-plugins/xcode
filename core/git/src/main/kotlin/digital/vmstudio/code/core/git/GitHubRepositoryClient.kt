@@ -51,6 +51,7 @@ data class GitHubArtifact(
     val archiveDownloadUrl: String,
     val createdAt: String,
     val isExpired: Boolean = false,
+    val digest: String? = null,
 )
 
 data class GitHubDeviceAuth(
@@ -723,7 +724,7 @@ class GitHubRepositoryClient @Inject constructor(
         return try {
             val request = Request.Builder().url("https://api.github.com/repos/$repo/actions/artifacts/$id/zip")
                 .header("Authorization", "Bearer " + secret.useAsString { it.trim() }).build()
-            httpClient.download(request, destination)
+            httpClient.download(request, destination, maxBytes = APK_ARCHIVE_LIMIT)
         } finally {
             secret.wipe()
         }
@@ -763,6 +764,7 @@ class GitHubRepositoryClient @Inject constructor(
                                         archiveDownloadUrl = item.getString("archive_download_url"),
                                         createdAt = item.optString("created_at", ""),
                                         isExpired = item.optBoolean("expired", false),
+                                        digest = item.optString("digest").takeIf { it.startsWith("sha256:") },
                                     ),
                                 )
                             }
@@ -945,8 +947,39 @@ class GitHubRepositoryClient @Inject constructor(
         }
     }
 
+    /** Only check repository-level secret names. No values are returned by GitHub. */
+    suspend fun signingSecretNames(repo: String): VmResult<Set<String>> {
+        invalidRepoSlugError(repo)?.let { return VmResult.Failure(it) }
+        val secret = when (val result = readToken()) {
+            is VmResult.Success -> result.value
+            is VmResult.Failure -> return result
+        }
+        try {
+            val request = Request.Builder()
+                .url("https://api.github.com/repos/$repo/actions/secrets?per_page=100")
+                .header("Authorization", "Bearer " + secret.useAsString { it.trim() })
+                .header("Accept", "application/vnd.github+json").build()
+            return when (val result = httpClient.execute(request, RetryPolicy.NONE)) {
+                is VmResult.Failure -> result
+                is VmResult.Success -> try {
+                    val json = org.json.JSONObject(result.value)
+                    val list = json.getJSONArray("secrets")
+                    require(json.getInt("total_count") == list.length())
+                    VmResult.Success((0 until list.length()).map { list.getJSONObject(it).getString("name").uppercase() }.toSet())
+                } catch (_: org.json.JSONException) {
+                    VmResult.Failure(VmError.Unexpected(summary = "Could not read secret names"))
+                } catch (_: IllegalArgumentException) {
+                    VmResult.Failure(VmError.Unexpected(summary = "Incomplete secret list"))
+                }
+            }
+        } finally {
+            secret.wipe()
+        }
+    }
+
     /** Fetches the build/execution logs for a specific GitHub Actions job. */
-    suspend fun getWorkflowJobLogs(repoFullName: String, jobId: Long): VmResult<String> {
+    suspend fun getWorkflowJobLogs(repoFullName: String, jobId: Long, forDiagnosis: Boolean = false): VmResult<String> {
+        invalidRepoSlugError(repoFullName)?.let { return VmResult.Failure(it) }
         val secret = when (val result = readToken()) {
             is VmResult.Success -> result.value
             is VmResult.Failure -> return result
@@ -964,6 +997,7 @@ class GitHubRepositoryClient @Inject constructor(
             when (val response = httpClient.execute(request, RetryPolicy.NONE)) {
                 is VmResult.Failure -> response
                 is VmResult.Success -> {
+                    if (forDiagnosis) return VmResult.Success(response.value.takeLast(512 * 1024))
                     val lines = response.value.lines()
                     val truncated = if (lines.size > 150) {
                         "... (${lines.size - 150} earlier log lines omitted) ...\n" + lines.takeLast(150).joinToString("\n")

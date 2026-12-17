@@ -6,6 +6,7 @@ import digital.vmstudio.code.core.common.net.NetworkMonitor
 import digital.vmstudio.code.core.common.result.VmResult
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
@@ -127,6 +128,7 @@ class VmHttpClient @Inject constructor(
         destination: File,
         policy: RetryPolicy = RetryPolicy(maxAttempts = 2),
         bypassOfflineCheck: Boolean = false,
+        maxBytes: Long = Long.MAX_VALUE,
     ): VmResult<File> = withContext(ioDispatcher) {
         if (!bypassOfflineCheck) {
             offlineCheck()?.let { return@withContext VmResult.Failure(it) }
@@ -153,7 +155,18 @@ class VmHttpClient @Inject constructor(
                         val tempFile = File(destination.parentFile, "${destination.name}.part.${System.currentTimeMillis()}")
                         try {
                             tempFile.outputStream().use { out ->
-                                body.byteStream().copyTo(out)
+                                if (body.contentLength() > maxBytes) throw IOException("Download exceeds size limit")
+                                val input = body.byteStream()
+                                val buffer = ByteArray(32 * 1024)
+                                var remaining = maxBytes
+                                while (true) {
+                                    kotlin.coroutines.coroutineContext.ensureActive()
+                                    val count = input.read(buffer)
+                                    if (count < 0) break
+                                    if (count > remaining) throw IOException("Download exceeds size limit")
+                                    out.write(buffer, 0, count)
+                                    remaining -= count
+                                }
                             }
                             val moved = tempFile.renameTo(destination) || runCatching {
                                 tempFile.copyTo(destination, overwrite = true)

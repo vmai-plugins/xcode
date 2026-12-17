@@ -57,6 +57,7 @@ data class GitHubSettingsUiState(
     val selectedRepo: GitHubRepo? = null,
     val androidKind: AndroidProjectKind? = null,
     val apkWorkflows: Set<String> = emptySet(),
+    val signingReferences: Set<String> = emptySet(),
     val workflows: List<GitHubWorkflow> = emptyList(),
     val dispatchableWorkflows: Set<String> = emptySet(),
     val repositoriesIncomplete: Boolean = false,
@@ -118,6 +119,7 @@ class GitHubSettingsViewModel @Inject constructor(
                         selectedRunId = null,
                         androidKind = null,
                         apkWorkflows = emptySet(),
+                        signingReferences = emptySet(),
                         isLoadingActions = false,
                         actionsMessage = null,
                     ) else updated
@@ -140,6 +142,7 @@ class GitHubSettingsViewModel @Inject constructor(
                 workflowRuns = emptyList(),
                 androidKind = null,
                 apkWorkflows = emptySet(),
+                signingReferences = emptySet(),
             )
         }
         loadActionsForRepo(repo.fullName)
@@ -189,11 +192,13 @@ class GitHubSettingsViewModel @Inject constructor(
             }
             val dispatchable = mutableSetOf<String>()
             val apkWorkflows = mutableSetOf<String>()
+            val signing = mutableSetOf<String>()
             for ((path, file) in sources) {
                 when (file) {
                     is VmResult.Failure -> failures += file.error.summary
-                    is VmResult.Success -> if (digital.vmstudio.code.core.git.canDispatchWithoutInputs(file.value)) {
-                        dispatchable += path
+                    is VmResult.Success -> {
+                        signing += digital.vmstudio.code.core.git.signingReferences(file.value)
+                        if (digital.vmstudio.code.core.git.canDispatchWithoutInputs(file.value)) dispatchable += path
                         if (isApkWorkflow(file.value)) apkWorkflows += path
                     }
                 }
@@ -208,6 +213,7 @@ class GitHubSettingsViewModel @Inject constructor(
                     workflowRuns = runs,
                     androidKind = kind,
                     apkWorkflows = apkWorkflows,
+                    signingReferences = signing,
                     actionsMessage = failures.distinct().joinToString(" • ").takeIf { msg -> msg.isNotBlank() },
                 )
             }
@@ -258,6 +264,19 @@ class GitHubSettingsViewModel @Inject constructor(
                 val message = exception.message ?: "Failed to trigger GitHub workflow"
                 _uiState.update { it.copy(isLoading = false, error = message) }
                 onTriggered(false, message)
+            }
+        }
+    }
+
+    suspend fun watchRuns(repo: GitHubRepo) {
+        while (_uiState.value.selectedRepo?.id == repo.id) {
+            delay(20_000)
+            if (_uiState.value.isLoadingActions) continue
+            val result = github.listWorkflowRuns(repo.fullName)
+            if (result is VmResult.Success) {
+                _uiState.update {
+                    if (it.selectedRepo?.id == repo.id && !it.isLoadingActions) it.copy(workflowRuns = result.value) else it
+                }
             }
         }
     }

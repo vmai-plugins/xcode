@@ -759,12 +759,7 @@ private data class GitCombinedState(
     val error: VmError?,
 )
 
-internal fun safeApkDisplayName(name: String): String {
-    if (!name.lowercase().endsWith(".apk") || name.contains('/') || name.contains('\\') || name.contains("..")) {
-        throw IllegalArgumentException("Invalid APK filename: $name")
-    }
-    return name
-}
+internal fun safeApkDisplayName(name: String): String = digital.vmstudio.code.core.git.safeApkDisplayName(name)
 
 internal fun apkTransferFailure(event: TransferEvent?): VmError? = when (event) {
     is TransferEvent.Completed -> null

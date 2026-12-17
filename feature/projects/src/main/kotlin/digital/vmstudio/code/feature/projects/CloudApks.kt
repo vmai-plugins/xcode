@@ -7,7 +7,7 @@ import digital.vmstudio.code.core.git.GitHubWorkflow
 import digital.vmstudio.code.core.git.isApkWorkflow
 import java.io.File
 import java.time.Instant
-import java.util.zip.ZipFile
+import digital.vmstudio.code.core.git.APK_ARCHIVE_LIMIT
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -26,49 +26,10 @@ internal suspend fun GitHubRepositoryClient.apkWorkflow(repo: String, branch: St
     return matches.singleOrNull() ?: error("Several APK workflows match. Select one in GitHub Projects.")
 }
 
-private const val MAX_BYTES = 300L * 1024 * 1024
+private const val MAX_BYTES = APK_ARCHIVE_LIMIT
 
-/** Ignore all path components supplied by the archive and bound the expanded output. */
-internal fun extractApks(zip: File, cache: File, accepts: (File) -> Boolean): List<Pair<String, File>> {
-    val result = mutableListOf<Pair<String, File>>()
-    var remaining = MAX_BYTES
-    try {
-        ZipFile(zip).use { input ->
-            require(input.size() <= 5000) { "Too many files in build archive" }
-            for (entry in input.entries().asSequence()) {
-                if (entry.isDirectory || !entry.name.endsWith(".apk", true)) continue
-                val name = safeApkDisplayName(entry.name.substringAfterLast('/'))
-                require(entry.size in 1..remaining && result.size < 12) { "APK archive exceeds phone limits" }
-                val target = File.createTempFile("build-", ".apk", cache)
-                var keep = false
-                try {
-                    input.getInputStream(entry).use { stream ->
-                        target.outputStream().buffered().use { out ->
-                            val buffer = ByteArray(32768)
-                            while (true) {
-                                val count = stream.read(buffer)
-                                if (count < 0) break
-                                remaining -= count
-                                require(remaining >= 0) { "APK archive exceeds phone limits" }
-                                out.write(buffer, 0, count)
-                            }
-                        }
-                    }
-                    if (target.length() == entry.size && accepts(target)) {
-                        result.add(name to target)
-                        keep = true
-                    }
-                } finally {
-                    if (!keep) target.delete()
-                }
-            }
-        }
-        return result
-    } catch (error: Exception) {
-        result.forEach { it.second.delete() }
-        throw error
-    }
-}
+internal fun extractApks(zip: File, cache: File, accepts: (File) -> Boolean): List<Pair<String, File>> =
+    digital.vmstudio.code.core.git.extractApks(zip, cache, accepts)
 
 @Suppress("DEPRECATION")
 internal suspend fun GitHubRepositoryClient.fetchApks(context: Context, build: CloudBuild): List<ApkArtifact> =
