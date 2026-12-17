@@ -6,10 +6,14 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.net.InetSocketAddress
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.security.MessageDigest
 import java.security.cert.X509Certificate
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLException
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
 
@@ -100,23 +104,21 @@ class XServerClient(
         path: String,
         decode: (String) -> T,
     ): XServerResult<T> = withContext(Dispatchers.IO) {
+        if (host.isBlank() || host.any { it.isWhitespace() || it in "/?#@" } ||
+            pairingToken.isBlank() || pairingToken.any { it.isWhitespace() || it.isISOControl() }
+        ) return@withContext XServerResult.Failure("Enter an X-Server IP or hostname and the exact pairing token.")
+        var phase = "connect"
         runCatching {
             val trustManager = PinnedTrustManager(pinnedTlsSha256)
             val context = SSLContext.getInstance("TLS").apply {
                 init(null, arrayOf<TrustManager>(trustManager), java.security.SecureRandom())
             }
-            val socket = context.socketFactory.createSocket() as SSLSocket
-            socket.soTimeout = 5_000
-            socket.connect(InetSocketAddress(host, port), 5_000)
-            socket.startHandshake()
-
-            if (pinnedTlsSha256.isNullOrBlank()) {
-                val peer = socket.session.peerCertificates.firstOrNull() as? X509Certificate
-                    ?: throw IllegalStateException("X-Server did not present a certificate")
-                trustManager.observe(peer)
-            }
-
-            val body = socket.use { ssl ->
+            val body = (context.socketFactory.createSocket() as SSLSocket).use { ssl ->
+                ssl.soTimeout = 5_000
+                ssl.connect(InetSocketAddress(host, port), 5_000)
+                phase = "tls"
+                ssl.startHandshake()
+                phase = "http"
                 ssl.outputStream.write(
                     ("GET $path HTTP/1.1\r\n" +
                         "Host: $host:$port\r\n" +
@@ -133,16 +135,39 @@ class XServerClient(
                 val status = head.lineSequence().firstOrNull()?.split(' ')?.getOrNull(1)?.toIntOrNull()
                     ?: throw IllegalStateException("Invalid X-Server status line")
                 if (status != 200) {
-                    throw IllegalStateException("X-Server returned HTTP $status")
+                    throw HttpStatus(status)
                 }
                 responseBody
             }
             decode(body)
         }.fold(
             onSuccess = { XServerResult.Success(it) },
-            onFailure = { error -> XServerResult.Failure("Could not contact X-Server", error.message) },
+            onFailure = { error ->
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                val summary = when {
+                    trustManagerMismatch(error) -> "X-Server certificate changed. Verify the fingerprint on the device before re-pairing."
+                    error is HttpStatus && error.status in setOf(401, 403) ->
+                        "X-Server rejected the token. Copy the current pairing token from the phone."
+                    error is HttpStatus -> "X-Server returned HTTP ${error.status}. Check the runtime version and port."
+                    error is UnknownHostException -> "X-Server hostname could not be resolved. Try its Tailscale IP."
+                    phase == "tls" || error is SSLException ->
+                        "X-Server TLS handshake failed. Open X-Server on the phone and check the runtime error."
+                    error is SocketTimeoutException -> "X-Server timed out. Check Tailscale and that the runtime is active."
+                    error is ConnectException || phase == "connect" ->
+                        "Could not reach X-Server. Check the host, Tailscale and Start runtime on the phone."
+                    else -> "X-Server did not return a valid response. Check the phone runtime."
+                }
+                XServerResult.Failure(summary)
+            },
         )
     }
+
+    private class HttpStatus(val status: Int) : Exception()
+    private class FingerprintMismatch : java.security.cert.CertificateException()
+
+    private fun trustManagerMismatch(error: Throwable): Boolean =
+        generateSequence(error) { it.cause?.takeUnless { cause -> cause === it } }
+            .take(8).any { it is FingerprintMismatch }
 
     private class PinnedTrustManager(
         private val pinnedSha256: String?,
@@ -154,15 +179,11 @@ class XServerClient(
             val certificate = chain?.firstOrNull() ?: throw IllegalStateException("Missing server certificate")
             val observed = sha256(certificate)
             if (!pinnedSha256.isNullOrBlank() && pinnedSha256 != observed) {
-                throw IllegalStateException("X-Server certificate fingerprint mismatch")
+                throw FingerprintMismatch()
             }
         }
 
         override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
-
-        fun observe(certificate: X509Certificate) {
-            checkServerTrusted(arrayOf(certificate), "TLS")
-        }
 
         private fun sha256(certificate: X509Certificate): String {
             val digest = MessageDigest.getInstance("SHA-256").digest(certificate.encoded)
