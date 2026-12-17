@@ -77,7 +77,7 @@ internal fun readPcWorkspace(json: String): PcWorkspace {
 }
 
 internal fun pcPowerShell(script: String): String {
-    val utf8 = "[Console]::OutputEncoding = [Text.UTF8Encoding]::new(\$false)\n"
+    val utf8 = "[Console]::OutputEncoding = [Text.UTF8Encoding]::new(\$false)\n\$ProgressPreference = 'SilentlyContinue'\n"
     val command = Base64.encodeToString((utf8 + script).toByteArray(Charsets.UTF_16LE), Base64.NO_WRAP)
     return "powershell.exe -NoProfile -NonInteractive -EncodedCommand $command"
 }
@@ -97,7 +97,7 @@ internal fun pcBuildScript(project: PcProject): String {
         ${'$'}path = '${'$'}literal'
         ${'$'}current = Get-Item -LiteralPath ${'$'}path -Force
         while (${'$'}current -and ${'$'}current.FullName.Length -ge 6) {
-            if (!${'$'}current.PSIsContainer -or (${'$'}current.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            if (!(${'$'}current.Attributes -band [IO.FileAttributes]::Directory) -or (${'$'}current.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
                 throw 'This project path contains a link or is no longer a directory.'
             }
             ${'$'}current = ${'$'}current.Parent
