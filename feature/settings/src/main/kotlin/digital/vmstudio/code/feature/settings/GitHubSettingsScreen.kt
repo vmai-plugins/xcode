@@ -99,10 +99,14 @@ fun GitHubSettingsScreen(
         state.workflowRuns.firstOrNull { it.workflowId == wf.id && it.headBranch == target?.repo?.defaultBranch }
     }
     val selected = state.workflowRuns.find { it.id == state.selectedRunId }
-    val review = selected ?: currentRun ?: state.workflowRuns.firstOrNull { it.conclusion == "failure" }
+    val android = state.apkWorkflows.isNotEmpty() || state.androidKind == AndroidProjectKind.FLUTTER ||
+        state.androidKind == AndroidProjectKind.ROOT_GRADLE
+    val review = selected ?: currentRun ?: state.workflowRuns.take(5).firstOrNull { it.conclusion == "failure" }
     LaunchedEffect(target, review?.id, review?.updatedAt, review?.conclusion, state.isLoadingActions) {
         tools.bind(target)
-        if (target != null && review != null && !state.isLoadingActions) tools.inspect(target, review)
+        if (target != null && review != null && !state.isLoadingActions && (android || review.conclusion == "failure")) {
+            tools.inspect(target, review)
+        }
     }
     val running = state.workflowRuns.any { it.status in setOf("queued", "in_progress", "waiting", "requested", "pending") }
     LaunchedEffect(target, running, owner) {
@@ -239,8 +243,7 @@ fun GitHubSettingsScreen(
                                 },
                             ) { Text(if (state.isLoading) "Dispatching…" else "Build APK") }
                         }
-                        if (target != null && (state.apkWorkflows.isNotEmpty() || state.androidKind == AndroidProjectKind.FLUTTER ||
-                                state.androidKind == AndroidProjectKind.ROOT_GRADLE)) {
+                        if (target != null && android) {
                             BuildToolsPanel(target, tools, state.signingReferences)
                         }
                     }
@@ -532,6 +535,15 @@ fun GitHubSettingsScreen(
                                         if (target != null && run.id != currentRun?.id &&
                                             (isInspected || review?.id == run.id)) {
                                             RunActions(target, run, tools)
+                                        }
+
+                                        if (isInspected && run.runNumber.toLong() == tools.downloadRun && target != null &&
+                                            tools.matches(target) && android) {
+                                            tools.notice?.let { Text(it, style = MaterialTheme.typography.labelLarge) }
+                                            tools.saved?.let { apk ->
+                                                Text(tools.profile.check(apk.appId, apk.signer, apk.debug),
+                                                    style = MaterialTheme.typography.bodySmall)
+                                            }
                                         }
 
                                         // Inspected Job Steps

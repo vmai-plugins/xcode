@@ -23,6 +23,7 @@ dependencyResolutionManagement {
                 forRepository { maven("https://maven-central.storage-download.googleapis.com/maven2/") }
                 filter {
                     includeModule("org.jetbrains.kotlinx", "kotlinx-coroutines-play-services")
+                    includeModule("org.jetbrains.kotlinx", "kotlinx-coroutines-bom")
                     includeGroup("org.bouncycastle")
                 }
             }

@@ -21,14 +21,14 @@ fun diagnoseBuild(log: String): String {
             "Check the workflow JDK against the Gradle wrapper and Android plugin versions."
         has("permission denied: ./gradlew", "./gradlew: permission denied") ->
             "The wrapper cannot execute. Commit its executable bit or run chmod +x gradlew before the build."
+        has("too many requests", "status code 429", "http 429") ->
+            "A dependency service rate-limited the runner. Check caches and retry after the limit resets."
         has("version solving failed", "could not resolve all", "could not find com.android") ->
             "Dependency resolution failed. Check repository access, pinned versions and the lockfile."
         has("manifest merger failed") -> "Android manifest merge failed. Check conflicting attributes and minimum SDK requirements."
         has("resource linking failed", "aapt: error") -> "Android resources failed to link. Check the resource references and compile SDK."
         has("compilation error", "e: file:", "error: cannot find symbol", ".dart: error:", "kernel_snapshot_program failed") ->
             "Compilation failed. Open the failed step and fix the first compiler error before retrying."
-        has("too many requests", "status code 429", "http 429") ->
-            "A dependency service rate-limited the runner. Check caches and retry after the limit resets."
         else -> "No recognized error in the log excerpt. Review the first error in the failed step."
     }
 }

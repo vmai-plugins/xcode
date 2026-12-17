@@ -16,6 +16,7 @@ class BuildReviewTest {
     @Test fun logHintsAvoidUnfoundedDiagnosis() {
         assertTrue(diagnoseBuild(":app:validateSigningRelease FAILED").contains("Signing failed"))
         assertTrue(diagnoseBuild("java.lang.OutOfMemoryError").contains("memory"))
+        assertTrue(diagnoseBuild("Could not resolve all files. Received status code 429").contains("rate-limited"))
         assertTrue(diagnoseBuild("exit code 1").contains("No recognized"))
     }
 
