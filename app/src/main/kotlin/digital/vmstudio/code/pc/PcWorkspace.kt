@@ -82,7 +82,7 @@ internal fun pcPowerShell(script: String): String {
     return "powershell.exe -NoProfile -NonInteractive -EncodedCommand $command"
 }
 
-internal fun pcBuildScript(project: PcProject): String {
+internal fun pcBuildScript(project: PcProject, marker: String): String {
     val build = requireNotNull(project.build)
     val prefix = "D:\\Dev\\"
     require(project.path.startsWith(prefix, ignoreCase = true))
@@ -104,6 +104,8 @@ internal fun pcBuildScript(project: PcProject): String {
         }
         Set-Location -LiteralPath ${'$'}path
         ${build.command}
-        exit ${'$'}LASTEXITCODE
+        ${'$'}code = ${'$'}LASTEXITCODE
+        Write-Output ('$marker' + ${'$'}code)
+        exit ${'$'}code
     """.trimIndent()
 }

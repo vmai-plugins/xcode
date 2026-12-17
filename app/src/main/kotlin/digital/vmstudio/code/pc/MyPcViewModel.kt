@@ -42,7 +42,8 @@ internal class PcBuilds @Inject constructor(
     @Synchronized
     fun start(server: Server, project: PcProject) {
         if (server.isProduction || runs.value[server.id]?.running == true) return
-        val script = runCatching { pcBuildScript(project) }.getOrElse {
+        val marker = "XCODES_BUILD_" + java.util.UUID.randomUUID().toString() + "="
+        val script = runCatching { pcBuildScript(project, marker) }.getOrElse {
             _runs.value += server.id to PcBuildRun(project, "Unsupported project path", running = false)
             return
         }
@@ -57,17 +58,25 @@ internal class PcBuilds @Inject constructor(
                 when (val result = ssh.session(server.id)) {
                     is VmResult.Failure -> finish(result.error.summary)
                     is VmResult.Success -> {
-                        var outcome = "Connection ended before the build reported a result"
+                        var exitCode: Int? = null
+                        var reportedBySsh: Int? = null
                         result.value.executeStreaming(pcPowerShell(script), CommandLimits.LONG_RUNNING).collect { chunk ->
                             when (chunk) {
-                                is CommandOutputChunk.Exited -> {
-                                    outcome = if (chunk.isSuccess) "Succeeded" else "Build failed · exit ${chunk.exitCode ?: "unknown"}"
+                                is CommandOutputChunk.Exited -> reportedBySsh = chunk.exitCode
+                                is CommandOutputChunk.Stdout -> {
+                                    if (chunk.line.startsWith(marker)) {
+                                        exitCode = chunk.line.removePrefix(marker).trim().toIntOrNull()
+                                    } else append(server.id, chunk.line)
                                 }
-                                is CommandOutputChunk.Stdout -> append(server.id, chunk.line)
                                 is CommandOutputChunk.Stderr -> append(server.id, chunk.line)
                             }
                         }
-                        finish(outcome)
+                        val failureCode = reportedBySsh?.takeIf { it != 0 }
+                        finish(when (val code = exitCode ?: failureCode) {
+                            null -> "Build ended without a result · check output"
+                            0 -> "Succeeded"
+                            else -> "Build failed · exit $code"
+                        })
                     }
                 }
             } catch (cancel: CancellationException) {
