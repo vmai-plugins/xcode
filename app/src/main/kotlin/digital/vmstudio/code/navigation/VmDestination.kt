@@ -21,6 +21,8 @@ sealed class VmDestination(val route: String) {
 
     data object Servers : VmDestination("servers")
 
+    data object MyPc : VmDestination("my-pc")
+
     data object Projects : VmDestination("projects")
 
     /**

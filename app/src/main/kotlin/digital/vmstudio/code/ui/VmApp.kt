@@ -79,6 +79,7 @@ import digital.vmstudio.code.feature.ai.ConversationAction
 import digital.vmstudio.code.feature.ai.ConversationActionDialogs
 import digital.vmstudio.code.feature.ai.ConversationMenu
 import digital.vmstudio.code.feature.ai.ConversationSummary
+import androidx.compose.material.icons.filled.Computer
 import digital.vmstudio.code.navigation.VmDestination
 import digital.vmstudio.code.navigation.VmNavHost
 import digital.vmstudio.code.background.RunTimelineTarget
@@ -93,6 +94,7 @@ private data class WorkspaceShortcut(
 
 private val workspaceShortcuts = listOf(
     WorkspaceShortcut(VmDestination.Servers, "Targets", Icons.Default.Dns),
+    WorkspaceShortcut(VmDestination.MyPc, "My PC", Icons.Default.Computer),
     WorkspaceShortcut(VmDestination.Projects, "Projects", Icons.Default.Folder),
     WorkspaceShortcut(VmDestination.Files, "Files", Icons.Default.FolderOpen),
     WorkspaceShortcut(VmDestination.Connectors, "Connectors", Icons.Default.Extension),

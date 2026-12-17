@@ -145,6 +145,21 @@ fun VmNavHost(
             )
         }
 
+        composable(VmDestination.MyPc.route) {
+            MenuScaffold(
+                title = "My PC",
+                onOpenMenu = onOpenMenu,
+                onNavigateBack = { navController.popBackStack() },
+            ) {
+                digital.vmstudio.code.pc.MyPcScreen(
+                    onAddPc = { navController.navigate(VmDestination.ServerAdd.route) },
+                    onConnection = { id -> navController.navigate(VmDestination.ServerDetail.routeFor(id)) },
+                    onOpenChat = { id -> navController.navigate(VmDestination.AgentConversation.routeFor(id)) },
+                    onProjectChat = { id, path -> navController.navigate(VmDestination.ServerAgent.routeFor(id, path)) },
+                )
+            }
+        }
+
         composable(VmDestination.Servers.route) {
             val canPop = navController.previousBackStackEntry != null
             MenuScaffold(
