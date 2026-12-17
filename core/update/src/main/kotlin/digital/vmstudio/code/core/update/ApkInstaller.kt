@@ -17,6 +17,13 @@ import java.security.MessageDigest
 import javax.inject.Inject
 import javax.inject.Singleton
 
+data class ApkPackageDetails(
+    val packageName: String,
+    val versionName: String?,
+    val versionCode: Long,
+    val signerSha256: List<String>,
+)
+
 /**
  * Launches the system package installer for a downloaded APK.
  *
@@ -102,7 +109,17 @@ class ApkInstaller @Inject constructor(
         return archiveCertificates.toSet() == installedCertificates.toSet()
     }
 
-    private fun archiveSigningCertificates(packageManager: PackageManager, apkFile: File): List<String> {
+    fun inspect(apkFile: File): ApkPackageDetails? = runCatching {
+        val info = archivePackageInfo(context.packageManager, apkFile) ?: return null
+        @Suppress("DEPRECATION")
+        val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode else info.versionCode.toLong()
+        ApkPackageDetails(info.packageName, info.versionName, versionCode, signingFingerprints(info))
+    }.getOrNull()
+
+    private fun archiveSigningCertificates(packageManager: PackageManager, apkFile: File): List<String> =
+        archivePackageInfo(packageManager, apkFile)?.let(::signingFingerprints).orEmpty()
+
+    private fun archivePackageInfo(packageManager: PackageManager, apkFile: File): PackageInfo? {
         val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             packageManager.getPackageArchiveInfo(
                 apkFile.absolutePath,
@@ -123,7 +140,7 @@ class ApkInstaller @Inject constructor(
             appInfo.sourceDir = apkFile.absolutePath
             appInfo.publicSourceDir = apkFile.absolutePath
         }
-        return info?.let(::signingFingerprints).orEmpty()
+        return info
     }
 
     private fun installedSigningCertificates(packageManager: PackageManager): List<String> {

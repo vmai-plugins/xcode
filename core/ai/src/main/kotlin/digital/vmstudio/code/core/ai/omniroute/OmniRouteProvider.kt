@@ -95,7 +95,7 @@ class OmniRouteProvider @Inject constructor(
                     kind = kind,
                     isAvailable = false,
                     endpoint = "",
-                    diagnosis = "No gateway URL is configured. Add one in Settings.",
+                    diagnosis = "Enter a valid OmniRoute gateway URL in Settings.",
                 ),
             )
         }
@@ -123,7 +123,11 @@ class OmniRouteProvider @Inject constructor(
                         isAvailable = false,
                         endpoint = baseUrl,
                         latencyMillis = latency,
-                        diagnosis = modelsResult.error.reason ?: modelsResult.error.summary,
+                        diagnosis = if (modelsResult.error is VmError.Authentication) {
+                            "The gateway rejected the stored API key. Update it in Gateway settings."
+                        } else {
+                            modelsResult.error.reason ?: modelsResult.error.summary
+                        },
                     ),
                 )
 

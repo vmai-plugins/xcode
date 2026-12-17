@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material3.AlertDialog
@@ -94,6 +95,7 @@ fun EnvironmentContextBar(
     onOpenConnectors: () -> Unit = {},
     onRefreshCluster: () -> Unit = {},
     activeServer: ChatServerOption? = null,
+    onVerifyFolder: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val scrollState = rememberScrollState()
@@ -157,6 +159,16 @@ fun EnvironmentContextBar(
                 accentColor = pillColor,
                 onClick = onOpenProjectPicker,
             )
+
+            if (onVerifyFolder != null) {
+                ContextPill(
+                    icon = Icons.Default.FolderOpen,
+                    label = "Verify folder",
+                    tag = "SFTP",
+                    accentColor = MaterialTheme.colorScheme.primary,
+                    onClick = onVerifyFolder,
+                )
+            }
 
             // Optional Pill 3: Live Compute Nodes (shown only when real telemetry nodes are online)
             val onlineNode = clusterNodes.firstOrNull { it.isOnline }

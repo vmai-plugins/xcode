@@ -81,13 +81,17 @@ class BackgroundAgentRunner @Inject constructor(
         serverId: String,
         workingDirectory: String? = null,
     ): VmResult<List<BackgroundRun>> = withContext(ioDispatcher) {
+        // This is a fixed app-generated listing command. Shell redirection in the
+        // CLI wrapper is unrelated to a tool asking to change the server.
         val command = ClaudeCodeCommandBuilder.agentsJsonCommand(workingDirectory)
-        val claude = run {
-            when (val result = commandGuard.run(serverId, command, CommandLimits.QUICK, requestedByAgent = true)) {
-                is VmResult.Failure -> result
-                is VmResult.Success ->
-                    VmResult.Success(BackgroundRunParser.parse(result.value.combinedOutput()))
-            }
+        val claude = when (val result = commandGuard.run(
+            serverId,
+            command,
+            CommandLimits.QUICK,
+            bypassConfirmation = true,
+        )) {
+            is VmResult.Failure -> result
+            is VmResult.Success -> VmResult.Success(BackgroundRunParser.parse(result.value.combinedOutput()))
         }
         // Server-side OmniRoute runs are listed alongside, so the chat panel and the
         // finish notifications cover both engines. Either side failing alone (Claude

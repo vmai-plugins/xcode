@@ -2,10 +2,14 @@ package digital.vmstudio.code.core.ai.provider
 
 import digital.vmstudio.code.core.ai.omniroute.OmniRouteProvider
 import digital.vmstudio.code.core.common.error.VmError
+import digital.vmstudio.code.core.common.preferences.UserPreferences
+import digital.vmstudio.code.core.common.preferences.UserPreferencesSource
 import digital.vmstudio.code.core.common.result.VmResult
 import io.mockk.coEvery
 import io.mockk.coVerify
+import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -22,10 +26,46 @@ class AiProviderRegistryTest {
     private fun health(available: Boolean) = AiProviderHealth(
         kind = AiProviderKind.OMNIROUTE,
         isAvailable = available,
+        isAuthenticated = available,
     )
 
-    private fun registry(provider: OmniRouteProvider = mockk(relaxed = true)) =
-        AiProviderRegistry(omniRoute = provider)
+    private fun registry(
+        provider: OmniRouteProvider,
+        settings: MutableStateFlow<UserPreferences> = MutableStateFlow(UserPreferences()),
+    ) = AiProviderRegistry(provider, mockk<UserPreferencesSource> {
+        every { preferences } returns settings
+    })
+
+    @Test
+    fun `an unavailable health result is never cached`() = runTest {
+        val provider = mockk<OmniRouteProvider> {
+            every { kind } returns AiProviderKind.OMNIROUTE
+            coEvery { checkHealth(null) } returnsMany listOf(
+                VmResult.Success(health(false)),
+                VmResult.Success(health(true)),
+            )
+        }
+        val registry = registry(provider)
+        assertEquals(VmResult.Success(health(false)), registry.checkHealth(provider, null))
+        assertEquals(VmResult.Success(health(true)), registry.checkHealth(provider, null))
+        coVerify(exactly = 2) { provider.checkHealth(null) }
+    }
+
+    @Test
+    fun `changing the credential invalidates the previous connection result`() = runTest {
+        val provider = mockk<OmniRouteProvider> {
+            every { kind } returns AiProviderKind.OMNIROUTE
+            coEvery { checkHealth(null) } returnsMany listOf(
+                VmResult.Success(health(true)),
+                VmResult.Success(health(false)),
+            )
+        }
+        val settings = MutableStateFlow(UserPreferences(aiApiKeyCredentialId = "older"))
+        val registry = registry(provider, settings)
+        assertEquals(VmResult.Success(health(true)), registry.checkHealth(provider, null))
+        settings.value = settings.value.copy(aiApiKeyCredentialId = "replacement")
+        assertEquals(VmResult.Success(health(false)), registry.checkHealth(provider, null))
+    }
 
     @Test
     fun `a second call within the ttl reuses the result rather than probing again`() = runTest {

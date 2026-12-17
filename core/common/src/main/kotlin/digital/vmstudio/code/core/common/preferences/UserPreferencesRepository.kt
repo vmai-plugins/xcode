@@ -53,7 +53,7 @@ class UserPreferencesRepository @Inject constructor(
         .map { it.toUserPreferences() }
         .distinctUntilChanged()
 
-    /** Migrates any empty AI gateway URLs to the default OmniRoute endpoint while preserving user choices. */
+    /** Keeps saved gateway settings and repairs URLs cleared by older versions. */
     suspend fun migrateLegacyAiDefaults() = store.edit { prefs ->
         if (prefs[Keys.AI_BASE_URL]?.isBlank() == true) {
             prefs[Keys.AI_BASE_URL] = UserPreferences.DEFAULT_AI_BASE_URL
@@ -137,6 +137,11 @@ class UserPreferencesRepository @Inject constructor(
         } else {
             it[Keys.AI_API_KEY_CREDENTIAL] = credentialId
         }
+    }
+
+    suspend fun setAiGateway(baseUrl: String, credentialId: String) = edit {
+        it[Keys.AI_BASE_URL] = baseUrl
+        it[Keys.AI_API_KEY_CREDENTIAL] = credentialId
     }
 
     suspend fun setAiBaseUrl(baseUrl: String) = edit {

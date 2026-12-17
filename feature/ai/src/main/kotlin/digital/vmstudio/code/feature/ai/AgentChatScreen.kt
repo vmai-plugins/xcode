@@ -30,6 +30,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -98,6 +99,7 @@ fun AgentChatScreen(
     onOpenMenu: (() -> Unit)? = null,
     onOpenSettings: () -> Unit = {},
     onOpenConnectors: () -> Unit = onOpenSettings,
+    onOpenGatewaySettings: () -> Unit = onOpenSettings,
     /**
      * Invoked when a detached run starts, so the host can begin watching it. The
      * watcher is a service in the app module, which a feature must not reach into.
@@ -215,12 +217,6 @@ fun AgentChatScreen(
 
     val groupedTranscript = remember(state.transcript) { groupTranscript(state.transcript) }
 
-    state.watchServerId?.let { server ->
-        LaunchedEffect(server) {
-            onWatchBackgroundRuns(server)
-            viewModel.onWatchStarted()
-        }
-    }
 
     FollowTail(listState, state.transcript)
 
@@ -272,7 +268,7 @@ fun AgentChatScreen(
     val openDiff: (String) -> Unit = remember(state.serverId) {
         { path -> state.serverId?.let { onOpenDiff(it, path) } }
     }
-    var attachments by remember { mutableStateOf(emptyList<Uri>()) }
+    var attachments by rememberSaveable { mutableStateOf(emptyList<Uri>()) }
     var showGithubTreeSheet by remember { mutableStateOf(false) }
     val githubRepoFullName = remember(state.workingDirectory) {
         if (state.workingDirectory.startsWith("/github/")) {
@@ -316,7 +312,7 @@ fun AgentChatScreen(
             onRefresh = { viewModel.loadGithubFileTree(githubRepoFullName) },
             onSelectFile = { path ->
                 val cur = composerTextState.text
-                composerTextState.text = if (cur.isBlank()) "@file: $path " else "$cur @file: $path "
+                composerTextState.text = insertComposerMention(cur, formatComposerFileMention(path))
             },
             onDismiss = { showGithubTreeSheet = false },
         )
@@ -445,7 +441,7 @@ fun AgentChatScreen(
             if (!isFullScreen) {
                 ChatTopBar(
                     title = chatTitle ?: currentProjectName,
-                    isConnecting = state.isCheckingHealth,
+                    isConnecting = false,
                     projects = state.availableProjects,
                     workingDirectory = state.workingDirectory,
                     canSwitchProject = canSwitchProject,
@@ -569,6 +565,9 @@ fun AgentChatScreen(
                     if (hasActiveContext) {
                         val activeServer = state.availableServers.firstOrNull { it.id == state.serverId }
                         EnvironmentContextBar(
+                            onVerifyFolder = if (!state.isRunning && canVerifySftpWorkspace(state.serverId, state.workingDirectory)) {
+                                { viewModel.send("/verify workspace") }
+                            } else null,
                             workingDirectory = state.workingDirectory,
                             serverName = activeServer?.name,
                             githubRepoName = when {
@@ -592,11 +591,10 @@ fun AgentChatScreen(
                         )
                     }
 
-                    HealthBanner(
+                    GatewayStatus(
                         state = state,
-                        onRetry = viewModel::checkHealth,
-                        onOpenSettings = onOpenSettings,
-                        onPickModel = viewModel::selectModel,
+                        onRetry = viewModel::retryGatewayConnection,
+                        onOpenSettings = onOpenGatewaySettings,
                     )
                 }
             }
@@ -876,9 +874,12 @@ fun AgentChatScreen(
                     text?.let { urlRegex.find(it)?.value }
                 }
             }
-            val latestFailedTool = remember(state.transcript, state.isRunning) {
-                if (state.isRunning) null
-                else state.transcript.lastOrNull { it is TranscriptItem.ToolCall && it.isError } as? TranscriptItem.ToolCall
+            val latestFailedTool = remember(state.transcript, state.isRunning, state.health) {
+                if (state.isRunning || state.health?.isAvailable == false) null
+                else state.transcript.asReversed()
+                    .takeWhile { it !is TranscriptItem.UserPrompt }
+                    .filterIsInstance<TranscriptItem.ToolCall>()
+                    .firstOrNull { it.isError }
             }
             if (artifacts.isNotEmpty() || (onOpenBrowser != null && detectedLocalPreviewUrl != null) || latestFailedTool != null) {
                 Row(
@@ -964,6 +965,7 @@ fun AgentChatScreen(
                 workingDirectory = state.workingDirectory,
                 onEditDirectory = { showDirectoryDialog = true },
                 availableProjects = state.availableProjects,
+                connectorMentions = state.connectorMentions,
                 githubRepositories = state.githubRepositories,
                 availableServers = state.availableServers,
                 onPinGitHubRepo = viewModel::selectGithubRepo,
@@ -977,7 +979,7 @@ fun AgentChatScreen(
                     attachments = emptyList()
                 },
                 onSendInBackground = { text, cleared ->
-                    viewModel.sendInBackground(text, attachments) {
+                    viewModel.sendInBackground(text, attachments, onRemoteStarted = onWatchBackgroundRuns) {
                         attachments = emptyList()
                         cleared()
                     }

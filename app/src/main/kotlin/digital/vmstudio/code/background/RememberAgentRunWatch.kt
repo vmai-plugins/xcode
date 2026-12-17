@@ -9,6 +9,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import android.content.pm.PackageManager
 
 /**
@@ -25,16 +27,17 @@ import android.content.pm.PackageManager
  */
 @Composable
 fun rememberAgentRunWatchStarter(): (serverId: String) -> Unit {
-    val context = LocalContext.current
+    val context = LocalContext.current.applicationContext
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
         onResult = { /* Either way the service starts; see the note above. */ },
     )
 
-    return remember(context, permissionLauncher) {
+    return remember(context, lifecycle, permissionLauncher) {
         { serverId: String ->
-            if (needsNotificationPermission(context)) {
+            if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && needsNotificationPermission(context)) {
                 permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
             AgentRunService.start(context, serverId)

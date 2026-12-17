@@ -7,6 +7,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,20 +29,24 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -85,6 +92,11 @@ fun GitHubSettingsScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val artifacts by viewModel.artifactState.collectAsStateWithLifecycle()
+    artifacts?.let { selection ->
+        BuildArtifactDialog(selection, viewModel::closeArtifacts, viewModel::downloadArtifact, viewModel::installArtifact)
+    }
+
     @Suppress("DEPRECATION")
     val clipboardManager = LocalClipboardManager.current
     var syncingProject by remember { mutableStateOf<PhoneClonedProject?>(null) }
@@ -275,6 +287,7 @@ fun GitHubSettingsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Row(
+                            modifier = Modifier.weight(1f),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
@@ -295,7 +308,8 @@ fun GitHubSettingsScreen(
                             )
                         }
                         Text(
-                            text = "Sign Out",
+                            text = "Sign out",
+                            maxLines = 1,
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = Color(0xFFEF4444),
@@ -365,142 +379,105 @@ fun GitHubSettingsScreen(
             }
         }
 
-        // --- 2. Hero Cloud APK Builder Card ---
-        item {
-            val targetRepoName = state.selectedRepo?.fullName ?: state.repositories.firstOrNull()?.fullName
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                border = BorderStroke(
-                    1.dp,
-                    if (state.hasToken) VmTheme.colors.success.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant,
-                ),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+        state.selectedRepo?.takeIf { state.hasToken }?.let { repo ->
+            item {
+                val workflow = state.apkWorkflow
+                val branch = state.buildBranch ?: repo.defaultBranch
+                val latest = state.workflowRuns.firstOrNull { it.headBranch == branch }
+                var showBranches by remember(repo.id) { mutableStateOf(false) }
+                var showVariants by remember(repo.id, branch) { mutableStateOf(false) }
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(42.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(Color(0xFF10B981).copy(alpha = 0.15f)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Build,
-                                    contentDescription = null,
-                                    tint = Color(0xFF10B981),
-                                    modifier = Modifier.size(22.dp),
-                                )
-                            }
-                            Column {
-                                Text(
-                                    "GitHub Actions Cloud Builder",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                                Text(
-                                    targetRepoName ?: "Connect GitHub to deploy CI/CD",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-
-                        // Status pill
-                        Surface(
-                            shape = RoundedCornerShape(20.dp),
-                            color = if (state.hasToken) VmTheme.colors.successContainer else VmTheme.colors.warningContainer,
-                            border = BorderStroke(
-                                1.dp,
-                                if (state.hasToken) VmTheme.colors.success.copy(alpha = 0.4f) else VmTheme.colors.warning.copy(alpha = 0.4f),
-                            ),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(if (state.hasToken) VmTheme.colors.success else VmTheme.colors.warning),
-                                )
-                                Text(
-                                    text = if (state.hasToken) "CI/CD Active" else "Auth Needed",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (state.hasToken) VmTheme.colors.onSuccessContainer else VmTheme.colors.onWarningContainer,
-                                )
-                            }
-                        }
-                    }
-
-                    Text(
-                        text = "Dispatches builds directly to GitHub Actions runners. Automatically compiles debug/release APKs and test suites without draining your phone's battery or memory.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        lineHeight = 18.sp,
-                    )
-
-                    // 1-Tap Build Button
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (state.hasToken && !state.isLoading && targetRepoName != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable(enabled = state.hasToken && !state.isLoading && targetRepoName != null) {
-                                viewModel.triggerBuild(repo = targetRepoName) { _, message ->
-                                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("APK builder", style = MaterialTheme.typography.titleMedium)
+                        Text(repo.fullName, style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            state.repositoryBuildKind?.label.orEmpty(),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(Modifier.weight(1f)) {
+                                OutlinedButton(
+                                    onClick = {
+                                        showBranches = true
+                                        viewModel.loadBuildBranches()
+                                    },
+                                    enabled = !state.isDispatchingBuild,
+                                ) { Text(branch, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                DropdownMenu(
+                                    expanded = showBranches,
+                                    onDismissRequest = { showBranches = false },
+                                    modifier = Modifier.heightIn(max = 320.dp),
+                                ) {
+                                    (state.branches.ifEmpty { listOf(repo.defaultBranch) }).forEach { option ->
+                                        DropdownMenuItem(text = { Text(option) }, onClick = {
+                                            showBranches = false
+                                            viewModel.selectBuildBranch(option)
+                                        })
+                                    }
+                                    if (state.isLoadingBranches || state.branchError != null) {
+                                        DropdownMenuItem(
+                                            text = { Text(state.branchError ?: "Loading branches…") },
+                                            enabled = state.branchError != null,
+                                            onClick = viewModel::loadBuildBranches,
+                                        )
+                                    }
                                 }
-                            },
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(vertical = 12.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (state.isLoading) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.onPrimary,
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    "Dispatching workflow...",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Default.PlayArrow,
-                                    contentDescription = null,
-                                    tint = if (state.hasToken && targetRepoName != null) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    if (targetRepoName != null) "Dispatch Cloud APK Build ($targetRepoName)" else "Select a Repository First",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (state.hasToken && targetRepoName != null) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                            }
+                            state.variantInput?.let { input ->
+                                Box {
+                                    OutlinedButton(onClick = { showVariants = true }, enabled = !state.isDispatchingBuild) {
+                                        Text(state.variant.orEmpty())
+                                    }
+                                    DropdownMenu(expanded = showVariants, onDismissRequest = { showVariants = false }) {
+                                        input.choices.forEach { option ->
+                                            DropdownMenuItem(text = { Text(option) }, onClick = {
+                                                showVariants = false
+                                                viewModel.selectBuildVariant(option)
+                                            })
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (latest != null) {
+                            val result = latest.conclusion ?: latest.status
+                            Text(
+                                "Latest Actions run #${latest.runNumber} · ${result.replace('_', ' ')}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (result == "failure") MaterialTheme.colorScheme.error
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            TextButton(onClick = {
+                                val url = "https://github.com/${repo.fullName}/actions/runs/${latest.id}"
+                                try {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                } catch (_: android.content.ActivityNotFoundException) {
+                                    Toast.makeText(context, "No browser found", Toast.LENGTH_SHORT).show()
+                                }
+                            }) { Text("Open on GitHub") }
+                            if (latest.status == "completed") {
+                                TextButton(onClick = { viewModel.openArtifacts(repo.fullName, latest.id) }) { Text("APK artifacts") }
+                            }
+                        }
+                        when {
+                            state.repositoryBuildKind == null -> Text("Inspecting repository…")
+                            state.repositoryBuildKind == RepositoryBuildKind.ANDROID_APP && workflow == null ->
+                                Text("No verified manual APK workflow on $branch.")
+                            workflow != null -> Button(
+                                modifier = Modifier.fillMaxWidth(),
+                                enabled = !state.isLoadingActions && !state.isDispatchingBuild,
+                                onClick = {
+                                    viewModel.triggerBuild { _, message ->
+                                        Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                                    }
+                                },
+                            ) {
+                                Text(if (state.isDispatchingBuild) "Requesting build…" else "Build APK")
                             }
                         }
                     }
@@ -577,7 +554,7 @@ fun GitHubSettingsScreen(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
-                                    Surface(
+                                    if (state.canCreateAndroidWorkflow) Surface(
                                         shape = RoundedCornerShape(8.dp),
                                         color = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier
@@ -634,28 +611,7 @@ fun GitHubSettingsScreen(
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
                                         }
-                                        Surface(
-                                            shape = RoundedCornerShape(6.dp),
-                                            color = MaterialTheme.colorScheme.primaryContainer,
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .clickable {
-                                                    viewModel.triggerBuild(
-                                                        workflowFileName = wf.path.substringAfterLast('/'),
-                                                        repo = selectedRepo.fullName,
-                                                    ) { _, msg ->
-                                                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                                                    }
-                                                },
-                                        ) {
-                                            Text(
-                                                "Run",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                            )
-                                        }
+
                                     }
                                 }
                             }
@@ -800,6 +756,12 @@ fun GitHubSettingsScreen(
                                                                 )
                                                             }
                                                         }
+                                                    }
+                                                }
+
+                                                if (run.status == "completed") {
+                                                    TextButton(onClick = { viewModel.openArtifacts(selectedRepo.fullName, run.id) }) {
+                                                        Text("APK artifacts")
                                                     }
                                                 }
 
@@ -1086,7 +1048,7 @@ fun GitHubSettingsScreen(
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
                                 Text(
-                                    text = repo.description ?: "Default branch: ${repo.defaultBranch}",
+                                    text = repo.description?.takeUnless { it.equals("null", ignoreCase = true) } ?: "Default branch: ${repo.defaultBranch}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -1097,108 +1059,43 @@ fun GitHubSettingsScreen(
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f) else MaterialTheme.colorScheme.surfaceContainerHigh,
-                                border = BorderStroke(1.dp, if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable {
-                                        viewModel.selectRepository(repo)
-                                    },
-                            ) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier.padding(vertical = 8.dp),
-                                ) {
-                                    Text(
-                                        if (isSelected) "✓ CI/CD Target" else "Select Target",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                    )
-                                }
+                            TextButton(onClick = { viewModel.selectRepository(repo) }, enabled = !isSelected) {
+                                Text(if (isSelected) "Selected" else "Select")
                             }
-
-                            val isCloningThis = state.cloningRepoName == repo.fullName
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
-                                modifier = Modifier
-                                    .weight(1.1f)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable(enabled = !isCloningThis) {
-                                        viewModel.cloneToPhone(repo, context) { _, message ->
-                                            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
-                                        }
-                                    },
-                            ) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier.padding(vertical = 8.dp),
-                                ) {
-                                    Text(
-                                        if (isCloningThis) "Downloading..." else "📱 Clone to Phone",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.primary,
+                            Box {
+                                var showActions by remember(repo.id) { mutableStateOf(false) }
+                                TextButton(onClick = { showActions = true }) { Text("Actions") }
+                                DropdownMenu(expanded = showActions, onDismissRequest = { showActions = false }) {
+                                    DropdownMenuItem(
+                                        text = { Text("Clone to phone") },
+                                        enabled = state.cloningRepoName == null,
+                                        onClick = {
+                                            showActions = false
+                                            viewModel.cloneToPhone(repo, context) { _, message ->
+                                                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                                            }
+                                        },
                                     )
-                                }
-                            }
-
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                modifier = Modifier
-                                    .weight(0.9f)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable {
-                                        onImportRepo(repo.cloneUrl, repo.defaultBranch)
-                                    },
-                            ) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier.padding(vertical = 8.dp),
-                                ) {
-                                    Text(
-                                        "VPS Clone",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurface,
+                                    DropdownMenuItem(
+                                        text = { Text("Clone to VPS") },
+                                        onClick = {
+                                            showActions = false
+                                            onImportRepo(repo.cloneUrl, repo.defaultBranch)
+                                        },
                                     )
-                                }
-                            }
-
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                modifier = Modifier
-                                    .weight(0.9f)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable {
-                                        try {
-                                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(repo.codespacesUrl()))
-                                            context.startActivity(intent)
-                                        } catch (_: Exception) {
-                                            Toast.makeText(context, "No browser found", Toast.LENGTH_SHORT).show()
-                                        }
-                                    },
-                            ) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier.padding(vertical = 8.dp),
-                                ) {
-                                    Text(
-                                        "Codespaces",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.secondary,
+                                    DropdownMenuItem(
+                                        text = { Text("Open Codespaces") },
+                                        onClick = {
+                                            showActions = false
+                                            try {
+                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(repo.codespacesUrl())))
+                                            } catch (_: android.content.ActivityNotFoundException) {
+                                                Toast.makeText(context, "No browser found", Toast.LENGTH_SHORT).show()
+                                            }
+                                        },
                                     )
                                 }
                             }
@@ -1272,4 +1169,51 @@ fun GitHubSettingsScreen(
             }
         }
     }
+}
+
+@Composable
+private fun BuildArtifactDialog(
+    state: BuildArtifactState,
+    onClose: () -> Unit,
+    onDownload: (digital.vmstudio.code.core.git.GitHubArtifact) -> Unit,
+    onInstall: (GitHubDownloadedApk) -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("Build artifacts") },
+        text = {
+            Column(
+                modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (state.loading) CircularProgressIndicator(Modifier.size(22.dp))
+                state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                if (state.artifacts.isEmpty() && !state.loading && state.error == null) {
+                    Text("No available artifacts for this run.")
+                }
+                state.artifacts.forEach { artifact ->
+                    TextButton(enabled = !state.loading, onClick = { onDownload(artifact) }) {
+                        Text("Download ${artifact.name}")
+                    }
+                }
+                state.apks.forEach { apk ->
+                    Text(apk.name, style = MaterialTheme.typography.titleSmall)
+                    Text(apk.details.packageName)
+                    Text("Version ${apk.details.versionName ?: "unknown"} (${apk.details.versionCode})")
+                    if (apk.details.signerSha256.isEmpty()) {
+                        Text("Signing certificate unavailable")
+                    } else {
+                        apk.details.signerSha256.forEach { fingerprint ->
+                            Text("Signer SHA-256: $fingerprint", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = { onInstall(apk) },
+                        enabled = !state.loading && apk.details.signerSha256.isNotEmpty(),
+                    ) { Text("Install APK") }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onClose) { Text("Close") } },
+    )
 }

@@ -6,6 +6,7 @@ import digital.vmstudio.code.core.common.net.NetworkMonitor
 import digital.vmstudio.code.core.common.result.VmResult
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
@@ -108,6 +109,7 @@ class VmHttpClient @Inject constructor(
         destination: File,
         policy: RetryPolicy = RetryPolicy(maxAttempts = 2),
         bypassOfflineCheck: Boolean = false,
+        maxBytes: Long? = null,
     ): VmResult<File> = withContext(ioDispatcher) {
         if (!bypassOfflineCheck) {
             offlineCheck()?.let { return@withContext VmResult.Failure(it) }
@@ -134,7 +136,19 @@ class VmHttpClient @Inject constructor(
                         val tempFile = File(destination.parentFile, "${destination.name}.part.${System.currentTimeMillis()}")
                         try {
                             tempFile.outputStream().use { out ->
-                                body.byteStream().copyTo(out)
+                                val stream = body.byteStream()
+                                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                                var total = 0L
+                                while (true) {
+                                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                                    val count = stream.read(buffer)
+                                    if (count < 0) break
+                                    total += count
+                                    if (maxBytes != null && total > maxBytes) {
+                                        return@withContext VmResult.Failure(VmError.Network(summary = "Download exceeds the allowed size"))
+                                    }
+                                    out.write(buffer, 0, count)
+                                }
                             }
                             val moved = tempFile.renameTo(destination) || runCatching {
                                 tempFile.copyTo(destination, overwrite = true)

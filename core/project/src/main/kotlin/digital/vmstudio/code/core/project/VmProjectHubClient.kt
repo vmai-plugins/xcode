@@ -2,6 +2,8 @@ package digital.vmstudio.code.core.project
 
 import digital.vmstudio.code.core.common.dispatcher.IoDispatcher
 import digital.vmstudio.code.core.common.error.VmError
+import digital.vmstudio.code.core.common.log.LogCategory
+import digital.vmstudio.code.core.common.log.VmLog
 import digital.vmstudio.code.core.common.result.VmResult
 import digital.vmstudio.code.core.database.dao.ConversationDao
 import digital.vmstudio.code.core.database.dao.MessageDao
@@ -511,36 +513,38 @@ class VmProjectHubClient @Inject constructor(
             }
         }
 
-        // 2. Auto-save OmniRoute AI Key, Endpoint URL & Model from X-Brain plugin
-        val rawAiUrl = creds.omnirouteUrl?.trim()?.trimEnd('/')?.removeSuffix("/v1")?.trimEnd('/')
-            ?.takeIf { it.isNotBlank() }
-        if (rawAiUrl != null) {
+        // Save the imported endpoint and credential together, so observers never
+        // probe the new gateway with a key from the previous gateway.
+        val aiPreferences = preferencesRepository.preferences.first()
+        val defaultAiUrl = digital.vmstudio.code.core.common.preferences.UserPreferences.DEFAULT_AI_BASE_URL
+        val rawAiUrl = creds.omnirouteUrl?.trim()?.takeIf { it.isNotEmpty() }
+        val hubAiUrl = if (rawAiUrl == null) {
+            defaultAiUrl.takeIf { aiPreferences.aiBaseUrl.isBlank() || aiPreferences.aiBaseUrl == it }
+        } else {
             val withScheme = if ("://" in rawAiUrl) rawAiUrl else "https://$rawAiUrl"
-            if (withScheme.toHttpUrlOrNull() != null) {
-                preferencesRepository.setAiBaseUrl(withScheme)
-            }
-        } else if (preferencesRepository.preferences.first().aiBaseUrl.isBlank()) {
-            preferencesRepository.setAiBaseUrl(
-                digital.vmstudio.code.core.common.preferences.UserPreferences.DEFAULT_AI_BASE_URL,
-            )
+            withScheme.toHttpUrlOrNull()
+                ?.takeIf { it.isHttps && it.username.isEmpty() && it.password.isEmpty() && it.query == null && it.fragment == null }
+                ?.toString()?.trimEnd('/')?.removeSuffix("/v1")?.trimEnd('/')
         }
         val aiKey = creds.omnirouteKey?.trim()?.takeIf { it.isNotBlank() }
-        if (aiKey != null) {
+        if (hubAiUrl != null && aiKey != null) {
             val secret = Secret.of(aiKey)
             try {
-                val previous = preferencesRepository.preferences.first().aiApiKeyCredentialId
-                when (val putRes = credentialStore.put(SecretType.AI_API_KEY, "Hub OmniRoute Key", secret)) {
+                val previous = aiPreferences.aiApiKeyCredentialId
+                when (val stored = credentialStore.put(SecretType.AI_API_KEY, "Hub OmniRoute Key", secret)) {
                     is VmResult.Success -> {
-                        preferencesRepository.setAiApiKeyCredentialId(putRes.value.id)
-                        if (previous != null && previous != putRes.value.id) {
-                            runCatching { credentialStore.delete(previous) }
+                        preferencesRepository.setAiGateway(hubAiUrl, stored.value.id)
+                        if (previous != null && previous != stored.value.id) {
+                            credentialStore.delete(previous)
                         }
                     }
-                    is VmResult.Failure -> {}
+                    is VmResult.Failure -> VmLog.w(LogCategory.NETWORK, "VmProjectHubClient", "Could not store the OmniRoute credential")
                 }
             } finally {
                 secret.wipe()
             }
+        } else if (rawAiUrl != null && hubAiUrl != null && aiPreferences.aiApiKeyCredentialId.isNullOrBlank()) {
+            preferencesRepository.setAiBaseUrl(hubAiUrl)
         }
         creds.defaultModel?.takeIf { it.isNotBlank() }?.let { model ->
             preferencesRepository.setAiModel(model, "custom")

@@ -12,8 +12,10 @@ import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import digital.vmstudio.code.core.common.format.resolveDisplayName
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -79,6 +81,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -137,6 +140,7 @@ internal fun ModernComposer(
     availableProjects: List<Project> = emptyList(),
     githubRepositories: List<GitHubRepository> = emptyList(),
     availableServers: List<ChatServerOption> = emptyList(),
+    connectorMentions: List<ComposerConnectorMention> = emptyList(),
     onPinGitHubRepo: ((GitHubRepository) -> Unit)? = null,
     onPinProject: ((Project) -> Unit)? = null,
     onRefreshGitHub: (() -> Unit)? = null,
@@ -178,13 +182,7 @@ internal fun ModernComposer(
     val activeMentionQuery by remember(textState) {
         derivedStateOf {
             val currentText = textState.text
-            val lastAt = currentText.lastIndexOf('@')
-            if (lastAt >= 0) {
-                val afterAt = currentText.substring(lastAt + 1)
-                if (!afterAt.contains(' ') && !afterAt.contains('\n') && !afterAt.contains('"')) {
-                    afterAt
-                } else null
-            } else null
+            activeComposerMention(currentText)?.value?.drop(1)
         }
     }
 
@@ -462,10 +460,7 @@ internal fun ModernComposer(
         if (showMentions) {
             val query = activeMentionQuery.orEmpty()
             val replaceAtTag: (String) -> Unit = { insertion ->
-                val cur = textState.text
-                val idx = cur.lastIndexOf('@')
-                val beforeAt = if (idx >= 0) cur.substring(0, idx) else cur
-                textState.text = "$beforeAt$insertion"
+                textState.text = insertComposerMention(textState.text, insertion)
             }
             val matchingProjects = remember(availableProjects, query) {
                 if (query.isBlank()) availableProjects.take(6)
@@ -501,6 +496,17 @@ internal fun ModernComposer(
                         },
                     )
                 }
+
+                connectorMentions.asSequence()
+                    .filter { it.name.contains(query, ignoreCase = true) }
+                    .take(6)
+                    .forEach { connector ->
+                        MentionChip(
+                            label = connector.name,
+                            icon = Icons.Default.Extension,
+                            onClick = { replaceAtTag(formatComposerConnectorMention(connector.id)) },
+                        )
+                    }
 
                 matchingProjects.forEach { project ->
                     val insertText = if (project.name.contains(" ")) "@\"${project.name}\" " else "@${project.name} "
@@ -875,6 +881,8 @@ internal fun ModernComposer(
             onOpenConnectors = onOpenConnectors,
             onOpenSwarmGuide = { showSwarmGuide = true },
             onOpenMentions = { showMentionSheet = true },
+            connectorMentions = connectorMentions,
+            onMentionConnector = { textState.text = insertComposerMention(textState.text, formatComposerConnectorMention(it)) },
             onSend = onSend,
             onSendInBackground = onSendInBackground,
             onStop = onStop,
@@ -913,18 +921,12 @@ internal fun ModernComposer(
             githubRepositories = githubRepositories,
             availableServers = availableServers,
             onSelectMention = { token ->
-                val formatted = if (token.contains(" ")) "@\"$token\" " else "@$token "
-                val cur = textState.text
-                val updated = if (cur.isBlank()) {
-                    formatted
-                } else if (cur.endsWith("@")) {
-                    cur.dropLast(1) + formatted
-                } else if (cur.endsWith(" ")) {
-                    cur + formatted
-                } else {
-                    "$cur $formatted"
+                val insertion = when {
+                    token == "file: " -> "@file: "
+                    token.any(Char::isWhitespace) -> "@\"$token\" "
+                    else -> "@$token "
                 }
-                textState.text = updated
+                textState.text = insertComposerMention(textState.text, insertion)
                 showMentionSheet = false
             },
             onPinGitHubRepo = onPinGitHubRepo,
@@ -1017,6 +1019,8 @@ private fun ComposerInputCapsule(
     onOpenConnectors: (() -> Unit)?,
     onOpenSwarmGuide: () -> Unit,
     onOpenMentions: () -> Unit,
+    connectorMentions: List<ComposerConnectorMention>,
+    onMentionConnector: (String) -> Unit,
     onSend: (String) -> Unit,
     onSendInBackground: (String, () -> Unit) -> Unit,
     onStop: () -> Unit,
@@ -1052,15 +1056,14 @@ private fun ComposerInputCapsule(
                 onPermissionModeChange = onPermissionModeChange,
                 onSquadPresetChange = onSquadPresetChange,
                 onOpenConnectors = onOpenConnectors,
+                connectorMentions = connectorMentions,
+                onMentionConnector = onMentionConnector,
                 onOpenSwarmGuide = onOpenSwarmGuide,
                 onTriggerWebSearch = {
                     val trimmed = textState.text.trim()
                     textState.text = if (trimmed.startsWith("@web")) trimmed else "@web $trimmed".trim()
                 },
-                onTriggerPlan = {
-                    val trimmed = textState.text.trim()
-                    textState.text = if (trimmed.startsWith("/plan")) trimmed else "/plan $trimmed".trim()
-                },
+                onTriggerPlan = { onPermissionModeChange(AgentPermissionMode.PLAN) },
                 onTriggerCompact = { textState.text = "/compact" },
                 onSendInBackground = { onSendInBackground(textState.text) { textState.text = "" } },
             )
@@ -1325,6 +1328,8 @@ private fun ComposerPlusMenu(
     folderName: String,
     permissionMode: AgentPermissionMode,
     squadPreset: digital.vmstudio.code.core.ai.model.AgentSquadPreset = digital.vmstudio.code.core.ai.model.AgentSquadPreset.FULL_STACK,
+    connectorMentions: List<ComposerConnectorMention>,
+    onMentionConnector: (String) -> Unit,
     onAttach: (Uri) -> Unit,
     onEditDirectory: () -> Unit,
     onPermissionModeChange: (AgentPermissionMode) -> Unit,
@@ -1337,8 +1342,30 @@ private fun ComposerPlusMenu(
     onSendInBackground: () -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
-        uris.forEach(onAttach)
+    val context = LocalContext.current
+    var capturePath by rememberSaveable { mutableStateOf<String?>(null) }
+    val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { captured ->
+        capturePath?.let { path ->
+            val file = java.io.File(path)
+            if (captured && file.length() > 0L) {
+                onAttach(FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file))
+            } else {
+                file.delete()
+            }
+        }
+        capturePath = null
+    }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        uris.forEach { uri ->
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            onAttach(uri)
+        }
+    }
+    val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris ->
+        uris.forEach { uri ->
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            onAttach(uri)
+        }
     }
 
     Box {
@@ -1356,11 +1383,36 @@ private fun ComposerPlusMenu(
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             DropdownMenuItem(
-                text = { Text("Attach files") },
+                text = { Text("Take photo") },
+                leadingIcon = { Icon(Icons.Default.Add, contentDescription = null) },
+                onClick = {
+                    expanded = false
+                    try {
+                        val folder = java.io.File(context.cacheDir, "chat-camera").apply { mkdirs() }
+                        val file = java.io.File.createTempFile("photo-", ".jpg", folder)
+                        capturePath = file.path
+                        camera.launch(FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file))
+                    } catch (error: Exception) {
+                        capturePath?.let { java.io.File(it).delete() }
+                        capturePath = null
+                        Toast.makeText(context, "Could not open the camera", Toast.LENGTH_SHORT).show()
+                    }
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Add photos") },
                 leadingIcon = { Icon(Icons.Default.AttachFile, contentDescription = null) },
                 onClick = {
                     expanded = false
-                    picker.launch("*/*")
+                    photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Add files") },
+                leadingIcon = { Icon(Icons.Default.AttachFile, contentDescription = null) },
+                onClick = {
+                    expanded = false
+                    picker.launch(arrayOf("*/*"))
                 },
             )
             DropdownMenuItem(
@@ -1380,6 +1432,16 @@ private fun ComposerPlusMenu(
                     onEditDirectory()
                 },
             )
+            connectorMentions.take(6).forEach { connector ->
+                DropdownMenuItem(
+                    text = { Text(connector.name) },
+                    leadingIcon = { Icon(Icons.Default.Extension, contentDescription = null) },
+                    onClick = {
+                        expanded = false
+                        onMentionConnector(connector.id)
+                    },
+                )
+            }
             if (onOpenConnectors != null) {
                 DropdownMenuItem(
                     text = {
@@ -1505,7 +1567,7 @@ private fun ComposerPlusMenu(
                 DropdownMenuItem(
                     text = {
                         Column {
-                            Text("Architectural Plan (/plan)")
+                            Text("Plan mode")
                             Text(
                                 text = "Draft step-by-step design before code edits",
                                 style = MaterialTheme.typography.bodySmall,

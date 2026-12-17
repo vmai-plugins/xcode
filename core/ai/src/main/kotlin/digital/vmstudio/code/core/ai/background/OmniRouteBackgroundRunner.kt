@@ -130,7 +130,9 @@ class OmniRouteBackgroundRunner @Inject constructor(
     suspend fun list(serverId: String, workingDirectory: String? = null): VmResult<List<BackgroundRun>> =
         withContext(ioDispatcher) {
             val scope = workingDirectory?.let { " " + quote(it) }.orEmpty()
-            when (val result = execute(serverId, "$RUNNER list$scope 2>/dev/null || echo '[]'")) {
+            // Only this fixed read-only action may poll without a confirmation.
+            val command = "if [ -f ~/$RUNNER_PATH ]; then $RUNNER list$scope; else printf '[]'; fi"
+            when (val result = execute(serverId, command, backgroundListing = true)) {
                 is VmResult.Failure -> result
                 is VmResult.Success -> VmResult.Success(BackgroundRunParser.parse(result.value))
             }
@@ -216,9 +218,19 @@ class OmniRouteBackgroundRunner @Inject constructor(
             "if command -v setsid >/dev/null; then setsid nohup $run & else nohup $run & fi; echo started"
     }
 
-    private suspend fun execute(serverId: String, command: String): VmResult<String> =
+    private suspend fun execute(
+        serverId: String,
+        command: String,
+        backgroundListing: Boolean = false,
+    ): VmResult<String> =
         run {
-            when (val result = commandGuard.run(serverId, command, CommandLimits.QUICK, requestedByAgent = true)) {
+            when (val result = commandGuard.run(
+                serverId,
+                command,
+                CommandLimits.QUICK,
+                requestedByAgent = !backgroundListing,
+                bypassConfirmation = backgroundListing,
+            )) {
                 is VmResult.Failure -> result
                 // A command that ran but failed (a missing folder for `cd`, a refused
                 // mkdir) used to count as success: the run was reported as started
