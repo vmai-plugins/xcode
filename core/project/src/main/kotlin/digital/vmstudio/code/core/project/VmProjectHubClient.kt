@@ -859,7 +859,9 @@ class VmProjectHubClient @Inject constructor(
                         val root = runCatching { json.parseToJsonElement(detailRes.value) as? JsonObject }.getOrNull()
                             ?: continue
                         val cObj = root["conversation"] as? JsonObject ?: continue
-                        val msgsArray = root["messages"] as? JsonArray ?: JsonArray(emptyList())
+                        val msgsArray = root["messages"] as? JsonArray ?: continue
+                        if (cObj.str("id") != convId || cObj.long("updatedAtMillis") != serverUpdatedAt) continue
+                        if (!validChatMessages(convId, msgsArray)) continue
 
                         val entity = ConversationEntity(
                             id = cObj.str("id") ?: convId,
