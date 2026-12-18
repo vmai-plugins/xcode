@@ -91,7 +91,7 @@ class GoogleDriveConnector @Inject constructor(
         return when (val listRes = driveManager.listBackups(accessToken)) {
             is VmResult.Success -> {
                 cachedStatus = ConnectorStatus.CONNECTED
-                ConnectorResult(true, "Google Workspace connected (${listRes.value.size} Drive backups)")
+                ConnectorResult(true, "Drive access verified (${listRes.value.size} backups)")
             }
             is VmResult.Failure -> {
                 cachedStatus = ConnectorStatus.ERROR
