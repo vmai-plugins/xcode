@@ -16,9 +16,11 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -65,7 +67,7 @@ class ChatBackupService @Inject internal constructor(
                 account.googleWorkspaceEmail?.takeIf {
                     account.googleDriveTokenCredentialId != null || account.googleDriveRefreshTokenCredentialId != null
                 }
-            }.collect { email ->
+            }.collectLatest { email ->
                 if (_state.value.account != email) {
                     _state.value = ChatBackupState(
                         account = email,
@@ -74,7 +76,10 @@ class ChatBackupService @Inject internal constructor(
                         folderId = email?.let { prefs.getString(key(it, "folder"), null) },
                     )
                 }
-                if (_state.value.enabled && email != null) ChatBackupWorker.enqueue(context)
+                if (_state.value.enabled && email != null) {
+                    delay(5_000)
+                    ChatBackupWorker.enqueue(context)
+                }
             }
         }
     }
@@ -125,7 +130,10 @@ class ChatBackupService @Inject internal constructor(
                         }
                         val messages = database.messageDao().observeForConversation(chat.id).first()
                         require(messages.size <= 20_000) { "A chat has too many messages for backup." }
-                        if (messages.any { it.status in setOf(MessageStatus.PENDING, MessageStatus.STREAMING) }) null
+                        if (messages.any { it.status in setOf(MessageStatus.PENDING, MessageStatus.STREAMING) }) {
+                            pending = true
+                            null
+                        }
                         else snapshot(current, messages, deviceId)
                     } ?: continue
                     val body = snapshotJson.encodeToString(saved)
@@ -230,10 +238,3 @@ class ChatBackupService @Inject internal constructor(
 
     private fun key(email: String, field: String) = snapshotHash(email.lowercase()) + "-" + field
 }
-
-internal fun fileName(snapshot: ChatSnapshot, text: String): String =
-    "chat-${snapshotHash(snapshot.id).take(32)}-${snapshotHash(snapshot.deviceId).take(16)}-${snapshot.updated.toString().padStart(19, '0')}-${snapshotHash(text)}.json"
-
-internal fun parseSnapshotName(name: String): Pair<String, String>? =
-    Regex("^chat-([a-f0-9]{32}-[a-f0-9]{16})-([0-9]{19})-[a-f0-9]{64}\\.json$")
-        .matchEntire(name)?.let { it.groupValues[1] to it.groupValues[2] }

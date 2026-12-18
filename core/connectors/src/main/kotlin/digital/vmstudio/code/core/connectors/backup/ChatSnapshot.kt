@@ -76,3 +76,10 @@ internal fun restoredId(snapshot: ChatSnapshot): String =
 
 internal fun restoredMessageId(chat: String, message: String): String =
     "drive-" + snapshotHash(chat + "\u0000" + message)
+
+internal fun fileName(snapshot: ChatSnapshot, text: String): String =
+    "chat-${snapshotHash(snapshot.id).take(32)}-${snapshotHash(snapshot.deviceId).take(16)}-${snapshot.updated.toString().padStart(19, '0')}-${snapshotHash(text)}.json"
+
+internal fun parseSnapshotName(name: String): Pair<String, String>? =
+    Regex("^chat-([a-f0-9]{32}-[a-f0-9]{16})-([0-9]{19})-[a-f0-9]{64}\\.json$")
+        .matchEntire(name)?.let { it.groupValues[1] to it.groupValues[2] }
