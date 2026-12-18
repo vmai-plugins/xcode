@@ -39,7 +39,9 @@ class ChatBackupWorker(context: Context, params: WorkerParameters) : CoroutineWo
                 .setInitialDelay(if (immediately) 0 else 15, TimeUnit.SECONDS)
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
                 .build()
-            WorkManager.getInstance(context).enqueueUniqueWork("chat-drive-backup", ExistingWorkPolicy.KEEP, request)
+            WorkManager.getInstance(context).enqueueUniqueWork(
+                "chat-drive-backup", ExistingWorkPolicy.APPEND_OR_REPLACE, request,
+            )
         }
 
         fun periodic(context: Context) {
