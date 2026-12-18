@@ -352,7 +352,12 @@ class McpClient @Inject constructor(
             }
         }
 
-        return httpClient.execute(request, RetryPolicy(maxAttempts = 2))
+        // A lost reply does not mean the server did not perform the tool action.
+        val attempts = when (rpcRequest.method) {
+            "tools/list", "resources/list", "resources/read" -> 2
+            else -> 1
+        }
+        return httpClient.execute(request, RetryPolicy(maxAttempts = attempts))
             .flatMap { body ->
                 vmCatching {
                     parseRpcPayload(extractJsonFromSseOrPlain(body), rpcRequest.id)
