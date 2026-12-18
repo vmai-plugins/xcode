@@ -433,17 +433,10 @@ internal fun HealthBanner(
                 }
             }
             Text(
-                text = health.diagnosis ?: hint,
+                text = hint,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            if (health.diagnosis != null) {
-                Text(
-                    text = hint,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
             Row(horizontalArrangement = Arrangement.spacedBy(VmTheme.spacing.sm)) {
                 VmButton(text = "Check again", onClick = onRetry, style = VmButtonStyle.Secondary)
                 if (isGateway) {
