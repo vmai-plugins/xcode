@@ -828,7 +828,7 @@ class VmProjectHubClient @Inject constructor(
 
         val jsonArray = runCatching {
             json.parseToJsonElement((listResult as VmResult.Success).value) as? JsonArray
-        }.getOrNull() ?: return VmResult.Success(0)
+        }.getOrNull() ?: return VmResult.Failure(VmError.Validation("Invalid chat list from Hub. Retry sync."))
 
         var restoredCount = 0
 
