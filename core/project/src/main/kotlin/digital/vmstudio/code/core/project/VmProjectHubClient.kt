@@ -834,9 +834,11 @@ class VmProjectHubClient @Inject constructor(
         var restoredCount = 0
 
         for (item in jsonArray) {
+            // Count each entry until verified unchanged or fully imported, including early continues.
+            failedCount++
             val convObj = item as? JsonObject ?: continue
-            val convId = convObj.str("id") ?: continue
-            val serverUpdatedAt = convObj.long("updatedAtMillis") ?: 0L
+            val convId = convObj.str("id")?.takeIf { it.isNotBlank() } ?: continue
+            val serverUpdatedAt = convObj.long("updatedAtMillis") ?: continue
 
             val localConv = conversationDao.getById(convId)
             if (localConv == null || serverUpdatedAt > localConv.updatedAtMillis) {
