@@ -12,8 +12,10 @@ import digital.vmstudio.code.core.ai.provider.GatewayStatusMonitor
 @Composable
 internal fun GatewayStatusCard(state: AgentChatUiState, onRefresh: () -> Unit, modifier: Modifier = Modifier) {
     val health = state.health
-    // The actionable health banner already covers unsuccessful checks.
-    if (!state.isCheckingHealth && health != null && (!health.isAvailable || !health.isAuthenticated)) return
+    // Show the status only when health is available and authenticated
+    // OR when the gateway is checking.
+    if (!state.isCheckingHealth && health != null && health.isAvailable && health.isAuthenticated) return
+
     Surface(
         onClick = onRefresh,
         enabled = !state.isCheckingHealth,
