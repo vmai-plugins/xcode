@@ -1,10 +1,10 @@
-# Chat backup and sync — engineering backlog
+# Chat backup and sync — engineering roadmap
 
 Proposals, not implemented features. A = Android, H = Hub, O = operations. Complexity: L = substantial subsystem, XL = coordinated protocol, migration or recovery work. Each checkbox includes its acceptance test. Hub capabilities need verification before API changes.
 
 ## P0 — protect existing history
 
-- [ ] 01 A/L — Strict snapshot validation and partial reports. Reject missing messages, identities, roles or ordering rather than inventing defaults. One malformed chat among ten leaves nine usable and one explicitly pending.
+- [x] 01 A/L — Strict snapshot validation and partial reports. Reject missing messages, identities, roles or ordering rather than inventing defaults. One malformed chat among ten leaves nine usable and one explicitly pending.
 - [ ] 02 A/L — Atomic restore and repair. Validate then commit a conversation, messages and checkpoint together. Kill mid-import; retry must restore all messages even when timestamps match.
 - [ ] 03 A/L — Project-independent restore. Stage unresolved project references without creating a fake project; a fresh device can read history before linking the workspace. Confirm deletion scope before project cascade.
 - [ ] 04 A+H/XL — Account and Hub isolation. Partition data and work by account and destination. Switch accounts during upload; no old data reaches the new account. Quarantine unowned legacy rows until linked.
