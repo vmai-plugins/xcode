@@ -469,7 +469,7 @@ internal fun TranscriptRow(
         }
 
         // The reply is plain text on the page, not a bubble.
-        is TranscriptItem.AssistantText -> AssistantReply(item.text)
+        is TranscriptItem.AssistantText -> SourceReply(item.id, item.text) { AssistantReply(item.text) }
 
         // Formatted while it streams, not only once finished: raw `**`, `##` and
         // table pipes showed for the whole length of a long reply.
