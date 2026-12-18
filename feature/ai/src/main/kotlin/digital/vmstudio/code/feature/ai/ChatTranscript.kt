@@ -473,7 +473,9 @@ internal fun TranscriptRow(
 
         // Formatted while it streams, not only once finished: raw `**`, `##` and
         // table pipes showed for the whole length of a long reply.
-        is TranscriptItem.StreamingText -> MarkdownText(
+        is TranscriptItem.StreamingText -> if (isLongSourceReply(item.text)) {
+            SourceReply(item.id, item.text) { MarkdownText(markdown = item.text + "▌") }
+        } else MarkdownText(
             markdown = item.text + "▌",
             modifier = Modifier
                 .fillMaxWidth()
