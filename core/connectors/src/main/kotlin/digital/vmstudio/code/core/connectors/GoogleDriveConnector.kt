@@ -86,7 +86,7 @@ class GoogleDriveConnector @Inject constructor(
         )
         if (accessToken.isNullOrBlank()) {
             cachedStatus = ConnectorStatus.NOT_CONFIGURED
-            return ConnectorResult(false, null, "Not signed in. Tap 1-Click Google Workspace.")
+            return ConnectorResult(false, null, "Drive access unavailable. Check your connection or review Google Workspace permissions.")
         }
         return when (val listRes = driveManager.listBackups(accessToken)) {
             is VmResult.Success -> {
