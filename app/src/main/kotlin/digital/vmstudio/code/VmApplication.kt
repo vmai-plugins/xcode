@@ -40,6 +40,7 @@ class VmApplication : Application() {
     @Inject lateinit var preferencesRepository: dagger.Lazy<UserPreferencesRepository>
 
     @Inject @ApplicationScope lateinit var applicationScope: CoroutineScope
+    @Inject lateinit var driveChatBackup: dagger.Lazy<digital.vmstudio.code.core.connectors.backup.ChatBackupService>
 
     override fun onCreate() {
         super.onCreate()
@@ -51,6 +52,7 @@ class VmApplication : Application() {
         applicationScope.launch { preferencesRepository.get().migrateLegacyAiDefaults() }
         reconcileInterruptedWork()
         wireCloudChatSync()
+        applicationScope.launch { driveChatBackup.get().start(applicationScope) }
         checkForUpdateLater()
         startBackgroundModelSync()
     }

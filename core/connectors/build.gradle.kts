@@ -9,6 +9,7 @@ android {
 }
 
 dependencies {
+    implementation(libs.androidx.work.runtime.ktx)
     implementation("com.google.android.gms:play-services-auth:22.0.0")
     api(projects.core.common)
     api(projects.core.network)

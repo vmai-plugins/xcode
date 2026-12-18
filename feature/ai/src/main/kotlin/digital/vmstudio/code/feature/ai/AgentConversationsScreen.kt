@@ -149,6 +149,7 @@ fun AgentConversationsScreen(
         },
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+            ChatBackupPanel(onConnectGoogle = onOpenConnectors)
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
