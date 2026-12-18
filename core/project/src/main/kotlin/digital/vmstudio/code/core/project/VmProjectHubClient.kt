@@ -841,7 +841,9 @@ class VmProjectHubClient @Inject constructor(
             val serverUpdatedAt = convObj.long("updatedAtMillis") ?: continue
 
             val localConv = conversationDao.getById(convId)
-            if (localConv == null || serverUpdatedAt > localConv.updatedAtMillis) {
+            if (localConv != null && serverUpdatedAt <= localConv.updatedAtMillis) {
+                failedCount--
+            } else {
                 val detailRequest = Request.Builder()
                     .url("$baseUrl/chats/$convId")
                     .header("X-VMPJ-Key", hubKey)
