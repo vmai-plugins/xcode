@@ -901,6 +901,7 @@ class VmProjectHubClient @Inject constructor(
                             )
                             messageDao.upsert(msgEntity)
                         }
+                        failedCount--
                         restoredCount++
                     }
                 }
