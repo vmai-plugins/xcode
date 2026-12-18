@@ -33,7 +33,7 @@ class GoogleDriveConnector @Inject constructor(
         id = "google-drive",
         name = "Google Workspace (Drive, Sheets & Gmail)",
         category = ConnectorCategory.STORAGE,
-        description = "1-click Google sign-in for Drive backups, Google Sheets tables, and Gmail automation.",
+        description = "Signing in to X-Codes does not grant file access. This optional connection requests full Drive access, Sheets access and permission to read and modify Gmail.",
         capabilities = setOf(ConnectorCapability.BACKUP, ConnectorCapability.SYNC, ConnectorCapability.LIST_FILES),
         requiresConfiguration = true,
         configFields = listOf(
