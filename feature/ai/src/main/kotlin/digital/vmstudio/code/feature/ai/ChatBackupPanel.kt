@@ -51,6 +51,8 @@ internal fun ChatBackupPanel(onConnectGoogle: () -> Unit, viewModel: ChatBackupV
                     Text(email, style = MaterialTheme.typography.titleSmall)
                     Text("Backups are JSON files in X-Codes Chat Backups on your Drive. They include chat text, reasoning and project paths. Your Google account controls access. Copies remain in Drive when you delete a local chat or uninstall X-Codes.",
                         style = MaterialTheme.typography.bodySmall)
+                    Text("Attachments and detailed tool execution logs need separate exports. Backups use your Drive account permissions; they have no additional passphrase.",
+                        style = MaterialTheme.typography.bodySmall)
                     if (backup.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                     backup.message?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                     if (backup.lastBackup > 0) Text(

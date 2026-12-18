@@ -65,6 +65,9 @@ interface ConversationDao {
 
 @Dao
 interface MessageDao {
+    @Query("SELECT * FROM message WHERE conversationId = :conversationId ORDER BY sequence ASC, createdAtMillis ASC, id ASC LIMIT 20001")
+    suspend fun backupMessages(conversationId: String): List<MessageEntity>
+
     @Query("SELECT COALESCE(SUM(length(CAST(content AS BLOB)) + COALESCE(length(CAST(reasoning AS BLOB)), 0)), 0) FROM message WHERE conversationId = :conversationId")
     suspend fun backupContentBytes(conversationId: String): Long
 

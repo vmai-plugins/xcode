@@ -128,7 +128,7 @@ class ChatBackupService @Inject internal constructor(
                         require(database.messageDao().backupContentBytes(chat.id) <= 3 * 1024 * 1024) {
                             "A chat exceeds the backup size limit. Export it before deleting this app."
                         }
-                        val messages = database.messageDao().observeForConversation(chat.id).first()
+                        val messages = database.messageDao().backupMessages(chat.id)
                         require(messages.size <= 20_000) { "A chat has too many messages for backup." }
                         if (messages.any { it.status in setOf(MessageStatus.PENDING, MessageStatus.STREAMING) }) {
                             pending = true
@@ -185,7 +185,7 @@ class ChatBackupService @Inject internal constructor(
                         checkAccount(account)
                         val local = database.conversationDao().getById(saved.id)
                         if (local != null) {
-                            val messages = database.messageDao().observeForConversation(saved.id).first()
+                            val messages = database.messageDao().backupMessages(saved.id)
                             if (snapshot(local, messages, saved.deviceId) == saved) return@withTransaction
                         }
                         if (database.conversationDao().getById(id) != null) return@withTransaction
@@ -198,7 +198,7 @@ class ChatBackupService @Inject internal constructor(
                     }
                     val restoredChat = database.conversationDao().getById(id)
                     if (restoredChat != null) {
-                        val messages = database.messageDao().observeForConversation(id).first()
+                        val messages = database.messageDao().backupMessages(id)
                         prefs.edit().putString(key(account, "restored-" + id),
                             snapshotHash(snapshotJson.encodeToString(snapshot(restoredChat, messages, deviceId)))).apply()
                     }
