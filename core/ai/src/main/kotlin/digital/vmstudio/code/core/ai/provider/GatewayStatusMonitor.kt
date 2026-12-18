@@ -46,7 +46,7 @@ class GatewayStatusMonitor @Inject constructor(
      */
     suspend fun refresh(): GatewayStatus = withContext(Dispatchers.Default) {
         val started = System.currentTimeMillis()
-        val healthResult = providers.checkHealth(null)
+        val healthResult = providers.checkHealth(providers.active(), null)
 
         val status = when (healthResult) {
             is VmResult.Failure -> GatewayStatus.Error(
