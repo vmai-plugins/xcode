@@ -878,7 +878,7 @@ class VmProjectHubClient @Inject constructor(
                             createdAtMillis = cObj.long("createdAtMillis") ?: System.currentTimeMillis(),
                             updatedAtMillis = cObj.long("updatedAtMillis") ?: System.currentTimeMillis(),
                         )
-                        conversationDao.upsert(entity)
+                        val restoredMessages = ArrayList<MessageEntity>(msgsArray.size)
 
                         for (mEl in msgsArray) {
                             val mObj = mEl as? JsonObject ?: continue
