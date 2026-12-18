@@ -81,7 +81,7 @@ fun AuthScreen(
         )
         Spacer(modifier = Modifier.height(10.dp))
         Text(
-            text = "Sign in with Google (X-Brain) or GitHub to sync workspaces, repos, and settings.",
+            text = "Sign in with Google or GitHub to access your workspace. Google Drive access is optional and managed in Connectors.",
             style = MaterialTheme.typography.bodyLarge,
             textAlign = TextAlign.Center,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
