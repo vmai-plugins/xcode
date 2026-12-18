@@ -45,7 +45,7 @@ class GoogleDriveConnector @Inject constructor(
                 required = false,
             ),
         ),
-        primaryOAuthLabel = "1-Click Google Workspace (Drive, Sheets & Gmail)",
+        primaryOAuthLabel = "Review Google Workspace permissions",
     )
 
     override val status: ConnectorStatus
