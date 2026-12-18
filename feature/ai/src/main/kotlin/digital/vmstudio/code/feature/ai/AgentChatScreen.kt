@@ -602,7 +602,8 @@ fun AgentChatScreen(
                     // Gateway status: a clean card the user can read, instead of raw
                     // source code or HTTP bodies leaking into the transcript.
                     digital.vmstudio.code.feature.ai.GatewayStatusCard(
-                        state = state.gatewayStatus,
+                        state = state,
+                        onRefresh = viewModel::checkHealth,
                         modifier = Modifier.padding(horizontal = spacing.md, vertical = 4.dp),
                     )
                 }
