@@ -908,6 +908,9 @@ class VmProjectHubClient @Inject constructor(
             }
         }
 
+        if (failedCount > 0) {
+            return VmResult.Failure(VmError.Validation("Restored $restoredCount chats. $failedCount could not be restored. Retry sync."))
+        }
         return VmResult.Success(restoredCount)
     }
 
