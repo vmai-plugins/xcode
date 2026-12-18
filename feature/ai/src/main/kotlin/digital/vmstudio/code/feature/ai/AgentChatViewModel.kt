@@ -304,30 +304,15 @@ class AgentChatViewModel @Inject constructor(
 
     init {
         applyStoredDefaults()
-        // Restore pending tool approvals survived from a prior process run so the UI
-        // can show them again immediately instead of losing them on restart.
+        // Gateway status polling
         viewModelScope.launch {
-            val persisted = toolApprovalGate.loadPersisted()
-            if (persisted.isNotEmpty()) {
-                _uiState.update { state ->
-                    val toolCalls = persisted.values.map { req ->
-                        TranscriptItem.ToolCall(
-                            id = req.id,
-                            name = req.toolName,
-                            summary = req.summary,
-                            affectedPath = req.affectedPath,
-                            isRunning = false,
-                            isPendingApproval = true,
-                        )
-                    }
-                    val pendingMap = toolCalls.associateBy { it.id }
-                    state.copy(
-                        transcript = state.transcript + toolCalls,
-                        pendingToolCalls = pendingMap,
-                    )
-                }
+            while (isActive) {
+                checkHealth()
+                delay(30_000)
             }
         }
+        
+        // Restore pending tool approvals...
         viewModelScope.launch {
             projectRepository.observeAll().collect { projects ->
                 _uiState.update { it.copy(availableProjects = projects) }
