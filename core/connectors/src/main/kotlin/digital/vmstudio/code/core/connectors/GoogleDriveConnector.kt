@@ -141,7 +141,7 @@ class GoogleDriveConnector @Inject constructor(
 
     override suspend fun configure(settings: Map<String, String>): ConnectorResult {
         val token = settings["token"]?.trim()?.takeIf { it.isNotBlank() }
-            ?: return ConnectorResult(false, null, "Use 1-Click Google Workspace above or provide an OAuth token.")
+            ?: return ConnectorResult(false, null, "Review Google Workspace permissions above or provide an OAuth token.")
         val previousId = preferencesRepository.preferences.first().googleDriveTokenCredentialId
         val secret = Secret.of(token)
         val stored = try {
