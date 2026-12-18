@@ -239,7 +239,7 @@ class AuthViewModel @Inject constructor(
                                         runCatching { credentialStore.delete(previousId) }
                                     }
                                     _uiState.value = _uiState.value.copy(isLoading = false, error = null, isSignedIn = true)
-                                    driveOAuthState.updateStatus("Google Workspace connected (Drive, Sheets & Gmail ready).")
+                                    driveOAuthState.updateStatus("Google Workspace authorization saved. Test Drive access in Connectors.")
                                 }
                                 is digital.vmstudio.code.core.common.result.VmResult.Failure -> {
                                     _uiState.value = _uiState.value.copy(
