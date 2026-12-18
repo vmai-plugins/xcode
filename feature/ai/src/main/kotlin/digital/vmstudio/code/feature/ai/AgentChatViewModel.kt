@@ -304,15 +304,28 @@ class AgentChatViewModel @Inject constructor(
 
     init {
         applyStoredDefaults()
-        // Gateway status polling
+        // Restore pending approvals after process death without executing them.
         viewModelScope.launch {
-            while (isActive) {
-                checkHealth()
-                delay(30_000)
+            val persisted = toolApprovalGate.loadPersisted()
+            if (persisted.isNotEmpty()) {
+                val calls = persisted.values.map { req ->
+                    TranscriptItem.ToolCall(
+                        id = req.id,
+                        name = req.toolName,
+                        summary = req.summary,
+                        affectedPath = req.affectedPath,
+                        isRunning = false,
+                        isPendingApproval = true,
+                    )
+                }
+                _uiState.update { state ->
+                    state.copy(
+                        transcript = state.transcript + calls.filterNot { call -> state.transcript.any { it.id == call.id } },
+                        pendingToolCalls = calls.associateBy { it.id } + state.pendingToolCalls,
+                    )
+                }
             }
         }
-        
-        // Restore pending tool approvals...
         viewModelScope.launch {
             projectRepository.observeAll().collect { projects ->
                 _uiState.update { it.copy(availableProjects = projects) }
