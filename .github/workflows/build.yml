@@ -44,7 +44,10 @@ jobs:
       - name: Assemble debug
         run: |
           set -o pipefail
-          ./gradlew assembleDebug --stacktrace 2>&1 | tee build.log
+          ./gradlew assembleDebug --stacktrace 2>&1 | tee build.log || {
+            grep -m 12 -E '^e: |^Execution failed for task|^.*\.java:[0-9]+: error:' build.log | sed 's/^/::error::/' || true
+            exit 1
+          }
 
       # The full compiler output is essential when the APK build fails. This must
       # run even when the previous step failed; Nightly otherwise only reports a
