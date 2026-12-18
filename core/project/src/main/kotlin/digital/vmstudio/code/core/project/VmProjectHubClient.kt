@@ -901,7 +901,14 @@ class VmProjectHubClient @Inject constructor(
                                 createdAtMillis = mObj.long("createdAtMillis") ?: System.currentTimeMillis(),
                                 sequence = mObj.long("sequence") ?: 0L,
                             )
-                            messageDao.upsert(msgEntity)
+                            restoredMessages.add(msgEntity)
+                        }
+                        if (restoredMessages.size != msgsArray.size) continue
+                        try {
+                            if (!conversationDao.restoreSnapshot(localConv, entity, restoredMessages)) continue
+                        } catch (_: android.database.sqlite.SQLiteConstraintException) {
+                            // A missing project or conflicting message ID must not stop other imports.
+                            continue
                         }
                         failedCount--
                         restoredCount++
