@@ -33,6 +33,26 @@ interface ConversationDao {
     @Upsert
     suspend fun upsert(conversation: ConversationEntity)
 
+    @Query("SELECT * FROM message WHERE conversationId = :id")
+    suspend fun snapshotMessages(id: String): List<MessageEntity>
+
+    @androidx.room.Insert
+    suspend fun insertRestored(messages: List<MessageEntity>)
+
+    /** Without revisions only accept additive changes. A foreign ID collision aborts the transaction. */
+    @Transaction
+    suspend fun restoreSnapshot(expected: ConversationEntity?, chat: ConversationEntity, rows: List<MessageEntity>): Boolean {
+        if (getById(chat.id) != expected || rows.any { it.conversationId != chat.id }) return false
+        val additions = rows.associateByTo(mutableMapOf()) { it.id }
+        if (additions.size != rows.size) return false
+        for (local in snapshotMessages(chat.id)) {
+            if (additions.remove(local.id) != local) return false
+        }
+        upsert(chat)
+        insertRestored(additions.values.toList())
+        return true
+    }
+
     @Query(
         "UPDATE conversation SET providerSessionId = :sessionId, updatedAtMillis = :timestamp WHERE id = :id",
     )
