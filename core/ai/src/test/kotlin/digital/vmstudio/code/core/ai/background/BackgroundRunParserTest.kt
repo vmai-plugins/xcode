@@ -112,4 +112,33 @@ class BackgroundRunParserTest {
         assertEquals(BackgroundRunKind.UNKNOWN, run.kind)
         assertFalse(run.isBackground)
     }
+
+    @Test
+    fun `worker terminal results distinguish success, crash, failure, and stop`() {
+        val runs = BackgroundRunParser.parse(
+            """
+            [
+              {"id":"success","kind":"background","status":"done","state":"exited","result":"completed"},
+              {"id":"crash","kind":"background","status":"done","state":"exited","result":"crashed"},
+              {"id":"failure","kind":"background","status":"done","state":"exited","result":"failed"},
+              {"id":"stop","kind":"background","status":"done","state":"exited","result":"stopped"},
+              {"id":"older","kind":"background","status":"done","state":"exited"},
+              {"id":"newer","kind":"background","status":"unrecognised"}
+            ]
+            """.trimIndent(),
+        )
+
+        assertEquals(
+            listOf(
+                BackgroundRunOutcome.SUCCEEDED,
+                BackgroundRunOutcome.CRASHED,
+                BackgroundRunOutcome.FAILED,
+                BackgroundRunOutcome.STOPPED,
+                BackgroundRunOutcome.ENDED,
+                BackgroundRunOutcome.UNKNOWN,
+            ),
+            runs.map { it.outcome },
+        )
+        assertEquals(listOf("success", "crash", "failure", "stop", "older"), runs.filter { it.isFinished }.map { it.id })
+    }
 }

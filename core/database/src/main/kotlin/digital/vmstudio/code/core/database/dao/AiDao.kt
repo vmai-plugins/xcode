@@ -15,6 +15,8 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface ConversationDao {
+    @Query("SELECT * FROM conversation ORDER BY id LIMIT 1001")
+    suspend fun backupConversations(): List<ConversationEntity>
 
     @Query("SELECT * FROM conversation WHERE isArchived = 0 ORDER BY updatedAtMillis DESC")
     fun observeAll(): Flow<List<ConversationEntity>>
@@ -32,6 +34,9 @@ interface ConversationDao {
 
     @Upsert
     suspend fun upsert(conversation: ConversationEntity)
+
+    @Query("UPDATE conversation SET workspaceBranch = :branch WHERE id = :id AND workspaceBranch IS NULL")
+    suspend fun pinWorkspaceBranch(id: String, branch: String)
 
     @Query(
         "UPDATE conversation SET providerSessionId = :sessionId, updatedAtMillis = :timestamp WHERE id = :id",
@@ -60,6 +65,11 @@ interface ConversationDao {
 
 @Dao
 interface MessageDao {
+    @Query("SELECT * FROM message WHERE conversationId = :conversationId ORDER BY sequence ASC, createdAtMillis ASC, id ASC LIMIT 20001")
+    suspend fun backupMessages(conversationId: String): List<MessageEntity>
+
+    @Query("SELECT COALESCE(SUM(length(CAST(content AS BLOB)) + COALESCE(length(CAST(reasoning AS BLOB)), 0)), 0) FROM message WHERE conversationId = :conversationId")
+    suspend fun backupContentBytes(conversationId: String): Long
 
     @Query("SELECT * FROM message WHERE conversationId = :conversationId ORDER BY sequence ASC, createdAtMillis ASC, id ASC")
     fun observeForConversation(conversationId: String): Flow<List<MessageEntity>>

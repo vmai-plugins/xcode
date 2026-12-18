@@ -19,11 +19,14 @@ import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.navArgument
+import digital.vmstudio.code.background.RunInboxScreen
+import digital.vmstudio.code.background.RunTimelineScreen
 import digital.vmstudio.code.background.rememberAgentRunWatchStarter
 import digital.vmstudio.code.feature.ai.AgentChatScreen
 import digital.vmstudio.code.feature.ai.AgentConversationsScreen
 import digital.vmstudio.code.feature.tasks.TasksScreen
 import digital.vmstudio.code.feature.files.FilesScreen
+import digital.vmstudio.code.feature.files.ARG_PERSONAL_DRIVE
 import digital.vmstudio.code.feature.files.DriveFilesScreen
 import digital.vmstudio.code.feature.servers.ServerDetailScreen
 import digital.vmstudio.code.feature.servers.ServerEditScreen
@@ -78,8 +81,13 @@ fun VmNavHost(
         composable(VmDestination.Auth.route) {
             digital.vmstudio.code.ui.auth.AuthScreen(
                 onSignedIn = {
-                    val next = if (hasCompletedOnboarding) VmDestination.NewChat.route else VmDestination.Onboarding.route
-                    navController.navigate(next) { popUpTo(VmDestination.Auth.route) { inclusive = true } }
+                    val previousRoute = navController.previousBackStackEntry?.destination?.route
+                    if (previousRoute == VmDestination.Files.route || previousRoute == VmDestination.Settings.route) {
+                        navController.popBackStack()
+                    } else {
+                        val next = if (hasCompletedOnboarding) VmDestination.NewChat.route else VmDestination.Onboarding.route
+                        navController.navigate(next) { popUpTo(VmDestination.Auth.route) { inclusive = true } }
+                    }
                 }
             )
         }
@@ -100,6 +108,28 @@ fun VmNavHost(
             )
         }
 
+        composable(VmDestination.RunInbox.route) {
+            RunInboxScreen(
+                isOnline = isOnline,
+                onNavigateBack = { navController.popBackStack() },
+                onOpenTimeline = { target -> navController.navigate(VmDestination.RunTimeline.routeFor(target)) },
+                onNewChat = { navController.navigate(VmDestination.NewChat.route) },
+                onOpenChat = { id, recover ->
+                    navController.navigate(VmDestination.AgentConversation.routeFor(id, recover = recover))
+                },
+            )
+        }
+
+        composable(
+            route = VmDestination.RunTimeline.ROUTE_PATTERN,
+            arguments = listOf(
+                navArgument(VmDestination.RunTimeline.ARG_SERVER_ID) { type = NavType.StringType },
+                navArgument(VmDestination.RunTimeline.ARG_RUN_ID) { type = NavType.StringType },
+            ),
+        ) {
+            RunTimelineScreen(onNavigateBack = { navController.popBackStack() })
+        }
+
         composable(VmDestination.NewChat.route) {
             NewChatScreen(
                 onOpenChat = { serverId, path ->
@@ -113,6 +143,21 @@ fun VmNavHost(
                 },
                 onOpenMenu = onOpenMenu,
             )
+        }
+
+        composable(VmDestination.MyPc.route) {
+            MenuScaffold(
+                title = "My PC",
+                onOpenMenu = onOpenMenu,
+                onNavigateBack = { navController.popBackStack() },
+            ) {
+                digital.vmstudio.code.pc.MyPcScreen(
+                    onAddPc = { navController.navigate(VmDestination.ServerAdd.route) },
+                    onConnection = { id -> navController.navigate(VmDestination.ServerDetail.routeFor(id)) },
+                    onOpenChat = { id -> navController.navigate(VmDestination.AgentConversation.routeFor(id)) },
+                    onProjectChat = { id, path -> navController.navigate(VmDestination.ServerAgent.routeFor(id, path)) },
+                )
+            }
         }
 
         composable(VmDestination.Servers.route) {
@@ -218,7 +263,23 @@ fun VmNavHost(
                 onOpenMenu = onOpenMenu,
                 onOpenDeviceFiles = { navController.navigate(VmDestination.DeviceFiles.route) },
                 onConnectDrive = { navController.navigate(VmDestination.ConnectorDetail.routeFor("google-drive")) },
-                onSignInToHub = { navController.navigate(VmDestination.ConnectorDetail.routeFor("vm-hub")) },
+                onSignInToHub = { navController.navigate(VmDestination.Auth.route) },
+            )
+        }
+
+        composable(
+            route = VmDestination.PersonalDrive.route,
+            arguments = listOf(
+                navArgument("collection") { type = NavType.StringType },
+                navArgument(ARG_PERSONAL_DRIVE) { type = NavType.BoolType; defaultValue = true },
+            ),
+        ) {
+            DriveFilesScreen(
+                onOpenMenu = onOpenMenu,
+                onNavigateBack = { navController.popBackStack() },
+                onOpenDeviceFiles = { navController.navigate(VmDestination.DeviceFiles.route) },
+                onConnectDrive = { navController.popBackStack() },
+                onSignInToHub = { navController.navigate(VmDestination.Auth.route) },
             )
         }
 
@@ -339,6 +400,7 @@ fun VmNavHost(
                         launchSingleTop = true
                     }
                 },
+                onOpenRun = { id -> navController.navigate(VmDestination.AgentConversation.routeFor(id, showRun = true)) },
                 onNewConversation = { navigateToNewChat(navController) },
                 onNewProjectChat = { serverId, path ->
                     navController.navigate(VmDestination.ServerAgent.routeFor(serverId, path))
@@ -348,6 +410,7 @@ fun VmNavHost(
                 onOpenConnectors = { navController.navigate(VmDestination.Connectors.route) },
                 onOpenSettings = { navController.navigate(VmDestination.Settings.route) },
                 onOpenTasks = { navController.navigate(VmDestination.Tasks.route) },
+                onOpenRunInbox = { navController.navigate(VmDestination.RunInbox.route) },
                 onOpenMenu = onOpenMenu,
             )
         }
@@ -358,10 +421,15 @@ fun VmNavHost(
                 navArgument(VmDestination.AgentConversation.ARG_CONVERSATION_ID) {
                     type = NavType.StringType
                 },
+                navArgument("recover") { type = NavType.BoolType; defaultValue = false },
+                navArgument(VmDestination.AgentConversation.ARG_SHOW_RUN) {
+                    type = NavType.BoolType
+                    defaultValue = false
+                },
             ),
-        ) {
+        ) { entry ->
             // A reopened chat gets the same Files and diff buttons as a new one.
-            AgentChat(navController, onOpenMenu, startWatchingRuns)
+            AgentChat(navController, onOpenMenu, startWatchingRuns, entry.arguments?.getBoolean(VmDestination.AgentConversation.ARG_SHOW_RUN) == true)
         }
 
         composable(VmDestination.GeneralChat.route) { backStackEntry ->
@@ -412,6 +480,7 @@ fun VmNavHost(
                     onOpenGitHub = { navController.navigate(VmDestination.GitHubSettings.route) },
                     onOpenAbout = { navController.navigate(VmDestination.SettingsAbout.route) },
                     onOpenActivityTimeline = { navController.navigate(VmDestination.ActivityTimeline.route) },
+                    onOpenAccount = { navController.navigate(VmDestination.Auth.route) },
                     onSignOut = {
                         navController.navigate(VmDestination.Auth.route) {
                             popUpTo(0) { inclusive = true }
@@ -462,6 +531,9 @@ fun VmNavHost(
                 onNavigateBack = { navController.popBackStack() },
             ) {
                 digital.vmstudio.code.feature.settings.GitHubSettingsScreen(
+                    onManageConnection = {
+                        navController.navigate(VmDestination.ConnectorDetail.routeFor("github"))
+                    },
                     onImportRepo = { repoUrl, defaultBranch ->
                         navController.navigate(
                             VmDestination.ProjectAdd.routeFor(
@@ -494,6 +566,15 @@ fun VmNavHost(
             digital.vmstudio.code.feature.connectors.ConnectorDetailScreen(
                 connectorId = connectorId,
                 onNavigateBack = { navController.popBackStack() },
+                onBrowseGoogle = { collection ->
+                    navController.navigate(VmDestination.PersonalDrive.open(collection))
+                },
+                onOpenWorkspace = {
+                    val destination = VmDestination.GitHubSettings
+                    if (navController.previousBackStackEntry?.destination?.route == destination.route) {
+                        navController.popBackStack()
+                    } else navController.navigate(destination.route)
+                },
             )
         }
 
@@ -530,8 +611,10 @@ private fun AgentChat(
     navController: NavHostController,
     onOpenMenu: () -> Unit,
     startWatchingRuns: (String) -> Unit,
+    openRunDetails: Boolean = false,
 ) {
     AgentChatScreen(
+        openRunDetails = openRunDetails,
         onNavigateBack = { navController.popBackStack() },
         onOpenMenu = onOpenMenu,
         onOpenSettings = { navController.navigate(VmDestination.Settings.route) },
@@ -546,6 +629,7 @@ private fun AgentChat(
         },
         onAddNewProject = { navController.navigate(VmDestination.ProjectAdd.routeFor()) },
         onOpenChatHistory = { navController.navigate(VmDestination.Chats.route) },
+        onOpenDashboard = { navController.navigate(VmDestination.RunInbox.route) },
         onOpenBrowser = { url -> navController.navigate(VmDestination.Browser.routeFor(url)) },
     )
 }

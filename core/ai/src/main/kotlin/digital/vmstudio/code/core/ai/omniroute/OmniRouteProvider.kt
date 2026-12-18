@@ -211,7 +211,12 @@ class OmniRouteProvider @Inject constructor(
         } else {
             model
         }
-        val effectiveFallback = selectFallbackModel(effectiveModel, settings.aiAvailableModelIds, canUseTools)
+        val effectiveFallback = selectFallbackModel(
+            effectiveModel,
+            settings.aiAvailableModelIds,
+            canUseTools,
+            settings.aiFreeModelIds,
+        )
 
         wakeLockManager.acquire()
         try {
@@ -578,18 +583,25 @@ class OmniRouteProvider @Inject constructor(
         val ids = mutableListOf<String>()
         val free = mutableSetOf<String>()
         fun collected() = VmResult.Success(GatewayModelList(ids.distinct(), free))
-        repeat(MAX_MODEL_PAGES) {
+        val seenCursors = mutableSetOf<String>()
+        repeat(MAX_MODEL_PAGES) { pageIndex ->
             val body = when (val current = page) {
-                is VmResult.Failure -> return if (ids.isEmpty()) current else collected()
+                is VmResult.Failure -> return current
                 is VmResult.Success -> current.value
             }
-            val parsed = ChatStreamDecoder.parseModelPage(body) ?: return collected()
+            val parsed = ChatStreamDecoder.parseModelPage(body)
+                ?: return VmResult.Failure(VmError.Network("OmniRoute returned an invalid model catalog page"))
             ids += parsed.chatIds
             free += parsed.freeIds
             val cursor = parsed.nextCursor ?: return collected()
-            page = httpClient.execute(request(dialect, cursor), retry)
+            if (!seenCursors.add(cursor)) {
+                return VmResult.Failure(VmError.Network("OmniRoute repeated a model catalog cursor"))
+            }
+            if (pageIndex < MAX_MODEL_PAGES - 1) {
+                page = httpClient.execute(request(dialect, cursor), retry)
+            }
         }
-        return collected()
+        return VmResult.Failure(VmError.Network("OmniRoute model catalog exceeded the page limit"))
     }
 
     /**
@@ -788,48 +800,29 @@ class OmniRouteProvider @Inject constructor(
                 reason.contains("tool calling") ||
                 reason.contains("no active connection")
         }
-
-        fun selectFallbackModel(
-            primaryModel: String,
-            availableModels: List<String>,
-            requiresTools: Boolean = false,
-        ): String? {
-            val candidates = if (GatewayModelPricing.isFreeModelId(primaryModel)) {
-                if (requiresTools) {
-                    listOf(
-                        "auto/coding:free",
-                        "groq/openai/gpt-oss-120b",
-                        "groq/qwen/qwen3.8-27b",
-                        "auto/best-coding",
-                    )
-                } else {
-                    listOf(
-                        "auto/coding:free",
-                        "auto/best-free",
-                        "groq/openai/gpt-oss-120b",
-                        "groq/qwen/qwen3.8-27b",
-                        "auto/best-coding",
-                    )
-                }
-            } else {
-                listOf(
-                    "auto/best-coding",
-                    "opus",
-                    "auto/best-fast",
-                    "auto/coding:free",
-                    "groq/openai/gpt-oss-120b",
-                )
-            }
-            if (availableModels.isEmpty()) return null
-            return candidates.firstOrNull {
-                it != primaryModel &&
-                    (!requiresTools || (it != "auto/best-free" && it != "best-free")) &&
-                    it in availableModels
-            } ?: availableModels.firstOrNull {
-                it != primaryModel && (!requiresTools || (it != "auto/best-free" && it != "best-free"))
-            }
-        }
     }
+}
+
+internal fun selectFallbackModel(
+    primaryModel: String,
+    availableModels: List<String>,
+    requiresTools: Boolean = false,
+    freeModelIds: Set<String> = emptySet(),
+): String? {
+    fun isFree(model: String): Boolean = model in freeModelIds || GatewayModelPricing.isFreeModelId(model)
+
+    val isFreeRoute = isFree(primaryModel)
+    val candidates = availableModels.filter { model ->
+        model != primaryModel &&
+            (!isFreeRoute || isFree(model)) &&
+            (!requiresTools || (model != "auto/best-free" && model != "best-free"))
+    }
+    val preferred = if (isFreeRoute) {
+        listOf("auto/coding:free", "auto/best-free")
+    } else {
+        listOf("auto/best-coding", "opus", "auto/best-fast", "auto/coding:free", "groq/openai/gpt-oss-120b")
+    }
+    return preferred.firstOrNull { it in candidates } ?: candidates.firstOrNull()
 }
 
 /**

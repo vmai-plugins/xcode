@@ -54,6 +54,23 @@ class AgentExecutionCoordinator @Inject constructor(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val activeRuns = ConcurrentHashMap<String, ActiveRun>()
+
+    data class Progress(val id: String, val prompt: String, val phase: String)
+    private val _progress = MutableStateFlow<Map<String, Progress>>(emptyMap())
+    val progress = _progress.asStateFlow()
+
+    private fun publishProgressLocked() {
+        _progress.value = activeRuns.mapValues { (_, run) ->
+            Progress(run.runId, run.prompt.take(120), run.phase)
+        }
+    }
+
+    /** A stale stop dialog must never stop a newer turn. */
+    fun stopIfCurrent(conversationId: String, runId: String): Boolean = synchronized(activeRuns) {
+        if (activeRuns[conversationId]?.runId != runId) return@synchronized false
+        stopRun(conversationId)
+        true
+    }
     private val queuedByConversation = HashMap<String, ArrayDeque<QueuedExecution>>()
 
     private val _runningConversations = MutableStateFlow<Set<String>>(emptySet())
@@ -118,6 +135,7 @@ class AgentExecutionCoordinator @Inject constructor(
         val accumulatedReasoning: java.lang.StringBuilder = java.lang.StringBuilder(),
         val runningTools: ConcurrentHashMap<String, AgentEvent.ToolStarted> = ConcurrentHashMap(),
         val subscribers: MutableSet<Channel<AgentEvent>> = mutableSetOf(),
+        @Volatile var phase: String = "Starting",
         @Volatile var finished: Boolean = false,
         @Volatile var explicitlyStopped: Boolean = false,
     ) {
@@ -245,7 +263,8 @@ class AgentExecutionCoordinator @Inject constructor(
         prompt: String,
         runner: suspend (ExecutionHandle) -> Unit,
     ): ActiveRun {
-        VmLog.d(LogCategory.AI, TAG, "Starting execution in conversation $conversationId: ${prompt.take(60)}")
+        val logId = java.util.UUID.randomUUID().toString().take(8)
+        VmLog.i(LogCategory.AI, TAG, "Run $logId started")
 
         val eventFlow = MutableSharedFlow<AgentEvent>(
             replay = 0,
@@ -286,6 +305,19 @@ class AgentExecutionCoordinator @Inject constructor(
                 lastEvent.set(event)
                 eventFlow.tryEmit(event)
                 activeRun.subscribers.forEach { subscriber -> subscriber.trySend(event) }
+            }
+            val phase = activeRun.runningTools.values.firstOrNull()?.name?.replace('_', ' ') ?: when (event) {
+                is AgentEvent.AssistantDelta, is AgentEvent.AssistantMessage -> "Writing response"
+                is AgentEvent.Reasoning -> "Thinking"
+                is AgentEvent.ToolFinished -> if (event.isError) "Checking a tool error" else "Checking results"
+                is AgentEvent.Completed, is AgentEvent.Failed -> "Finishing"
+                else -> activeRun.phase
+            }
+            if (activeRun.phase != phase) synchronized(activeRuns) {
+                if (activeRuns[conversationId] === activeRun) {
+                    activeRun.phase = phase
+                    publishProgressLocked()
+                }
             }
             if (!persistBeforeBroadcast) {
                 conversations.record(conversationId, event)
@@ -350,6 +382,13 @@ class AgentExecutionCoordinator @Inject constructor(
                 }
                 wakeLockManager.release()
                 if (shouldStopService) notifyServiceStop()
+                val outcome = when {
+                    activeRun.explicitlyStopped -> "stopped or replaced"
+                    lastEvent.get() is AgentEvent.Completed -> "completed"
+                    lastEvent.get() is AgentEvent.Failed -> "failed"
+                    else -> "ended without a final event"
+                }
+                VmLog.i(LogCategory.AI, TAG, "Run $logId $outcome")
             }
         }
 
@@ -397,6 +436,7 @@ class AgentExecutionCoordinator @Inject constructor(
     }
 
     private fun updateStateLocked() {
+        publishProgressLocked()
         _runningConversations.value = activeRuns.keys.toSet()
         _activeRunIds.value = activeRuns.mapValues { it.value.runId }
     }

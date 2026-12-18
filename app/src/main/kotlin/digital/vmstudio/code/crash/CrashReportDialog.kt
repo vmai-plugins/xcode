@@ -44,8 +44,7 @@ fun CrashReportDialog() {
         dismissLabel = "Dismiss",
     ) {
         Text(
-            text = "A report was saved. Copy it and paste it into your agent chat so the " +
-                "cause can be fixed. It has no passwords or keys.",
+            text = "Copy this report before closing. Review it for private details before sharing.",
             style = MaterialTheme.typography.bodyMedium,
         )
         Text(

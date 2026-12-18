@@ -37,9 +37,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -55,6 +53,8 @@ import digital.vmstudio.code.core.ui.theme.VmTheme
 fun ConnectorDetailScreen(
     connectorId: String,
     onNavigateBack: () -> Unit,
+    onOpenWorkspace: () -> Unit = {},
+    onBrowseGoogle: (String) -> Unit = { onOpenWorkspace() },
     modifier: Modifier = Modifier,
     viewModel: ConnectorDetailViewModel = hiltViewModel(),
 ) {
@@ -64,6 +64,19 @@ fun ConnectorDetailScreen(
 
     LaunchedEffect(connectorId) {
         viewModel.load(connectorId)
+    }
+
+    if (connectorId == "github" || connectorId == "google-drive") {
+        ProviderAccountScreen(
+            isGitHub = connectorId == "github",
+            state = state,
+            onNavigateBack = onNavigateBack,
+            onOpenWorkspace = onOpenWorkspace,
+            onBrowseGoogle = onBrowseGoogle,
+            viewModel = viewModel,
+            modifier = modifier,
+        )
+        return
     }
 
     LaunchedEffect(state.fieldValues) {
@@ -174,66 +187,6 @@ fun ConnectorDetailScreen(
                 }
             }
 
-            if (connectorId == "github" &&
-                state.status == ConnectorStatus.CONNECTING &&
-                state.githubPendingCode != null
-            ) {
-                @Suppress("DEPRECATION")
-                val clipboard = LocalClipboardManager.current
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Text(
-                            text = "One-Time GitHub Code: ${state.githubPendingCode}",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            text = "If GitHub asks for the device code in your browser, paste or enter it above.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            state.githubPendingCode?.let { pendingCode ->
-                                OutlinedButton(
-                                    onClick = { clipboard.setText(AnnotatedString(pendingCode)) },
-                                ) {
-                                    Text("Copy Code")
-                                }
-                            }
-                            state.githubVerificationUrl?.let { url ->
-                                OutlinedButton(onClick = { openOAuthBrowser(context, url) }) {
-                                    Text("Reopen Browser")
-                                }
-                            }
-                            TextButton(onClick = { viewModel.cancelGitHubAuth() }) {
-                                Text("Cancel")
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (connectorId == "vm-hub") {
-                Button(
-                    onClick = { viewModel.syncHubProjects() },
-                    enabled = !state.isSyncingHub,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(if (state.isSyncingHub) "Syncing X-Brain…" else "Sync Workspaces & Tasks")
-                }
-            }
-
-            state.testResult?.let { testRes ->
-                ConnectorResultBanner(testRes)
-            }
             state.configResult?.let { configRes ->
                 ConnectorResultBanner(configRes)
             }

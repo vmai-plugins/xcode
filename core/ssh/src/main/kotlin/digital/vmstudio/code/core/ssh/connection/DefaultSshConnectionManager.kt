@@ -179,7 +179,7 @@ class DefaultSshConnectionManager @Inject constructor(
                     runInterruptible { attemptClient.connect(server.host, server.port) }
                     client = attemptClient
                     verifier = attemptVerifier
-                    VmLog.i(LogCategory.SSH, TAG, "Connected to ${server.name} at ${server.host}:${server.port}")
+                    VmLog.i(LogCategory.SSH, TAG, "SSH transport connected")
                 } catch (t: Throwable) {
                     closeQuietly(attemptClient)
                     verifier = attemptVerifier
@@ -209,7 +209,7 @@ class DefaultSshConnectionManager @Inject constructor(
             VmLog.i(
                 LogCategory.SSH,
                 TAG,
-                "Connected to ${server.name} (${server.displayTarget}) " +
+                "SSH session ready " +
                     "shell=${session.serverInfo.shell} os=${session.serverInfo.operatingSystem}",
             )
             VmResult.Success(session)

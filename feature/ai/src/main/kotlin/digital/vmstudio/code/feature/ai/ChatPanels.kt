@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.shape.CircleShape
@@ -31,15 +33,18 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.ui.unit.sp
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,7 +58,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import digital.vmstudio.code.core.ai.background.BackgroundRun
+import digital.vmstudio.code.core.ai.background.BackgroundRunOutcome
 import digital.vmstudio.code.core.ui.component.VmButton
+import digital.vmstudio.code.core.common.error.VmError
+import digital.vmstudio.code.core.common.result.VmResult
+import kotlinx.coroutines.delay
 import digital.vmstudio.code.core.ui.component.VmButtonStyle
 import digital.vmstudio.code.core.ui.component.VmDialog
 import digital.vmstudio.code.core.ui.theme.VmTheme
@@ -418,124 +427,150 @@ internal fun GatewayStatus(
 /**
  * Detached runs for this project.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun BackgroundRunsSection(
+internal fun ChatRunPanel(
+    target: String,
+    folder: String,
+    branch: String?,
+    status: String?,
+    queuedCount: Int,
+    serverId: String?,
     runs: List<BackgroundRun>,
-    onOpenLogs: (String) -> Unit,
+    showVpsRuns: Boolean,
+    runsUnavailable: Boolean,
+    timelineRunId: String?,
+    onTimelineSelected: (String?) -> Unit,
+    memory: digital.vmstudio.code.core.ai.background.ProjectMemory?,
+    onOpenDashboard: () -> Unit,
+    onDismiss: () -> Unit,
+    onReview: (() -> Unit)?,
+    onVerify: (() -> Unit)?,
+    onChangeBranch: ((String) -> Unit)?,
+    loadLogs: suspend (String) -> VmResult<String>,
     onStop: (String) -> Unit,
     onRefresh: () -> Unit,
 ) {
-    if (runs.isEmpty()) return
-    val spacing = VmTheme.spacing
-
-    var expanded by remember { mutableStateOf(true) }
-
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = spacing.md, vertical = 4.dp),
-    ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { expanded = !expanded },
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(12.dp),
-                        strokeWidth = 2.dp,
-                        color = Color(0xFF4CAF50),
-                    )
-                    Text(
-                        text = "${runs.size} task${if (runs.size > 1) "s" else ""} running",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                    ) {
-                        Text(
-                            text = "LIVE",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFF4CAF50),
-                        )
-                    }
+    var editingBranch by remember { mutableStateOf(false) }
+    var branchInput by remember(branch) { mutableStateOf(branch.orEmpty()) }
+    val selectedRun = runs.firstOrNull { it.id == timelineRunId }
+    val selectedRunId = selectedRun?.id
+    var logRetry by remember { mutableStateOf(0) }
+    var timeline by remember(serverId, folder, branch, selectedRunId, selectedRun?.conversationId) { mutableStateOf<String?>(null) }
+    var logError by remember(serverId, folder, branch, selectedRunId, selectedRun?.conversationId) { mutableStateOf<VmError?>(null) }
+    LaunchedEffect(serverId, folder, branch, selectedRunId, selectedRun?.conversationId, selectedRun?.outcome, logRetry) {
+        val run = selectedRun ?: return@LaunchedEffect
+        val id = run.id ?: return@LaunchedEffect
+        do {
+            when (val result = loadLogs(id)) {
+                is VmResult.Success -> {
+                    timeline = result.value
+                    logError = null
                 }
-
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
-                        onClick = onRefresh,
-                        modifier = Modifier.size(28.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = "Refresh tasks",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                    Icon(
-                        imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                        contentDescription = if (expanded) "Collapse" else "Expand",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp),
-                    )
+                is VmResult.Failure -> logError = result.error
+            }
+            val needsRefresh = run.isRunning || run.isBlocked || logError != null
+            if (needsRefresh) delay(15_000)
+        } while (needsRefresh)
+    }
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Run details", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                TextButton(onClick = onOpenDashboard) { Text("All agents") }
+            }
+            Text(target, style = MaterialTheme.typography.titleMedium)
+            if (folder.isNotBlank()) Text(folder, style = MaterialTheme.typography.bodyMedium)
+            branch?.let { Text("Branch · $it", style = MaterialTheme.typography.bodyMedium) }
+            Text(status ?: "No active run", style = MaterialTheme.typography.bodyMedium)
+            if (queuedCount > 0) Text("$queuedCount queued", style = MaterialTheme.typography.bodySmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                onVerify?.let { TextButton(onClick = it) { Text("Verify folder") } }
+                onReview?.let { TextButton(onClick = it) { Text("Review") } }
+                if (onChangeBranch != null) TextButton(onClick = { editingBranch = !editingBranch }) { Text("Branch") }
+            }
+            if (memory != null && (!folder.startsWith("/github/") || !branch.isNullOrBlank())) {
+                androidx.compose.runtime.key(serverId, folder, branch) {
+                    ProjectMemoryEditor(memory, serverId, folder, branch)
                 }
             }
-
-            if (expanded) {
-                Spacer(modifier = Modifier.size(8.dp))
+            if (editingBranch && onChangeBranch != null) {
+                OutlinedTextField(
+                    value = branchInput,
+                    onValueChange = { branchInput = it },
+                    label = { Text("Branch for a new chat") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                )
+                TextButton(
+                    onClick = { onChangeBranch(branchInput) },
+                    enabled = branchInput.trim().let { it.isNotEmpty() && it != "HEAD" && it != branch },
+                ) { Text("Start new chat") }
+            }
+            if (showVpsRuns || runs.isNotEmpty()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("VPS background runs", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                    IconButton(onClick = {
+                        onRefresh()
+                        logRetry++
+                    }) { Icon(Icons.Default.Refresh, "Refresh runs") }
+                }
+                if (runsUnavailable) {
+                    Text(
+                        if (runs.isEmpty()) "Couldn’t reach the VPS run history. Retrying…"
+                        else "Reconnecting… Showing the last confirmed statuses.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                } else if (runs.isEmpty()) {
+                    Text("No VPS runs found.", style = MaterialTheme.typography.bodySmall)
+                }
                 runs.forEach { run ->
                     val id = run.id ?: return@forEach
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(12.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        Text(
-                            text = run.name ?: id,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        VmButton(
-                            text = "Logs",
-                            onClick = { onOpenLogs(id) },
-                            style = VmButtonStyle.Tertiary,
-                        )
-                        IconButton(
-                            onClick = { onStop(id) },
-                            modifier = Modifier.size(28.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Stop,
-                                contentDescription = "Stop this run",
-                                tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(16.dp),
+                    val runStatus = when (run.outcome) {
+                        BackgroundRunOutcome.BLOCKED -> "Needs attention"
+                        BackgroundRunOutcome.FAILED -> "Failed"
+                        BackgroundRunOutcome.CRASHED -> "Crashed"
+                        BackgroundRunOutcome.STOPPED -> "Stopped"
+                        BackgroundRunOutcome.RUNNING -> "Running"
+                        BackgroundRunOutcome.SUCCEEDED -> "Completed"
+                        BackgroundRunOutcome.ENDED -> "Ended · result unavailable"
+                        BackgroundRunOutcome.UNKNOWN -> "Status unavailable"
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(run.name ?: id, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                listOfNotNull(
+                                    runStatus,
+                                    id,
+                                    run.workspaceBranch,
+                                    "Workspace run".takeIf { run.conversationId == null },
+                                ).joinToString(" · "),
+                                style = MaterialTheme.typography.bodySmall,
                             )
+                        }
+                        TextButton(onClick = { onTimelineSelected(if (selectedRunId == id) null else id) }) {
+                            Text(if (selectedRunId == id) "Hide" else "Timeline")
+                        }
+                        if (!runsUnavailable && (run.isRunning || run.isBlocked)) {
+                            IconButton(onClick = { onStop(id) }) { Icon(Icons.Default.Stop, "Stop run") }
+                        }
+                    }
+                    if (selectedRunId == id) {
+                        timeline?.let { output ->
+                            SelectionContainer {
+                                Text(output.ifBlank { "No output yet." }, style = VmTheme.code.mono)
+                            }
+                        }
+                        val error = logError
+                        if (error != null) {
+                            Text(error.summary, color = MaterialTheme.colorScheme.error)
+                            TextButton(onClick = { logRetry++ }) { Text("Retry timeline") }
+                        } else if (timeline == null) {
+                            Text("Loading timeline…", style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }

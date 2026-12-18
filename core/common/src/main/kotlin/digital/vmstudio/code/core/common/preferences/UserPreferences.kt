@@ -115,6 +115,7 @@ data class UserPreferences(
     val googleIdToken: String? = null,
     val googleDriveTokenCredentialId: String? = null,
     val googleDriveRefreshTokenCredentialId: String? = null,
+    val googleWorkspaceEmail: String? = null,
     val googleSheetsTokenCredentialId: String? = null,
     val googleSheetsSpreadsheetId: String? = null,
     val autoConnectServerId: String? = null,

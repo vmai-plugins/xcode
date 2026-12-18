@@ -217,7 +217,7 @@ class GitHubOAuthClient @Inject constructor(
         return VmResult.Success(verifier)
     }
 
-    private fun clearPendingFlow() {
+    internal fun clearPendingFlow() {
         activeCodeVerifier = null
         activeState = null
         runCatching {

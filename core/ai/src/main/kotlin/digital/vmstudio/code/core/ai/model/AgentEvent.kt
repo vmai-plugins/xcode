@@ -194,9 +194,10 @@ data class AgentRunConfig(
     val maxCommandsPerRun: Int? = null,
     /** Pre-configured squad preset defining specialized system instructions. */
     val squadPreset: AgentSquadPreset = AgentSquadPreset.FULL_STACK,
-    val googleDriveToken: String? = null,
+    val driveAccess: DriveAccess? = null,
     val googleSheetsToken: String? = null,
     val sharedDriveAvailable: Boolean = false,
+    val workspaceBranch: String? = null,
 ) {
     companion object {
         /**
@@ -216,3 +217,8 @@ data class ConversationTurn(val fromUser: Boolean, val text: String)
 
 /** An image attached to a prompt, as base64 for inline delivery. */
 data class ImageAttachment(val mediaType: String, val base64Data: String)
+
+fun interface DriveAccess {
+    suspend fun execute(request: suspend (String) -> digital.vmstudio.code.core.common.result.VmResult<String>):
+        digital.vmstudio.code.core.common.result.VmResult<String>
+}

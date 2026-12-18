@@ -6,6 +6,15 @@ import org.junit.Test
 
 class CrashReporterTest {
 
+    @Test
+    fun `crash report masks credentials in nested errors`() {
+        val error = IllegalArgumentException("password=exampleSecret123", IllegalStateException("Bearer abcd1234efgh"))
+        val text = CrashReporter.report("test", "test", "main", error, 0L, "")
+        assertFalse(text.contains("exampleSecret123"))
+        assertFalse(text.contains("abcd1234efgh"))
+        assertTrue(text.contains("IllegalStateException"))
+    }
+
     private fun report(logs: String) = CrashReporter.report(
         versionName = "0.5.0",
         device = "Pixel, Android 15 (SDK 35)",

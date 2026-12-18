@@ -105,12 +105,13 @@ class SshSession internal constructor(
                 terminatingSignal = cmd.exitSignal?.toString(),
                 outputTruncated = stdout.truncated || stderr.truncated,
             )
-            VmLog.d(
-                LogCategory.SSH,
-                TAG,
-                "exec on ${server.name}: exit=${result.exitCode} " +
-                    "in ${result.durationMillis}ms",
-            )
+            val summary = "Remote exec exit=${result.exitCode} in ${result.durationMillis}ms"
+            if (result.exitCode == 0) {
+                VmLog.d(LogCategory.SSH, TAG, summary)
+            } else {
+                VmLog.i(LogCategory.SSH, TAG,
+                    "$summary (stderr present=${result.stderr.isNotBlank()}, signal=${result.terminatingSignal ?: "none"})")
+            }
             VmResult.Success(result)
         } catch (cancellation: CancellationException) {
             throw cancellation

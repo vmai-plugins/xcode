@@ -9,6 +9,8 @@ import kotlinx.serialization.json.JsonObject
 /** Whether a session is one the user is attached to, or one running detached. */
 enum class BackgroundRunKind { INTERACTIVE, BACKGROUND, UNKNOWN }
 
+enum class BackgroundRunOutcome { RUNNING, BLOCKED, SUCCEEDED, FAILED, CRASHED, STOPPED, ENDED, UNKNOWN }
+
 /**
  * A Claude Code session on the server, as `claude agents --json` reports it.
  *
@@ -28,22 +30,40 @@ data class BackgroundRun(
     val state: String?,
     val startedAtMillis: Long,
     val pid: Long?,
+    val workspaceBranch: String? = null,
+    val result: String? = null,
+    val conversationId: String? = null,
+    val finishedAtMillis: Long? = null,
 ) {
     /** Only a detached run can be stopped, removed or polled by short id. */
     val isBackground: Boolean get() = kind == BackgroundRunKind.BACKGROUND && id != null
 
-    /**
-     * Whether the run is waiting on something it cannot resolve by itself.
-     *
-     * Observed against a real server: a run whose login had expired sat at
-     * `state: "blocked"` indefinitely rather than failing, which from the app's side
-     * is indistinguishable from slow work unless it is surfaced.
-     */
-    val isBlocked: Boolean get() = state.equals("blocked", ignoreCase = true)
+    val outcome: BackgroundRunOutcome
+        get() = when (result?.trim()?.lowercase()) {
+            "failed", "error" -> BackgroundRunOutcome.FAILED
+            "crashed" -> BackgroundRunOutcome.CRASHED
+            "stopped", "cancelled", "canceled" -> BackgroundRunOutcome.STOPPED
+            "completed", "success" -> BackgroundRunOutcome.SUCCEEDED
+            else -> when {
+                state.equals("blocked", ignoreCase = true) -> BackgroundRunOutcome.BLOCKED
+                state.equals("exited", ignoreCase = true) || status.equals("done", ignoreCase = true) ->
+                    BackgroundRunOutcome.ENDED
+                status.equals("running", ignoreCase = true) || state.equals("working", ignoreCase = true) ->
+                    BackgroundRunOutcome.RUNNING
+                else -> BackgroundRunOutcome.UNKNOWN
+            }
+        }
 
-    val isRunning: Boolean
-        get() = !isBlocked && !status.equals("done", ignoreCase = true) &&
-            !state.equals("exited", ignoreCase = true)
+    fun isVisibleInChat(chatId: String?, branch: String?): Boolean =
+        isBackground && if (conversationId == null) {
+            workspaceBranch == null || workspaceBranch == branch
+        } else {
+            conversationId == chatId && workspaceBranch == branch
+        }
+
+    val isBlocked: Boolean get() = outcome == BackgroundRunOutcome.BLOCKED
+    val isRunning: Boolean get() = outcome == BackgroundRunOutcome.RUNNING
+    val isFinished: Boolean get() = !isRunning && !isBlocked && outcome != BackgroundRunOutcome.UNKNOWN
 }
 
 /**
@@ -58,10 +78,10 @@ object BackgroundRunParser {
 
     private val json = VmLenientJson
 
-    fun parse(output: String): List<BackgroundRun> {
-        val array = extractArray(output) ?: return emptyList()
-        return array.mapNotNull { element -> (element as? JsonObject)?.toRun() }
-    }
+    fun parse(output: String): List<BackgroundRun> = parseOrNull(output).orEmpty()
+
+    internal fun parseOrNull(output: String): List<BackgroundRun>? =
+        extractArray(output)?.mapNotNull { element -> (element as? JsonObject)?.toRun() }
 
     /**
      * Finds the JSON array within otherwise noisy output.
@@ -91,5 +111,9 @@ object BackgroundRunParser {
         state = jsonString("state"),
         startedAtMillis = jsonLong("startedAt") ?: 0L,
         pid = jsonLong("pid"),
+        workspaceBranch = jsonString("workspaceBranch"),
+        result = jsonString("result"),
+        conversationId = jsonString("conversationId")?.takeIf { it.isNotBlank() },
+        finishedAtMillis = jsonLong("finishedAt")?.takeIf { it > 0 },
     )
 }

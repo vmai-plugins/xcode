@@ -79,12 +79,12 @@ import digital.vmstudio.code.feature.ai.ConversationAction
 import digital.vmstudio.code.feature.ai.ConversationActionDialogs
 import digital.vmstudio.code.feature.ai.ConversationMenu
 import digital.vmstudio.code.feature.ai.ConversationSummary
+import androidx.compose.material.icons.filled.Computer
 import digital.vmstudio.code.navigation.VmDestination
 import digital.vmstudio.code.navigation.VmNavHost
+import digital.vmstudio.code.background.RunTimelineTarget
 import digital.vmstudio.code.navigation.navigateToNewChat
 import kotlinx.coroutines.launch
-
-private const val DRAWER_RECENT_CHATS = 50
 
 private data class WorkspaceShortcut(
     val destination: VmDestination,
@@ -94,6 +94,7 @@ private data class WorkspaceShortcut(
 
 private val workspaceShortcuts = listOf(
     WorkspaceShortcut(VmDestination.Servers, "Targets", Icons.Default.Dns),
+    WorkspaceShortcut(VmDestination.MyPc, "My PC", Icons.Default.Computer),
     WorkspaceShortcut(VmDestination.Projects, "Projects", Icons.Default.Folder),
     WorkspaceShortcut(VmDestination.Files, "Files", Icons.Default.FolderOpen),
     WorkspaceShortcut(VmDestination.Connectors, "Connectors", Icons.Default.Extension),
@@ -109,6 +110,8 @@ fun VmApp(
     appViewModel: VmAppViewModel = hiltViewModel(),
     openHubTasks: Boolean = false,
     onHubTasksOpened: () -> Unit = {},
+    pendingRunTimeline: RunTimelineTarget? = null,
+    onRunTimelineOpened: () -> Unit = {},
 ) {
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
@@ -129,6 +132,17 @@ fun VmApp(
 
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+    androidx.compose.runtime.LaunchedEffect(pendingRunTimeline, currentRoute) {
+        val target = pendingRunTimeline ?: return@LaunchedEffect
+        if (currentRoute == null || currentRoute == VmDestination.NewChat.route) return@LaunchedEffect
+        if (drawerState.isOpen) scope.launch { drawerState.close() }
+        navController.navigate(VmDestination.RunTimeline.routeFor(target)) {
+            if (currentRoute == VmDestination.RunTimeline.ROUTE_PATTERN) {
+                popUpTo(VmDestination.RunTimeline.ROUTE_PATTERN) { inclusive = true }
+            }
+        }
+        onRunTimelineOpened()
+    }
     var pendingChatAction by remember {
         mutableStateOf<Pair<ConversationSummary, ConversationAction>?>(null)
     }

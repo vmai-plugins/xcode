@@ -59,6 +59,8 @@ class OmniRouteBackgroundRunner @Inject constructor(
         permissionMode: AgentPermissionMode,
         history: List<ConversationTurn>,
         contextChars: Int,
+        workspaceBranch: String? = null,
+        conversationId: String? = null,
     ): VmResult<String> = withContext(ioDispatcher) {
         val mode = when (val resolved = modeFor(serverId, permissionMode)) {
             is VmResult.Failure -> return@withContext resolved
@@ -85,6 +87,8 @@ class OmniRouteBackgroundRunner @Inject constructor(
             put("model", model)
             put("prompt", turns.lastOrNull()?.text ?: prompt)
             put("cwd", workingDirectory)
+            workspaceBranch?.let { put("workspace_branch", it) }
+            conversationId?.let { put("conversation_id", it) }
             put("mode", mode)
             put("context_chars", contextChars)
             put("system_prompt", systemPrompt(workingDirectory, mode))
@@ -103,23 +107,26 @@ class OmniRouteBackgroundRunner @Inject constructor(
         // reads and deletes it. Both go over SFTP, never on a command line.
         val keyText = access.key.copyBytes()
         try {
-            execute(serverId, "mkdir -m 700 ${quote(runDir)}")
-                .then { remoteFileSystem.writeText(serverId, "$runDir/task.json", task) }
+            val created = execute(serverId, "mkdir -m 700 ${quote(runDir)}")
+            if (created is VmResult.Failure) return@withContext created
+            val staged = remoteFileSystem.writeText(serverId, "$runDir/task.json", task)
                 .then { remoteFileSystem.writeText(serverId, "$runDir/key", String(keyText, Charsets.UTF_8)) }
-                .then { execute(serverId, launchCommand(home, runDir, workingDirectory)) }
-                .let { result ->
-                    when (result) {
-                        is VmResult.Failure -> {
-                            // A failed launch must not leave the gateway key on the server.
-                            execute(serverId, "rm -rf -- ${quote(runDir)}")
-                            result
-                        }
-                        is VmResult.Success -> {
-                            VmLog.i(LogCategory.AI, TAG, "Server-side run $runId started")
-                            VmResult.Success(runId)
-                        }
-                    }
+            if (staged is VmResult.Failure) {
+                remoteFileSystem.delete(serverId, runDir, recursive = true)
+                return@withContext staged
+            }
+            when (val result = execute(serverId, launchCommand(home, runDir, workingDirectory))) {
+                is VmResult.Failure -> {
+                    // SSH can disconnect after the worker starts. Preserve its run record
+                    // and remove any gateway key that the worker has yet to consume.
+                    remoteFileSystem.delete(serverId, "$runDir/key")
+                    result
                 }
+                is VmResult.Success -> {
+                    VmLog.i(LogCategory.AI, TAG, "Server-side run $runId started")
+                    VmResult.Success(runId)
+                }
+            }
         } finally {
             keyText.fill(0)
             access.key.wipe()
@@ -127,17 +134,44 @@ class OmniRouteBackgroundRunner @Inject constructor(
     }
 
     /** Runs recorded on the server, newest first; empty when the runner was never installed. */
-    suspend fun list(serverId: String, workingDirectory: String? = null): VmResult<List<BackgroundRun>> =
-        withContext(ioDispatcher) {
-            val scope = workingDirectory?.let { " " + quote(it) }.orEmpty()
-            when (val result = execute(serverId, "$RUNNER list$scope 2>/dev/null || echo '[]'")) {
-                is VmResult.Failure -> result
-                is VmResult.Success -> VmResult.Success(BackgroundRunParser.parse(result.value))
+    suspend fun list(
+        serverId: String,
+        workingDirectory: String? = null,
+        conversationId: String? = null,
+    ): VmResult<List<BackgroundRun>> = withContext(ioDispatcher) {
+        val scope = workingDirectory?.let { " " + quote(it) }.orEmpty()
+        val chat = conversationId?.let { " " + quote(it) }.orEmpty()
+        val command = "if [ -e ~/$RUNNER_PATH ]; then $RUNNER list$scope$chat; else echo '[]'; fi"
+        when (val result = execute(serverId, command)) {
+            is VmResult.Failure -> result
+            is VmResult.Success -> BackgroundRunParser.parseOrNull(result.value)?.let { VmResult.Success(it) }
+                ?: VmResult.Failure(VmError.Command(summary = "Could not read the VPS run list"))
+        }
+    }
+
+    /** The general listing is capped. Never infer removal from an absent list entry. */
+    suspend fun get(serverId: String, runId: String): VmResult<BackgroundRun?> = withContext(ioDispatcher) {
+        when (val result = execute(serverId, "$RUNNER status ${quote(runId)}", "VPS run status unavailable")) {
+            is VmResult.Failure -> result
+            is VmResult.Success -> {
+                val run = BackgroundRunParser.parseOrNull(result.value)?.singleOrNull()
+                when {
+                    result.value.trim() == "[]" -> VmResult.Success(null)
+                    run != null && run.id == runId -> VmResult.Success(run)
+                    else -> VmResult.Failure(VmError.Command(summary = "VPS did not confirm this run ID"))
+                }
             }
         }
+    }
 
-    suspend fun logs(serverId: String, runId: String): VmResult<String> =
-        withContext(ioDispatcher) { execute(serverId, "$RUNNER logs ${quote(runId)}") }
+    suspend fun logs(serverId: String, runId: String): VmResult<String> = withContext(ioDispatcher) {
+        val id = quote(runId)
+        execute(
+            serverId,
+            "test -d ~/.xcodes/runs/$id && $RUNNER logs $id",
+            failureSummary = "The VPS run timeline is unavailable",
+        )
+    }
 
     suspend fun stop(serverId: String, runId: String): VmResult<Unit> =
         withContext(ioDispatcher) { execute(serverId, "$RUNNER stop ${quote(runId)}").map() }
@@ -216,7 +250,11 @@ class OmniRouteBackgroundRunner @Inject constructor(
             "if command -v setsid >/dev/null; then setsid nohup $run & else nohup $run & fi; echo started"
     }
 
-    private suspend fun execute(serverId: String, command: String): VmResult<String> =
+    private suspend fun execute(
+        serverId: String,
+        command: String,
+        failureSummary: String = "The server refused to start the run",
+    ): VmResult<String> =
         run {
             when (val result = commandGuard.run(serverId, command, CommandLimits.QUICK, requestedByAgent = true)) {
                 is VmResult.Failure -> result
@@ -228,7 +266,7 @@ class OmniRouteBackgroundRunner @Inject constructor(
                 } else {
                     VmResult.Failure(
                         VmError.Command(
-                            summary = "The server refused to start the run",
+                            summary = failureSummary,
                             reason = result.value.combinedOutput().trim().take(MAX_ERROR_CHARS)
                                 .ifBlank { "Exit code ${result.value.exitCode}" },
                         ),
@@ -275,7 +313,7 @@ class OmniRouteBackgroundRunner @Inject constructor(
     companion object {
         const val RUN_ID_PREFIX = "xo-"
         private const val TAG = "OmniRouteBackground"
-        private const val RUNNER_VERSION = "5"
+        internal const val RUNNER_VERSION = "8"
         private const val RUNNER_RESOURCE = "/xcodes/xcodes_agent.py"
         private const val RUNNER_PATH = ".xcodes/bin/xcodes_agent.py"
         private const val RUNNER = "python3 ~/.xcodes/bin/xcodes_agent.py"

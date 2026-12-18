@@ -65,6 +65,21 @@ class GoogleAuthClient @Inject constructor(
     private val json: Json,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
+    internal suspend fun authorizeDevice(email: String?, expired: String? = null) =
+        deviceGrant(context, email, expired)
+
+    internal fun finishDevice(intent: android.content.Intent) = consentGrant(context, intent)
+
+    internal suspend fun driveEmail(token: String): VmResult<String> {
+        val request = Request.Builder().url("https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)")
+            .header("Authorization", "Bearer $token").build()
+        return httpClient.execute(request).flatMap { response ->
+            val email = org.json.JSONObject(response).optJSONObject("user")?.optString("emailAddress")
+            if (email.isNullOrBlank()) VmResult.Failure(VmError.Authentication("Google did not confirm the Drive account."))
+            else VmResult.Success(email)
+        }
+    }
+
     companion object {
         const val DEFAULT_CLIENT_ID = "1067538652652-3rtonh80siv4an0scham29psk0pilsaq.apps.googleusercontent.com"
         const val REDIRECT_URI = "https://vmstudio.digital/auth/google/callback/"
@@ -86,7 +101,7 @@ class GoogleAuthClient @Inject constructor(
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     }
 
-    private var activeCodeVerifier: String? = null
+    private fun flowKey(key: String, flow: String) = "$key.$flow"
 
     /**
      * Generates a cryptographically random PKCE code verifier and challenge,
@@ -109,9 +124,23 @@ class GoogleAuthClient @Inject constructor(
 
     fun isDriveAuthorizationState(state: String?): Boolean = state?.startsWith("$DRIVE_FLOW.") == true
 
+    @Synchronized
+    fun hasPendingDriveAuthorization(state: String?): Boolean {
+        if (state.isNullOrBlank()) return false
+        val expected = prefs.getString(flowKey(KEY_STATE, DRIVE_FLOW), null)
+            ?: prefs.getString(KEY_STATE, null).takeIf { prefs.getString(KEY_FLOW, null) == DRIVE_FLOW }
+        return expected != null && MessageDigest.isEqual(state.toByteArray(), expected.toByteArray())
+    }
+
+    @Synchronized
+    fun cancelDriveAuthorization() {
+        clearPendingAuthorization(DRIVE_FLOW)
+    }
+
     fun consumeAuthorizationCodeVerifier(state: String?, isDriveFlow: Boolean = false): VmResult<String> =
         consumePendingFlow(state, if (isDriveFlow) DRIVE_FLOW else SIGN_IN_FLOW)
 
+    @Synchronized
     private fun buildAuthorizationUri(
         clientId: String,
         scope: String,
@@ -120,11 +149,9 @@ class GoogleAuthClient @Inject constructor(
     ): Uri {
         val verifier = generateCodeVerifier()
         val state = "$flow.${generateCodeVerifier()}"
-        activeCodeVerifier = verifier
         prefs.edit()
-            .putString(KEY_VERIFIER, verifier)
-            .putString(KEY_STATE, state)
-            .putString(KEY_FLOW, flow)
+            .putString(flowKey(KEY_VERIFIER, flow), verifier)
+            .putString(flowKey(KEY_STATE, flow), state)
             .apply()
         val challenge = generateCodeChallenge(verifier)
 
@@ -185,7 +212,7 @@ class GoogleAuthClient @Inject constructor(
         }
     }
 
-    suspend fun refreshDriveAccessToken(refreshToken: Secret): VmResult<String> = withContext(ioDispatcher) {
+    internal suspend fun refreshDriveAccessToken(refreshToken: Secret): VmResult<RefreshedGoogleToken> = withContext(ioDispatcher) {
         val requestBody = refreshToken.useAsString { token ->
             FormBody.Builder()
                 .add("client_id", DEFAULT_CLIENT_ID)
@@ -218,7 +245,7 @@ class GoogleAuthClient @Inject constructor(
                     )
                 )
             }
-            tokenData.access_token?.let { VmResult.Success(it) }
+            tokenData.access_token?.let { VmResult.Success(RefreshedGoogleToken(it, tokenData.expires_in)) }
                 ?: VmResult.Failure(VmError.Authentication(summary = "No access token in Google refresh response"))
         }
     }
@@ -245,7 +272,7 @@ class GoogleAuthClient @Inject constructor(
             .post(formBody)
             .build()
 
-        httpClient.execute(tokenRequest).flatMap { response ->
+        httpClient.execute(tokenRequest, digital.vmstudio.code.core.network.http.RetryPolicy.NONE).flatMap { response ->
             val tokenData = try {
                 json.decodeFromString<GoogleTokenResponse>(response)
             } catch (e: Exception) {
@@ -269,13 +296,15 @@ class GoogleAuthClient @Inject constructor(
         }
     }
 
+    @Synchronized
     private fun consumePendingFlow(state: String?, flow: String): VmResult<String> {
-        val verifier = activeCodeVerifier ?: prefs.getString(KEY_VERIFIER, null)
-        val expectedState = prefs.getString(KEY_STATE, null)
-        val expectedFlow = prefs.getString(KEY_FLOW, null)
+        val legacy = prefs.getString(flowKey(KEY_STATE, flow), null) == null &&
+            prefs.getString(KEY_FLOW, null) == flow
+        val verifier = prefs.getString(if (legacy) KEY_VERIFIER else flowKey(KEY_VERIFIER, flow), null)
+        val expectedState = prefs.getString(if (legacy) KEY_STATE else flowKey(KEY_STATE, flow), null)
         val matchesState = !state.isNullOrBlank() && !expectedState.isNullOrBlank() &&
             MessageDigest.isEqual(state.toByteArray(Charsets.UTF_8), expectedState.toByteArray(Charsets.UTF_8))
-        if (verifier.isNullOrBlank() || expectedFlow != flow || !matchesState) {
+        if (verifier.isNullOrBlank() || !matchesState) {
             return VmResult.Failure(
                 VmError.Authentication(
                     summary = "Google authorization expired or invalid",
@@ -283,13 +312,18 @@ class GoogleAuthClient @Inject constructor(
                 )
             )
         }
-        activeCodeVerifier = null
-        prefs.edit()
-            .remove(KEY_VERIFIER)
-            .remove(KEY_STATE)
-            .remove(KEY_FLOW)
-            .apply()
+        clearPendingAuthorization(flow)
         return VmResult.Success(verifier)
+    }
+
+    private fun clearPendingAuthorization(flow: String) {
+        val editor = prefs.edit()
+            .remove(flowKey(KEY_VERIFIER, flow))
+            .remove(flowKey(KEY_STATE, flow))
+        if (prefs.getString(KEY_FLOW, null) == flow) {
+            editor.remove(KEY_VERIFIER).remove(KEY_STATE).remove(KEY_FLOW)
+        }
+        editor.apply()
     }
 
     private fun generateCodeVerifier(): String {
@@ -304,3 +338,5 @@ class GoogleAuthClient @Inject constructor(
         return Base64.encodeToString(digest, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
     }
 }
+
+internal data class RefreshedGoogleToken(val value: String, val expiresInSeconds: Int?)

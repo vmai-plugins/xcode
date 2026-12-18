@@ -135,7 +135,7 @@ class GitHubAuthCoordinatorTest {
         }
         coEvery { client.hasToken() } answers { prefsFlow.value.githubTokenCredentialId != null }
         coEvery { client.refreshUsername() } returns VmResult.Success("vmstudio")
-        coEvery { client.repositories(true) } returns VmResult.Success(repos)
+        coEvery { client.repositories(true, any()) } returns VmResult.Success(repos)
 
         val testDispatcher = UnconfinedTestDispatcher(testScheduler)
         val coordinator = GitHubAuthCoordinator(client, oauthClient, prefsRepo, testDispatcher, testDispatcher)
@@ -151,7 +151,7 @@ class GitHubAuthCoordinatorTest {
         assertEquals(listOf("https://github.com/login/device?user_code=ABCD-1234"), launchedUrls)
         coVerify(exactly = 1) { client.saveToken("gho_live_token") }
         coVerify(exactly = 1) { client.refreshUsername() }
-        coVerify(exactly = 1) { client.repositories(true) }
+        coVerify(exactly = 1) { client.repositories(true, any()) }
         assertEquals(1, signedInCount)
         assertTrue(coordinator.state.value.isConnected)
         assertFalse(coordinator.state.value.isAuthenticating)
@@ -188,7 +188,7 @@ class GitHubAuthCoordinatorTest {
         }
         coEvery { client.hasToken() } answers { prefsFlow.value.githubTokenCredentialId != null }
         coEvery { client.refreshUsername() } returns VmResult.Success("vmstudio")
-        coEvery { client.repositories(true) } returns VmResult.Success(emptyList())
+        coEvery { client.repositories(true, any()) } returns VmResult.Success(emptyList())
 
         val testDispatcher = UnconfinedTestDispatcher(testScheduler)
         val coordinator = GitHubAuthCoordinator(client, oauthClient, prefsRepo, testDispatcher, testDispatcher)

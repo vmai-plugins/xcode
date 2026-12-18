@@ -22,6 +22,27 @@ import org.junit.Test
 import java.util.concurrent.atomic.AtomicInteger
 
 class AgentExecutionCoordinatorTest {
+    @Test
+    fun parallelProgressAndStaleStopAreIsolated() = runBlocking {
+        val coordinator = coordinator(mockk<AgentWakeLockManager>(relaxed = true))
+        val started = CompletableDeferred<Unit>()
+        coordinator.submitRun("A", null, "inspect") { emit ->
+            emit(AgentEvent.ToolStarted("one", "read_file", "Inspect", "{}"))
+            started.complete(Unit)
+            awaitCancellation()
+        }
+        coordinator.submitRun("B", null, "other") { awaitCancellation() }
+        withTimeout(5000) { started.await() }
+        val active = coordinator.progress.value
+        assertEquals(setOf("A", "B"), active.keys)
+        assertEquals("read file", active.getValue("A").phase)
+        coordinator.submitRun("A", null, "next") { awaitCancellation() }
+        assertFalse(coordinator.stopIfCurrent("A", active.getValue("A").id))
+        assertTrue(coordinator.stopIfCurrent("B", active.getValue("B").id))
+        assertEquals("next", coordinator.progress.value.getValue("A").prompt)
+        assertFalse(coordinator.isRunning("B"))
+        coordinator.stopAll()
+    }
 
     @Test
     fun `a completed run is removed from active runs`() = runBlocking {

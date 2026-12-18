@@ -2,12 +2,14 @@ package digital.vmstudio.code.feature.settings
 
 import android.content.Intent
 import android.net.Uri
+import digital.vmstudio.code.core.git.AndroidProjectKind
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -39,8 +41,12 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Button
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -55,9 +61,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -67,11 +71,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import digital.vmstudio.code.core.git.codespacesUrl
 import digital.vmstudio.code.core.git.GitHubConnectionDiagnostics
 import digital.vmstudio.code.core.git.GitHubConnectionResult
 import digital.vmstudio.code.core.ui.component.VmDialog
-import digital.vmstudio.code.core.ui.component.openOAuthBrowser
 import digital.vmstudio.code.core.ui.theme.VmTheme
 
 /**
@@ -79,14 +85,48 @@ import digital.vmstudio.code.core.ui.theme.VmTheme
  */
 @Composable
 fun GitHubSettingsScreen(
+    onManageConnection: () -> Unit,
     modifier: Modifier = Modifier,
     onImportRepo: (url: String, branch: String) -> Unit = { _, _ -> },
     viewModel: GitHubSettingsViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val tools: BuildToolsViewModel = hiltViewModel()
+    val target = state.selectedRepo?.takeIf { state.hasToken }?.let { BuildScope(state.username, it) }
+    val owner = LocalLifecycleOwner.current
+    val primary = state.workflows.singleOrNull { it.path in state.apkWorkflows }
+    val currentRun = primary?.let { wf ->
+        state.workflowRuns.firstOrNull { it.workflowId == wf.id && it.headBranch == target?.repo?.defaultBranch }
+    }
+    val selected = state.workflowRuns.find { it.id == state.selectedRunId }
+    val android = state.apkWorkflows.isNotEmpty() || state.androidKind == AndroidProjectKind.FLUTTER ||
+        state.androidKind == AndroidProjectKind.ROOT_GRADLE
+    val review = selected ?: currentRun ?: state.workflowRuns.take(5).firstOrNull { it.conclusion == "failure" }
+    LaunchedEffect(target, review?.id, review?.updatedAt, review?.conclusion, state.isLoadingActions) {
+        tools.bind(target)
+        if (target != null && review != null && !state.isLoadingActions && (android || review.conclusion == "failure")) {
+            tools.inspect(target, review)
+        }
+    }
+    val running = state.workflowRuns.any { it.status in setOf("queued", "in_progress", "waiting", "requested", "pending") }
+    LaunchedEffect(target, running, owner) {
+        if (target != null && running) owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            viewModel.watchRuns(target.repo)
+        }
+    }
+    if (target != null) DownloadDialogs(target, tools)
     val context = LocalContext.current
-    @Suppress("DEPRECATION")
-    val clipboardManager = LocalClipboardManager.current
+    var showRepositoryPicker by remember { mutableStateOf(false) }
+    if (showRepositoryPicker) {
+        GitHubRepositoryPicker(
+            repositories = state.repositories,
+            onDismiss = { showRepositoryPicker = false },
+            onSelect = {
+                showRepositoryPicker = false
+                viewModel.selectRepository(it)
+            },
+        )
+    }
     var syncingProject by remember { mutableStateOf<PhoneClonedProject?>(null) }
     var commitMessageInput by remember { mutableStateOf("Update files via X-Codes on phone") }
 
@@ -101,434 +141,115 @@ fun GitHubSettingsScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // --- 0. Sign In with GitHub (Hero OAuth Card when not authenticated) ---
-        if (!state.hasToken || state.isPollingDeviceAuth) {
+        item {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                tonalElevation = 2.dp,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        state.username?.let { "@$it" } ?: if (state.hasToken) "GitHub account" else "Connect GitHub",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        when {
+                            state.hasToken && state.repositoriesIncomplete -> "Partial results · ${state.repositories.size} repositories"
+                            state.hasToken && state.error != null && state.repositories.isEmpty() -> "Could not load repositories"
+                            state.hasToken -> "${state.repositories.size} repositories"
+                            else -> "Sign in to browse your repositories and workflows."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (state.hasToken && (state.repositoriesIncomplete || state.error != null)) {
+                        if (state.error != null) Text(state.error.orEmpty(), style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = viewModel::loadRepositories) { Text("Retry repository sync") }
+                    }
+                    Button(onClick = onManageConnection, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (state.hasToken) "Manage connection" else "Connect GitHub")
+                    }
+                }
+            }
+        }
+
+        if (state.hasToken && state.repositories.isNotEmpty()) {
             item {
+                OutlinedButton(
+                    onClick = { showRepositoryPicker = true },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        state.selectedRepo?.fullName ?: "Choose repository",
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Choose repository")
+                }
+            }
+        }
+
+        val androidTarget = state.selectedRepo
+        if (state.hasToken && androidTarget != null) {
+            item {
+                val workflow = primary
+                val latest = currentRun
+                val canBuild = !state.isLoading && !state.isLoadingActions && workflow != null
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Column(
-                        modifier = Modifier.padding(20.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(56.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFF24292F)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Code,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(30.dp),
-                            )
-                        }
-
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(
-                                "Sign In with GitHub",
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                "Secure 1-tap OAuth approval. Instantly links your repositories, CI/CD pipelines, and phone workspaces without manual tokens.",
-                                style = MaterialTheme.typography.bodySmall,
-                                textAlign = TextAlign.Center,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-
-                        val deviceAuth = state.deviceAuth
-                        if (deviceAuth != null && state.isPollingDeviceAuth) {
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
-                                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                ) {
-                                                Text(
-                                                    "APPROVE IN BROWSER (PRE-FILLED CODE)",
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
-                                                Text(
-                                                    text = deviceAuth.userCode,
-                                                    style = MaterialTheme.typography.headlineMedium,
-                                                    fontWeight = FontWeight.Black,
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                    letterSpacing = 4.sp,
-                                                )
-                                                Row(
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                ) {
-                                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                                                    Text(
-                                                        "Waiting for your approval on GitHub...",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    )
-                                                }
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                ) {
-                                                    Surface(
-                                                        shape = RoundedCornerShape(8.dp),
-                                                        color = MaterialTheme.colorScheme.primary,
-                                                        modifier = Modifier
-                                                            .weight(1.5f)
-                                                            .clip(RoundedCornerShape(8.dp))
-                                                            .clickable {
-                                                                clipboardManager.setText(AnnotatedString(deviceAuth.userCode))
-                                                                openOAuthBrowser(context, deviceAuth.verificationUrlWithCode)
-                                                            },
-                                                    ) {
-                                                        Box(
-                                                            contentAlignment = Alignment.Center,
-                                                            modifier = Modifier.padding(vertical = 10.dp),
-                                                        ) {
-                                                            Text(
-                                                                "Reopen GitHub to Approve",
-                                                                style = MaterialTheme.typography.labelMedium,
-                                                                fontWeight = FontWeight.Bold,
-                                                                color = MaterialTheme.colorScheme.onPrimary,
-                                                            )
-                                                        }
-                                                    }
-                                                    Surface(
-                                                        shape = RoundedCornerShape(8.dp),
-                                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                                        modifier = Modifier
-                                                            .weight(1f)
-                                                            .clip(RoundedCornerShape(8.dp))
-                                                            .clickable { viewModel.cancelDeviceAuth() },
-                                                    ) {
-                                                        Box(
-                                                            contentAlignment = Alignment.Center,
-                                                            modifier = Modifier.padding(vertical = 10.dp),
-                                                        ) {
-                                                            Text(
-                                                                "Cancel",
-                                                                style = MaterialTheme.typography.labelMedium,
-                                                                color = MaterialTheme.colorScheme.onSurface,
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    } else {
-                                        Surface(
-                                            shape = RoundedCornerShape(12.dp),
-                                            color = Color(0xFF24292F),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .clickable { viewModel.connectOneClick(context) },
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.Center,
-                                            ) {
-                                                Icon(Icons.Default.Code, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
-                                                Spacer(Modifier.width(10.dp))
-                                                Text(
-                                                    text = "Continue with GitHub",
-                                                    style = MaterialTheme.typography.titleSmall,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = Color.White,
-                                                )
-                                            }
-                                        }
-                                    }
-                    }
-                }
-            }
-        } else {
-            // --- Connected Header Banner with Disconnect Button ---
-            item {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = BorderStroke(1.dp, VmTheme.colors.success.copy(alpha = 0.4f)),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(VmTheme.colors.success),
-                            )
-                            Text(
-                                text = buildString {
-                                    state.username?.let { append("@$it · ") }
-                                    append("Connected (${state.repositories.size} repos synced)")
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
-                            text = "Sign Out",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFFEF4444),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable {
-                                    viewModel.signOut {
-                                        Toast.makeText(context, "Signed out of GitHub", Toast.LENGTH_SHORT).show()
-                                    }
-                                }
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            if (state.androidKind == AndroidProjectKind.FLUTTER) "Flutter · Android APK" else "Android APK",
+                            style = MaterialTheme.typography.titleMedium,
                         )
-                    }
-                }
-            }
-        }
-
-        // --- 1. Target Repository Selector (when repos are connected) ---
-        if (state.repositories.isNotEmpty()) {
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        "Active Repository Target",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        items(state.repositories, key = { it.fullName }) { repo ->
-                            val isSelected = repo.fullName == state.selectedRepo?.fullName
-                            Surface(
-                                shape = RoundedCornerShape(20.dp),
-                                color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                                ),
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(20.dp))
-                                    .clickable { viewModel.selectRepository(repo) },
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Folder,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(14.dp),
-                                        tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    Text(
-                                        text = repo.fullName,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                        color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // --- 2. Hero Cloud APK Builder Card ---
-        item {
-            val targetRepoName = state.selectedRepo?.fullName ?: state.repositories.firstOrNull()?.fullName
-            val apkWorkflow = state.workflows.firstOrNull { workflow ->
-                workflow.state.equals("active", ignoreCase = true) &&
-                    workflow.path.substringAfterLast('/').let { it.equals("build.yml", true) || it.equals("android.yml", true) }
-            }
-            val canDispatchApkBuild = state.hasToken && !state.isLoading &&
-                targetRepoName != null && state.isAndroidProject == true && apkWorkflow != null
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                border = BorderStroke(
-                    1.dp,
-                    if (state.hasToken) VmTheme.colors.success.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant,
-                ),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(42.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(Color(0xFF10B981).copy(alpha = 0.15f)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Build,
-                                    contentDescription = null,
-                                    tint = Color(0xFF10B981),
-                                    modifier = Modifier.size(22.dp),
-                                )
-                            }
-                            Column {
-                                Text(
-                                    "GitHub Actions Cloud Builder",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                                Text(
-                                    targetRepoName ?: "Connect GitHub to deploy CI/CD",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-
-                        // Status pill
-                        Surface(
-                            shape = RoundedCornerShape(20.dp),
-                            color = if (canDispatchApkBuild) VmTheme.colors.successContainer else VmTheme.colors.warningContainer,
-                            border = BorderStroke(
-                                1.dp,
-                                if (canDispatchApkBuild) VmTheme.colors.success.copy(alpha = 0.4f) else VmTheme.colors.warning.copy(alpha = 0.4f),
-                            ),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(if (canDispatchApkBuild) VmTheme.colors.success else VmTheme.colors.warning),
-                                )
-                                Text(
-                                    text = when {
-                                        !state.hasToken -> "Auth Needed"
-                                        state.isAndroidProject == null -> "Checking repo"
-                                        state.isAndroidProject == false -> "Not Android"
-                                        apkWorkflow == null -> "No APK workflow"
-                                        else -> "Build ready"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (canDispatchApkBuild) VmTheme.colors.onSuccessContainer else VmTheme.colors.onWarningContainer,
-                                )
-                            }
-                        }
-                    }
-
-                    Text(
-                        text = "Runs the repository's Android build workflow on GitHub-hosted runners. Run status and job steps appear below.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        lineHeight = 18.sp,
-                    )
-
-                    // 1-Tap Build Button
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (state.hasToken && !state.isLoading && targetRepoName != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable(enabled = canDispatchApkBuild) {
-                                viewModel.triggerBuild(
-                                    workflowFileName = apkWorkflow?.path?.substringAfterLast('/'),
-                                    repo = targetRepoName,
-                                ) { _, message ->
-                                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
-                                }
+                        Text(
+                            when {
+                                state.isLoadingActions -> "Checking repository…"
+                                workflow != null -> "${workflow.name} · ${androidTarget.defaultBranch}"
+                                state.apkWorkflows.size > 1 -> "Choose an APK workflow below."
+                                state.androidKind == null -> "Could not verify build files. Refresh to try again."
+                                state.androidKind == AndroidProjectKind.NONE -> "No Android app or manual APK workflow recognized."
+                                else -> "Android app found. No verified APK workflow can run without inputs."
                             },
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(vertical = 12.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (state.isLoading) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.onPrimary,
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    "Dispatching workflow...",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Default.PlayArrow,
-                                    contentDescription = null,
-                                    tint = if (canDispatchApkBuild) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    when {
-                                        !state.hasToken -> "Connect GitHub to run builds"
-                                        state.isAndroidProject == null -> "Checking repository build files"
-                                        state.isAndroidProject == false -> "Selected repository is not an Android project"
-                                        apkWorkflow == null -> "No active build.yml or android.yml workflow"
-                                        else -> "Run Android build · ${apkWorkflow.name}"
-                                    },
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (canDispatchApkBuild) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (latest != null && !state.isLoadingActions) {
+                            Text(
+                                "Latest run #${latest.runNumber} · ${latest.conclusion ?: latest.status.replace('_', ' ')}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (latest.conclusion == "failure") MaterialTheme.colorScheme.error
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (latest != null && target != null && !state.isLoadingActions) {
+                            RunActions(target, latest, tools)
+                        }
+                        if (workflow != null) {
+                            Button(
+                                enabled = canBuild,
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = {
+                                    viewModel.triggerBuild(
+                                        workflowFileName = workflow.path.substringAfterLast('/'),
+                                        repo = androidTarget.fullName,
+                                        branch = androidTarget.defaultBranch,
+                                    ) { _, message -> Toast.makeText(context, message, Toast.LENGTH_LONG).show() }
+                                },
+                            ) { Text(if (state.isLoading) "Dispatching…" else "Build APK") }
+                        }
+                        if (target != null && android) {
+                            BuildToolsPanel(target, tools, state.signingReferences)
                         }
                     }
                 }
             }
         }
-
         // --- 3. Live GitHub Actions CI/CD Dashboard Card ---
         val selectedRepo = state.selectedRepo
         if (state.hasToken && selectedRepo != null) {
@@ -627,7 +348,7 @@ fun GitHubSettingsScreen(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
-                                    if (state.isAndroidProject == true) Surface(
+                                    if (state.androidKind == AndroidProjectKind.ROOT_GRADLE) Surface(
                                         shape = RoundedCornerShape(8.dp),
                                         color = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier
@@ -652,10 +373,10 @@ fun GitHubSettingsScreen(
                                         }
                                     } else {
                                         Text(
-                                            text = if (state.isAndroidProject == false) {
-                                                "No Android Gradle wrapper found at the repository root. Use a workflow for this repository's language/build system."
-                                            } else {
-                                                "Could not verify Android build files. Check repository access and refresh."
+                                            text = when (state.androidKind) {
+                                                AndroidProjectKind.FLUTTER -> "Add a Flutter workflow with workflow_dispatch and flutter build apk."
+                                                AndroidProjectKind.NONE -> "Configure a workflow for this project’s build system."
+                                                else -> "Could not verify Android build files. Check repository access and refresh."
                                             },
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -694,12 +415,12 @@ fun GitHubSettingsScreen(
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
                                         }
-                                        Surface(
+                                        if (wf.path in state.dispatchableWorkflows && state.apkWorkflows.singleOrNull() != wf.path) Surface(
                                             shape = RoundedCornerShape(6.dp),
                                             color = MaterialTheme.colorScheme.primaryContainer,
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(6.dp))
-                                                .clickable {
+                                                .clickable(enabled = !state.isLoading && !state.isLoadingActions) {
                                                     viewModel.triggerBuild(
                                                         workflowFileName = wf.path.substringAfterLast('/'),
                                                         repo = selectedRepo.fullName,
@@ -709,7 +430,7 @@ fun GitHubSettingsScreen(
                                                 },
                                         ) {
                                             Text(
-                                                "Run",
+                                                if (wf.path in state.apkWorkflows) "Build APK" else "Run",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 fontWeight = FontWeight.Bold,
                                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -810,6 +531,20 @@ fun GitHubSettingsScreen(
                                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
+
+                                        if (target != null && run.id != currentRun?.id &&
+                                            (isInspected || review?.id == run.id)) {
+                                            RunActions(target, run, tools)
+                                        }
+
+                                        if (isInspected && run.runNumber.toLong() == tools.downloadRun && target != null &&
+                                            tools.matches(target) && android) {
+                                            tools.notice?.let { Text(it, style = MaterialTheme.typography.labelLarge) }
+                                            tools.saved?.let { apk ->
+                                                Text(tools.profile.check(apk.appId, apk.signer, apk.debug),
+                                                    style = MaterialTheme.typography.bodySmall)
+                                            }
+                                        }
 
                                         // Inspected Job Steps
                                         AnimatedVisibility(visible = isInspected) {
@@ -1146,7 +881,7 @@ fun GitHubSettingsScreen(
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
                                 Text(
-                                    text = repo.description ?: "Default branch: ${repo.defaultBranch}",
+                                    text = repo.description?.takeUnless { it.isBlank() || it.equals("null", ignoreCase = true) } ?: "Default branch: ${repo.defaultBranch}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -1298,15 +1033,23 @@ fun GitHubSettingsScreen(
             onConfirm = {
                 viewModel.syncPhoneProject(target, commitMessageInput, context) { success, msg ->
                     Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                    if (success) syncingProject = null
+                    if (success || msg.contains("file list changed", ignoreCase = true)) syncingProject = null
                 }
             },
         ) {
             Text(
-                "Commits all local phone edits directly to GitHub via the GitHub Git Database API with zero VPS or SSH dependency.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                "${target.repoFullName} · ${target.branch}",
+                style = MaterialTheme.typography.titleSmall,
             )
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 180.dp)) {
+                items(target.changes, key = { it.relativePath }) { change ->
+                    Text(
+                        "${change.type.name.lowercase()}  ${change.relativePath}",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(vertical = 4.dp),
+                    )
+                }
+            }
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
                 value = commitMessageInput,
@@ -1332,4 +1075,43 @@ fun GitHubSettingsScreen(
             }
         }
     }
+}
+
+@Composable
+private fun GitHubRepositoryPicker(
+    repositories: List<GitHubRepo>,
+    onDismiss: () -> Unit,
+    onSelect: (GitHubRepo) -> Unit,
+) {
+    var query by remember { mutableStateOf("") }
+    val visible = remember(query, repositories) {
+        repositories.filter { it.fullName.contains(query.trim(), ignoreCase = true) }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Choose repository") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    label = { Text("Search repositories") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (visible.isEmpty()) Text("No matching repositories")
+                LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                    items(visible, key = { it.fullName }) { repo ->
+                        Column(
+                            Modifier.fillMaxWidth().clickable { onSelect(repo) }.padding(vertical = 12.dp),
+                        ) {
+                            Text(repo.fullName, style = MaterialTheme.typography.bodyMedium)
+                            Text(repo.defaultBranch, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }

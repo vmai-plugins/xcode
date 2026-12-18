@@ -5,6 +5,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import digital.vmstudio.code.core.common.result.VmResult
+import digital.vmstudio.code.core.git.AndroidProjectKind
+import digital.vmstudio.code.core.git.androidProjectKind
+import digital.vmstudio.code.core.git.isApkWorkflow
 import digital.vmstudio.code.core.git.GitHubAuthCoordinator
 import digital.vmstudio.code.core.git.GitHubConnectionDiagnostics
 import digital.vmstudio.code.core.git.GitHubDeviceAuth
@@ -17,12 +20,17 @@ import digital.vmstudio.code.core.project.ProjectRepository
 import digital.vmstudio.code.core.ui.component.openOAuthBrowser
 import java.io.File
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 typealias GitHubRepo = GitHubRepository
@@ -32,9 +40,11 @@ data class PhoneClonedProject(
     val folderName: String,
     val directory: File,
     val branch: String,
-    val pendingChangesCount: Int,
+    val changes: List<digital.vmstudio.code.core.git.LocalFileChange>,
     val lastSyncedMillis: Long,
-)
+) {
+    val pendingChangesCount: Int get() = changes.size
+}
 
 data class GitHubSettingsUiState(
     val isLoading: Boolean = false,
@@ -45,9 +55,12 @@ data class GitHubSettingsUiState(
     val deviceAuth: GitHubDeviceAuth? = null,
     val isPollingDeviceAuth: Boolean = false,
     val selectedRepo: GitHubRepo? = null,
-    /** True only when the repository root contains the Gradle wrapper/build files used by the generated APK workflow. */
-    val isAndroidProject: Boolean? = null,
+    val androidKind: AndroidProjectKind? = null,
+    val apkWorkflows: Set<String> = emptySet(),
+    val signingReferences: Set<String> = emptySet(),
     val workflows: List<GitHubWorkflow> = emptyList(),
+    val dispatchableWorkflows: Set<String> = emptySet(),
+    val repositoriesIncomplete: Boolean = false,
     val workflowRuns: List<GitHubWorkflowRun> = emptyList(),
     val selectedRunJobs: List<GitHubWorkflowJob> = emptyList(),
     val selectedRunId: Long? = null,
@@ -72,40 +85,73 @@ class GitHubSettingsViewModel @Inject constructor(
 
     private val _uiState = MutableStateFlow(GitHubSettingsUiState())
     val uiState: StateFlow<GitHubSettingsUiState> = _uiState.asStateFlow()
+    private var actionsLoad: kotlinx.coroutines.Job? = null
+    private var inspectedRunLoad: kotlinx.coroutines.Job? = null
 
     init {
         viewModelScope.launch {
             authCoordinator.state.collect { auth ->
+                val previous = _uiState.value.selectedRepo
+                val repos = if (auth.isConnected) auth.repositories else emptyList()
+                val selected = repos.firstOrNull { it.id == previous?.id } ?: repos.firstOrNull()
+                val targetChanged = previous?.fullName != selected?.fullName ||
+                    previous?.defaultBranch != selected?.defaultBranch
+                if (targetChanged) {
+                    actionsLoad?.cancel()
+                    inspectedRunLoad?.cancel()
+                }
                 _uiState.update { current ->
-                    current.copy(
+                    val updated = current.copy(
                         hasToken = auth.isConnected,
-                        username = auth.username ?: current.username,
+                        username = auth.username,
                         deviceAuth = auth.pendingDeviceAuth,
                         isPollingDeviceAuth = auth.isAuthenticating,
-                        repositories = if (auth.repositories.isNotEmpty()) auth.repositories else if (!auth.isConnected) emptyList() else current.repositories,
-                        selectedRepo = if (!auth.isConnected) null else current.selectedRepo ?: auth.repositories.firstOrNull(),
+                        repositories = repos,
+                        selectedRepo = selected,
                         error = auth.error?.summary ?: current.error,
+                        repositoriesIncomplete = auth.isConnected && auth.repositoriesIncomplete,
                     )
+                    if (targetChanged) updated.copy(
+                        workflows = emptyList(),
+                        dispatchableWorkflows = emptySet(),
+                        workflowRuns = emptyList(),
+                        selectedRunJobs = emptyList(),
+                        selectedRunId = null,
+                        androidKind = null,
+                        apkWorkflows = emptySet(),
+                        signingReferences = emptySet(),
+                        isLoadingActions = false,
+                        actionsMessage = null,
+                    ) else updated
                 }
+                if (targetChanged && selected != null) loadActionsForRepo(selected.fullName)
             }
         }
         loadRepositories()
     }
 
     fun selectRepository(repo: GitHubRepo) {
+        inspectedRunLoad?.cancel()
         _uiState.update {
             it.copy(
                 selectedRepo = repo,
                 selectedRunJobs = emptyList(),
                 selectedRunId = null,
-                isAndroidProject = null,
+                workflows = emptyList(),
+                dispatchableWorkflows = emptySet(),
+                workflowRuns = emptyList(),
+                androidKind = null,
+                apkWorkflows = emptySet(),
+                signingReferences = emptySet(),
             )
         }
         loadActionsForRepo(repo.fullName)
     }
 
     fun loadActionsForRepo(repoFullName: String) {
-        viewModelScope.launch {
+        if (_uiState.value.selectedRepo?.fullName != repoFullName) return
+        actionsLoad?.cancel()
+        actionsLoad = viewModelScope.launch {
             _uiState.update { it.copy(isLoadingActions = true, actionsMessage = null) }
             val workflowsResult = github.listWorkflows(repoFullName)
             val runsResult = github.listWorkflowRuns(repoFullName)
@@ -127,24 +173,47 @@ class GitHubSettingsViewModel @Inject constructor(
                     emptyList()
                 }
             }
-            val isAndroidProject = when (treeResult) {
-                is VmResult.Failure -> null
-                is VmResult.Success -> treeResult.value.let { tree ->
-                    val rootFiles = tree.asSequence()
-                        .filter { it.type == "blob" && '/' !in it.path }
-                        .map { it.path }
-                    "gradlew" in rootFiles && rootFiles.any {
-                        it in setOf("settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts")
+            val kind = when (treeResult) {
+                is VmResult.Failure -> {
+                    failures += treeResult.error.summary
+                    null
+                }
+                is VmResult.Success -> androidProjectKind(treeResult.value.filter { it.type == "blob" }.map { it.path })
+            }
+
+            val sources = coroutineScope {
+                workflows.filter { it.state.equals("active", ignoreCase = true) }.chunked(4).flatMap { batch ->
+                    batch.map { workflow ->
+                        async {
+                            workflow.path to github.getFileContent(repoFullName, workflow.path, repo?.defaultBranch?.ifBlank { null })
+                        }
+                    }.awaitAll()
+                }
+            }
+            val dispatchable = mutableSetOf<String>()
+            val apkWorkflows = mutableSetOf<String>()
+            val signing = mutableSetOf<String>()
+            for ((path, file) in sources) {
+                when (file) {
+                    is VmResult.Failure -> failures += file.error.summary
+                    is VmResult.Success -> {
+                        signing += digital.vmstudio.code.core.git.signingReferences(file.value)
+                        if (digital.vmstudio.code.core.git.canDispatchWithoutInputs(file.value)) dispatchable += path
+                        if (isApkWorkflow(file.value)) apkWorkflows += path
                     }
                 }
             }
 
             _uiState.update {
+                if (it.selectedRepo?.fullName != repoFullName) return@update it
                 it.copy(
                     isLoadingActions = false,
                     workflows = workflows,
+                    dispatchableWorkflows = dispatchable,
                     workflowRuns = runs,
-                    isAndroidProject = isAndroidProject,
+                    androidKind = kind,
+                    apkWorkflows = apkWorkflows,
+                    signingReferences = signing,
                     actionsMessage = failures.distinct().joinToString(" • ").takeIf { msg -> msg.isNotBlank() },
                 )
             }
@@ -162,15 +231,11 @@ class GitHubSettingsViewModel @Inject constructor(
             onTriggered(false, "No repository selected. Please choose a repository first.")
             return
         }
-        val effectiveWorkflow = workflowFileName?.takeIf { it.isNotBlank() } ?: run {
-            val activePaths = _uiState.value.workflows
-                .filter { it.state.equals("active", ignoreCase = true) }
-                .map { it.path.substringAfterLast('/') }
-            activePaths.firstOrNull { it.equals("build.yml", ignoreCase = true) }
-                ?: activePaths.firstOrNull { it.equals("android.yml", ignoreCase = true) }
-        }
-        if (effectiveWorkflow.isNullOrBlank()) {
-            onTriggered(false, "No active Android build workflow was found. Choose a configured workflow first.")
+        val current = _uiState.value
+        val verifiedNames = current.dispatchableWorkflows.map { it.substringAfterLast('/') }
+        val effectiveWorkflow = workflowFileName ?: current.apkWorkflows.singleOrNull()?.substringAfterLast('/')
+        if (current.selectedRepo?.fullName != targetRepo || effectiveWorkflow == null || effectiveWorkflow !in verifiedNames) {
+            onTriggered(false, "Refresh this repository and select a workflow verified for manual runs.")
             return
         }
 
@@ -203,21 +268,41 @@ class GitHubSettingsViewModel @Inject constructor(
         }
     }
 
+    suspend fun watchRuns(repo: GitHubRepo) {
+        while (_uiState.value.selectedRepo?.id == repo.id) {
+            delay(20_000)
+            if (_uiState.value.isLoadingActions) continue
+            val result = github.listWorkflowRuns(repo.fullName)
+            if (result is VmResult.Success) {
+                _uiState.update {
+                    if (it.selectedRepo?.id == repo.id && !it.isLoadingActions) it.copy(workflowRuns = result.value) else it
+                }
+            }
+        }
+    }
+
     fun inspectRun(repoFullName: String, runId: Long) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isLoadingActions = true, selectedRunId = runId) }
+        if (_uiState.value.selectedRepo?.fullName != repoFullName) return
+        inspectedRunLoad?.cancel()
+        _uiState.update { it.copy(selectedRunId = runId, selectedRunJobs = emptyList()) }
+        inspectedRunLoad = viewModelScope.launch {
             when (val result = github.getWorkflowRunJobs(repoFullName, runId)) {
                 is VmResult.Success -> {
-                    _uiState.update { it.copy(isLoadingActions = false, selectedRunJobs = result.value) }
+                    _uiState.update { if (it.selectedRepo?.fullName == repoFullName && it.selectedRunId == runId) it.copy(selectedRunJobs = result.value) else it }
                 }
                 is VmResult.Failure -> {
-                    _uiState.update { it.copy(isLoadingActions = false, actionsMessage = result.error.summary) }
+                    _uiState.update {
+                        if (it.selectedRepo?.fullName == repoFullName && it.selectedRunId == runId) {
+                            it.copy(actionsMessage = result.error.summary)
+                        } else it
+                    }
                 }
             }
         }
     }
 
     fun clearInspectedRun() {
+        inspectedRunLoad?.cancel()
         _uiState.update { it.copy(selectedRunId = null, selectedRunJobs = emptyList()) }
     }
 
@@ -227,16 +312,13 @@ class GitHubSettingsViewModel @Inject constructor(
             val repo = _uiState.value.repositories.firstOrNull { it.fullName == repoFullName }
             val branch = repo?.defaultBranch?.ifBlank { "main" } ?: "main"
             val tree = github.getRepositoryTree(repoFullName, branch)
-            val isAndroidProject = (tree as? VmResult.Success)?.value?.let { files ->
-                val rootFiles = files.filter { it.type == "blob" && '/' !in it.path }.map { it.path }.toSet()
-                "gradlew" in rootFiles && rootFiles.any {
-                    it in setOf("settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts")
-                }
-            } == true
-            if (!isAndroidProject) {
+            val kind = (tree as? VmResult.Success)?.value?.let { files ->
+                androidProjectKind(files.filter { it.type == "blob" }.map { it.path })
+            }
+            if (kind != AndroidProjectKind.ROOT_GRADLE) {
                 val reason = (tree as? VmResult.Failure)?.error?.summary
-                    ?: "This repository has no root Gradle wrapper/build files. Android APK workflows only work in Android/Gradle repositories."
-                _uiState.update { it.copy(isLoadingActions = false, isAndroidProject = false, actionsMessage = reason) }
+                    ?: "The default Gradle template needs a root wrapper. Flutter apps need a Flutter workflow."
+                _uiState.update { it.copy(isLoadingActions = false, actionsMessage = reason) }
                 onResult(false, reason)
                 return@launch
             }
@@ -335,6 +417,9 @@ class GitHubSettingsViewModel @Inject constructor(
                 repositories = emptyList(),
                 selectedRepo = null,
                 workflows = emptyList(),
+                dispatchableWorkflows = emptySet(),
+                androidKind = null,
+                apkWorkflows = emptySet(),
                 workflowRuns = emptyList(),
                 selectedRunJobs = emptyList(),
                 selectedRunId = null,
@@ -354,23 +439,9 @@ class GitHubSettingsViewModel @Inject constructor(
             _uiState.update { it.copy(isLoading = true, hasToken = true, error = null) }
             try {
                 when (val result = authCoordinator.refreshRepositories(forceRefresh = true)) {
-                    is VmResult.Success -> {
-                        val repos = result.value
-                        val initialSelected = repos.firstOrNull()
-                        _uiState.update {
-                            it.copy(
-                                repositories = repos,
-                                selectedRepo = it.selectedRepo ?: initialSelected,
-                                hasToken = true,
-                                isLoading = false,
-                            )
-                        }
-                        if (initialSelected != null && _uiState.value.workflows.isEmpty()) {
-                            loadActionsForRepo(initialSelected.fullName)
-                        }
-                    }
+                    is VmResult.Success -> _uiState.update { it.copy(isLoading = false) }
                     is VmResult.Failure -> _uiState.update {
-                        it.copy(isLoading = false, hasToken = true, error = result.error.summary)
+                        it.copy(isLoading = false, error = result.error.summary)
                     }
                 }
             } catch (cancellation: CancellationException) {
@@ -402,7 +473,7 @@ class GitHubSettingsViewModel @Inject constructor(
             try {
                 val base = context.getExternalFilesDir(null) ?: context.filesDir
                 val projectsDir = File(base, "projects")
-                val repoFolderName = repo.fullName.substringAfter("/").ifBlank { "repo" }
+                val repoFolderName = repo.fullName.replace('/', '@')
                 val destDir = File(projectsDir, repoFolderName)
 
                 val result = github.cloneRepositoryToPhone(
@@ -450,30 +521,30 @@ class GitHubSettingsViewModel @Inject constructor(
      * Scans phone storage for cloned GitHub repositories and calculates pending changes.
      */
     fun loadPhoneProjects(context: Context) {
+        val projectsDir = File(context.getExternalFilesDir(null) ?: context.filesDir, "projects")
         viewModelScope.launch {
             try {
-                val base = context.getExternalFilesDir(null) ?: context.filesDir
-                val projectsDir = File(base, "projects")
-                val dirs = github.listClonedRepositories(projectsDir)
-                val projects = dirs.mapNotNull { dir ->
-                    val marker = File(dir, ".github_workspace.json")
-                    if (!marker.exists()) return@mapNotNull null
-                    runCatching {
-                        val json = org.json.JSONObject(marker.readText())
-                        val changes = github.scanLocalChanges(dir)
-                        PhoneClonedProject(
-                            repoFullName = json.optString("repoFullName", dir.name),
-                            folderName = dir.name,
-                            directory = dir,
-                            branch = json.optString("branch", "main"),
-                            pendingChangesCount = changes.size,
-                            lastSyncedMillis = json.optLong("lastSyncedAtMillis", json.optLong("clonedAtMillis", 0L)),
-                        )
-                    }.getOrNull()
+                val projects = withContext(Dispatchers.IO) {
+                    github.listClonedRepositories(projectsDir).mapNotNull { dir ->
+                        runCatching {
+                            val marker = File(dir, ".github_workspace.json")
+                            val json = org.json.JSONObject(marker.readText())
+                            PhoneClonedProject(
+                                repoFullName = json.getString("repoFullName"),
+                                folderName = dir.name,
+                                directory = dir,
+                                branch = json.optString("branch", "main"),
+                                changes = github.scanLocalChanges(dir),
+                                lastSyncedMillis = json.optLong("lastSyncedAtMillis", json.optLong("clonedAtMillis", 0L)),
+                            )
+                        }.getOrNull()
+                    }
                 }
                 _uiState.update { it.copy(phoneProjects = projects) }
-            } catch (e: Exception) {
-                // Non-critical scan failure
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _uiState.update { it.copy(error = error.message ?: "Could not scan phone projects") }
             }
         }
     }
@@ -499,15 +570,17 @@ class GitHubSettingsViewModel @Inject constructor(
                     repoDirectory = project.directory,
                     commitMessage = commitMessage.ifBlank { "Update files from X-Codes phone memory" },
                     branch = project.branch,
+                    reviewedChanges = project.changes,
+                    reviewedRepo = project.repoFullName,
                     onProgress = { msg ->
                         _uiState.update { it.copy(phoneSyncProgressMessage = msg) }
                     },
                 )
                 _uiState.update { it.copy(isSyncingPhoneProject = false, phoneSyncProgressMessage = null) }
+                loadPhoneProjects(context)
                 when (result) {
                     is VmResult.Failure -> onComplete(false, result.error.summary)
                     is VmResult.Success -> {
-                        loadPhoneProjects(context)
                         onComplete(true, result.value.message)
                     }
                 }

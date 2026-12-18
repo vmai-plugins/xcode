@@ -10,7 +10,6 @@ import digital.vmstudio.code.core.connectors.ConnectorRegistry
 import digital.vmstudio.code.core.connectors.EvolutionApiConnector
 import digital.vmstudio.code.core.connectors.GitHubConnector
 import digital.vmstudio.code.core.connectors.GoogleDriveConnector
-import digital.vmstudio.code.core.connectors.HubConnector
 import digital.vmstudio.code.core.connectors.McpConnector
 import digital.vmstudio.code.core.connectors.XServerConnector
 import javax.inject.Singleton
@@ -25,7 +24,6 @@ object ConnectorsModule {
         googleDrive: GoogleDriveConnector,
         evolution: EvolutionApiConnector,
         github: GitHubConnector,
-        hub: HubConnector,
         mcp: McpConnector,
         xServer: XServerConnector,
     ): ConnectorRegistry =
@@ -34,7 +32,6 @@ object ConnectorsModule {
                 googleDrive,
                 evolution,
                 github,
-                hub,
                 mcp,
                 xServer,
             ),
@@ -46,7 +43,6 @@ object ConnectorsModule {
         googleDrive: GoogleDriveConnector,
         evolution: EvolutionApiConnector,
         github: GitHubConnector,
-        hub: HubConnector,
         mcp: McpConnector,
         xServer: XServerConnector,
     ): List<Connector> =
@@ -54,7 +50,6 @@ object ConnectorsModule {
             googleDrive,
             evolution,
             github,
-            hub,
             mcp,
             xServer,
         )

@@ -73,14 +73,45 @@ class GoogleDriveClient @Inject constructor(
     private fun folderQuery(folderId: String?): String =
         "'${folderId?.takeUnless { it.isBlank() || it.equals("root", ignoreCase = true) } ?: "root"}' in parents and trashed = false"
 
+    suspend fun browse(
+        accessToken: String,
+        collection: DriveCollection,
+        folderId: String?,
+        search: String,
+        pageToken: String?,
+    ): VmResult<GoogleDriveFileListResponse> = listFilePage(
+        accessToken, collection.query(folderId, search), 50, pageToken,
+        if (folderId != null || collection == DriveCollection.FILES) "folder,name_natural" else "modifiedTime desc",
+    )
+
+    suspend fun createItem(
+        accessToken: String, name: String, parentId: String?, spreadsheet: Boolean,
+    ): VmResult<GoogleDriveFile> {
+        val metadata = buildJsonObject {
+            put("name", name.trim())
+            put("mimeType", if (spreadsheet) "application/vnd.google-apps.spreadsheet" else "application/vnd.google-apps.folder")
+            parentId?.let { put("parents", buildJsonArray { add(it) }) }
+        }
+        val request = Request.Builder()
+            .url("$DRIVE_API_BASE/files?fields=id,name,mimeType,modifiedTime")
+            .header("Authorization", "Bearer $accessToken")
+            .post(metadata.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+        return httpClient.execute(request, RetryPolicy.NONE).flatMap { body ->
+            vmCatching { json.decodeFromString<GoogleDriveFile>(body) }
+        }
+    }
+
     private suspend fun listFilePage(
         accessToken: String,
         query: String?,
         pageSize: Int,
         pageToken: String?,
+        order: String = "folder,name_natural",
     ): VmResult<GoogleDriveFileListResponse> {
         val queryParams = buildList {
             add("pageSize=$pageSize")
+            add("orderBy=" + URLEncoder.encode(order, "UTF-8"))
             add("fields=nextPageToken,files(id,name,mimeType,size,modifiedTime)")
             query?.let { add("q=${URLEncoder.encode(it, "UTF-8")}") }
             pageToken?.let { add("pageToken=${URLEncoder.encode(it, "UTF-8")}") }

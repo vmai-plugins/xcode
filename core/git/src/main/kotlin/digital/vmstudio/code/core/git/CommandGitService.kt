@@ -69,8 +69,7 @@ class CommandGitService @Inject constructor(
     }
 
     override suspend fun currentBranch(serverId: String, repoPath: String): GitResult<String> {
-        // Optimization: Use a single command that handles both normal case and detached HEAD
-        val command = "git rev-parse --abbrev-ref HEAD 2>/dev/null || git rev-parse --short HEAD 2>/dev/null || echo HEAD"
+        val command = "git rev-parse --abbrev-ref HEAD"
         return when (val result = execute(serverId, repoPath, command)) {
             is GitResult.Success -> {
                 val branch = result.value.stdout.trim()

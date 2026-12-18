@@ -105,15 +105,6 @@ class HtmlPreviewViewModel @Inject constructor(
         }
     }
 
-    fun updateCustomUrl(url: String) {
-        val cleanUrl = if (!url.startsWith("http://") && !url.startsWith("https://")) {
-            "http://$url"
-        } else {
-            url
-        }
-        _state.update { it.copy(mode = PreviewMode.PORT, liveUrl = cleanUrl) }
-    }
-
     fun toggleMobileView() {
         _state.update { it.copy(isMobileView = !it.isMobileView) }
     }

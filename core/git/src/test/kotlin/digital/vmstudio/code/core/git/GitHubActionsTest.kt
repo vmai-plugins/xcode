@@ -6,6 +6,49 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GitHubActionsTest {
+    @Test fun flutterApkUsesNestedGradleWithoutTrackedWrapper() {
+        val files = listOf("pubspec.yaml", "lib/main.dart", "android/app/build.gradle.kts",
+            "android/app/src/main/AndroidManifest.xml", ".github/workflows/build_x_agents.yml")
+        assertEquals(AndroidProjectKind.FLUTTER, androidProjectKind(files))
+        assertTrue(supportsAndroidBuild(files))
+        assertEquals(AndroidProjectKind.NONE, androidProjectKind(files - "lib/main.dart"))
+        assertEquals(AndroidProjectKind.NONE, androidProjectKind(listOf("plugin.php", "readme.txt")))
+        assertEquals(AndroidProjectKind.ROOT_GRADLE, androidProjectKind(
+            listOf("settings.gradle", "gradlew", "app/src/main/AndroidManifest.xml")))
+    }
+
+    @Test fun customWorkflowRequiresManualApkBuildAndNoRequiredInputs() {
+        val source = """
+            name: Build & Release X-Agents Mobile
+            on:
+              push:
+                branches: [ main ]
+              workflow_dispatch:
+            jobs:
+              build-apk:
+                steps:
+                  - run: flutter build apk --release
+                  - uses: actions/upload-artifact@v4
+                    with:
+                      path: build/app/outputs/flutter-apk/app-release.apk
+        """.trimIndent()
+        assertTrue(isApkWorkflow(source))
+        assertEquals(false, isApkWorkflow(source.replace("workflow_dispatch:", "pull_request:")))
+        assertEquals(false, isApkWorkflow(source.replace("flutter build apk", "flutter build appbundle")))
+        assertEquals(false, isApkWorkflow(source.replace("flutter build apk", "flutter analyze")))
+        assertEquals(false, isApkWorkflow(source.replace("workflow_dispatch:", "workflow_dispatch: { inputs: { key: { required: true } } }")))
+    }
+
+    @Test fun androidBuildNeedsManifestAndManualApkWorkflow() {
+        val gradle = listOf("gradlew", "build.gradle.kts")
+        assertEquals(false, supportsAndroidBuild(gradle))
+        assertTrue(supportsAndroidBuild(gradle + "app/src/main/AndroidManifest.xml"))
+        val jobs = "\njobs:\n  build:\n    steps:\n      - run: ./gradlew assembleDebug\n      - path: app/*.apk"
+        assertTrue(isApkWorkflow("on: [push, workflow_dispatch]" + jobs))
+        assertEquals(false, isApkWorkflow("on: push" + jobs))
+        assertEquals(false, isApkWorkflow("on:\n  workflow_dispatch:\n    inputs:\n      key:\n        required: true" + jobs))
+        assertEquals(false, isApkWorkflow("on: workflow_dispatch\njobs:\n  lint: {}"))
+    }
 
     @Test
     fun workflowDataModelVerification() {

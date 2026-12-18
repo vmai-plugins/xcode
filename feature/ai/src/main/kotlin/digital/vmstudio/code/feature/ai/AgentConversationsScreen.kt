@@ -16,16 +16,16 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Icon
@@ -48,7 +48,6 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import digital.vmstudio.code.core.common.format.formatRelativeTime
 import digital.vmstudio.code.core.ui.component.VmCard
-import digital.vmstudio.code.core.ui.component.VmChip
 import digital.vmstudio.code.core.ui.component.VmEmptyState
 import digital.vmstudio.code.core.ui.component.VmErrorPanel
 import digital.vmstudio.code.core.ui.theme.VmTheme
@@ -66,8 +65,10 @@ import digital.vmstudio.code.core.sftp.fs.RemoteFileSystem
 fun AgentConversationsScreen(
     onOpenConversation: (String) -> Unit,
     onNewConversation: () -> Unit,
+    onOpenRun: (String) -> Unit = onOpenConversation,
     modifier: Modifier = Modifier,
     onOpenTasks: () -> Unit = {},
+    onOpenRunInbox: () -> Unit = {},
     onOpenMenu: (() -> Unit)? = null,
     onNewProjectChat: (String, String) -> Unit,
     onOpenProjects: () -> Unit,
@@ -79,6 +80,7 @@ fun AgentConversationsScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val spacing = VmTheme.spacing
     var pending by remember { mutableStateOf<Pair<ConversationSummary, ConversationAction>?>(null) }
+    var showWorkspaceMenu by remember { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var targetFilter by rememberSaveable { mutableStateOf<String?>(null) }
     var activeOnly by rememberSaveable { mutableStateOf(false) }
@@ -88,7 +90,7 @@ fun AgentConversationsScreen(
     val groups = state.conversations.filter { chat ->
         (targetFilter == null || chat.workspaceTarget() == targetFilter) &&
             (!activeOnly || chat.isRunning) &&
-            listOfNotNull(chat.title, chat.projectName, chat.workingDirectory, chat.serverId?.let(state.serverNames::get))
+            listOfNotNull(chat.title, chat.projectName, chat.workingDirectory, chat.workspaceBranch, chat.serverId?.let(state.serverNames::get))
                 .any { it.contains(query.trim(), ignoreCase = true) }
     }.groupBy { Triple(it.workspaceTarget(), it.serverId.orEmpty(), it.workingDirectory.orEmpty()) }
 
@@ -114,17 +116,28 @@ fun AgentConversationsScreen(
                     }
                 },
                 actions = {
-                    IconButton(onClick = viewModel::syncWithHub) {
-                        Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = "Sync chats with VPS Hub",
-                        )
+                    androidx.compose.material3.TextButton(onClick = onOpenRunInbox) {
+                        Text(if (runningCount > 0) "Agents · $runningCount" else "Agents")
                     }
-                    IconButton(onClick = onOpenTasks) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.List,
-                            contentDescription = "Agent task record",
-                        )
+                    Box {
+                        IconButton(onClick = { showWorkspaceMenu = true }) {
+                            Icon(Icons.Default.MoreVert, contentDescription = "Workspace options")
+                        }
+                        DropdownMenu(expanded = showWorkspaceMenu, onDismissRequest = { showWorkspaceMenu = false }) {
+                            listOf(
+                                "Projects" to onOpenProjects,
+                                "Targets" to onOpenServers,
+                                "Connectors" to onOpenConnectors,
+                                "Settings" to onOpenSettings,
+                                "Run history" to onOpenTasks,
+                                "Sync chats" to viewModel::syncWithHub,
+                            ).forEach { (label, action) ->
+                                DropdownMenuItem(text = { Text(label) }, onClick = {
+                                    showWorkspaceMenu = false
+                                    action()
+                                })
+                            }
+                        }
                     }
                 },
             )
@@ -136,6 +149,7 @@ fun AgentConversationsScreen(
         },
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+            ChatBackupPanel(onConnectGoogle = onOpenConnectors)
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
@@ -155,12 +169,6 @@ fun AgentConversationsScreen(
                         label = { Text(state.serverNames[target] ?: target) },
                     )
                 }
-            }
-            LazyRow(contentPadding = PaddingValues(horizontal = spacing.screenHorizontal)) {
-                item { TextButton(onClick = onOpenProjects) { Text("Projects") } }
-                item { TextButton(onClick = onOpenServers) { Text("Targets") } }
-                item { TextButton(onClick = onOpenConnectors) { Text("Connectors") } }
-                item { TextButton(onClick = onOpenSettings) { Text("Settings") } }
             }
             if (runningCount > 0 || activeOnly) {
                 FilterChip(
@@ -204,6 +212,7 @@ fun AgentConversationsScreen(
                         val groupId = "${target.length}:$target${hostId.length}:$hostId$path"
                         val title = chats.first().projectName ?: path.trimEnd('/').substringAfterLast('/').ifBlank { "General chat" }
                         val targetName = state.serverNames[hostId] ?: target
+                        val activeCount = chats.count { it.isRunning }
                         item {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 TextButton(
@@ -215,7 +224,7 @@ fun AgentConversationsScreen(
                                     Column {
                                         Text("${if (groupId in collapsed) "+" else "−"} $title · ${chats.size}")
                                         if (targetName != "General") {
-                                            Text(targetName, style = MaterialTheme.typography.labelSmall)
+                                            Text(listOfNotNull(targetName, activeCount.takeIf { it > 0 }?.let { "$it active" }).joinToString(" · "), style = MaterialTheme.typography.labelSmall)
                                         }
                                     }
                                 }
@@ -233,6 +242,7 @@ fun AgentConversationsScreen(
                                     conversation = conversation,
                                     colorHex = state.chatColors[conversation.id],
                                     onOpen = { onOpenConversation(conversation.id) },
+                                    onOpenRun = { onOpenRun(conversation.id) },
                                     onAction = { action -> pending = conversation to action },
                                 )
                             }
@@ -257,6 +267,7 @@ private fun ConversationRow(
     conversation: ConversationSummary,
     colorHex: String?,
     onOpen: () -> Unit,
+    onOpenRun: () -> Unit,
     onAction: (ConversationAction) -> Unit,
 ) {
     val spacing = VmTheme.spacing
@@ -288,7 +299,7 @@ private fun ConversationRow(
                 )
                 conversation.workingDirectory?.let { directory ->
                     Text(
-                        text = directory,
+                        text = listOfNotNull(directory, conversation.workspaceBranch).joinToString(" · "),
                         style = VmTheme.code.mono,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -301,22 +312,12 @@ private fun ConversationRow(
                     horizontalArrangement = Arrangement.spacedBy(spacing.xs),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (conversation.isRunning) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(12.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        VmChip(text = "Running…")
-                    }
-                    VmChip(text = formatRelativeTime(conversation.updatedAtMillis))
-                    if (conversation.totalTokens > 0) {
-                        VmChip(text = "${conversation.totalTokens} tokens", monospace = true)
-                    }
-                    // Whether a follow-up continues on the server or starts cold is
-                    // the difference the user actually feels, so it is shown.
-                    if (conversation.isResumable) VmChip(text = "Resumable")
+                    Text(formatRelativeTime(conversation.updatedAtMillis), style = MaterialTheme.typography.labelSmall)
                 }
+            }
+
+            conversation.runStatus?.let { status ->
+                TextButton(onClick = onOpenRun) { Text(status) }
             }
 
             Box {

@@ -1,6 +1,9 @@
 package digital.vmstudio.code.core.ai.claudecode
 
 import digital.vmstudio.code.core.ai.model.AgentPermissionMode
+import digital.vmstudio.code.core.database.entity.ServerEnvironment
+import digital.vmstudio.code.core.ssh.command.CommandContext
+import digital.vmstudio.code.core.ssh.command.CommandSafety
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -73,6 +76,14 @@ class ClaudeCodeBackgroundCommandTest {
         assertTrue(command.contains("--json"))
         assertTrue(command.contains("--all"))
         assertFalse(command.contains("--cwd"))
+    }
+
+    @Test
+    fun `reading the run inbox needs no production command approval`() {
+        val command = ClaudeCodeCommandBuilder.agentsJsonCommand()
+        val context = CommandContext(environment = ServerEnvironment.PRODUCTION, proposedByAgent = true)
+
+        assertFalse(CommandSafety.assess(command, context).requiresConfirmation)
     }
 
     @Test

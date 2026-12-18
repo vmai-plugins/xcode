@@ -375,7 +375,7 @@ class ProjectCreateViewModel @Inject constructor(
                 }
             } else if (state.source == ProjectSource.EMPTY || state.source == ProjectSource.LOCAL || state.source == ProjectSource.VPS || state.source == ProjectSource.GDRIVE) {
                 val mkdirResult = createDirectory(serverId, state.remotePath)
-                if (mkdirResult is VmResult.Failure && !isLocal) {
+                if (mkdirResult is VmResult.Failure) {
                     _uiState.update {
                         it.copy(
                             statusMessage = null,
@@ -386,7 +386,7 @@ class ProjectCreateViewModel @Inject constructor(
                 }
             }
 
-            if (state.runSetup && state.setupCommand.isNotBlank() && !isLocal) {
+            if (state.source == ProjectSource.GITHUB && state.runSetup && state.setupCommand.isNotBlank() && !isLocal) {
                 _uiState.update { it.copy(statusMessage = "Running ${state.setupCommand}...") }
                 commandGuard.run(
                     serverId = serverId,
@@ -485,7 +485,7 @@ class ProjectCreateViewModel @Inject constructor(
         targetDir: File,
     ): VmResult<Unit> {
         val coordinates = GitHubPaths.extractRepoCoordinates(repoUrl)
-            ?: return VmResult.Success(Unit)
+            ?: return VmResult.Failure(VmError.Validation("Enter a GitHub repository URL or owner/repository."))
         val repoFullName = "${coordinates.first}/${coordinates.second}"
         val effectiveBranch = branch.ifBlank { "main" }
         return when (
@@ -505,8 +505,9 @@ class ProjectCreateViewModel @Inject constructor(
         val isLocal = RemoteFileSystem.isLocalServer(serverId)
         if (isLocal) {
             return try {
-                File(remotePath).mkdirs()
-                VmResult.Success(Unit)
+                val directory = File(remotePath)
+                if (directory.isDirectory || directory.mkdirs()) VmResult.Success(Unit)
+                else VmResult.Failure(VmError.FileSystem(summary = "Could not create phone folder", path = remotePath))
             } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
                 VmResult.Failure(
                     VmError.Command(

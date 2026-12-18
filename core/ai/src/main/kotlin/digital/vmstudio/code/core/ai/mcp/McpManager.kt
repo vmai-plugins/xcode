@@ -9,9 +9,6 @@ import digital.vmstudio.code.core.network.json.VmLenientJsonWithDefaults
 import digital.vmstudio.code.core.security.model.Secret
 import digital.vmstudio.code.core.security.model.SecretType
 import digital.vmstudio.code.core.security.store.SecureCredentialStore
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -133,22 +130,6 @@ class McpManager @Inject constructor(
             if (result is VmResult.Success) {
                 toolsCache[server.id] = CachedTools(System.currentTimeMillis(), result.value)
             }
-        }
-    }
-
-    suspend fun listAllTools(projectPath: String? = null): Map<McpServerConfig, List<McpToolDefinition>> {
-        val enabled = getEnabledServers(projectPath)
-        if (enabled.isEmpty()) return emptyMap()
-        return coroutineScope {
-            enabled.map { server ->
-                async {
-                    val tools = when (val toolsResult = listToolsCached(server)) {
-                        is VmResult.Success -> toolsResult.value
-                        is VmResult.Failure -> emptyList()
-                    }
-                    server to tools
-                }
-            }.awaitAll().toMap()
         }
     }
 

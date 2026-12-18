@@ -117,7 +117,7 @@ internal object ClaudeCodeCommandBuilder {
      */
     fun agentsJsonCommand(
         workingDirectory: String? = null,
-        binary: String = DEFAULT_BINARY,
+        binary: String = DEFAULT_LIST_BINARY,
     ): String = buildList {
         add(binary)
         add("agents")
@@ -128,7 +128,7 @@ internal object ClaudeCodeCommandBuilder {
             add("--cwd")
             add(shellQuote(it))
         }
-    }.joinToString(" ") + " 2>&1"
+    }.joinToString(" ")
 
     /** A background session's recent output, as raw ANSI terminal rendering. */
     fun logsCommand(runId: String, binary: String = DEFAULT_BINARY): String =
@@ -145,14 +145,6 @@ internal object ClaudeCodeCommandBuilder {
     /** Probes the CLI without starting a session. */
     fun versionCommand(binary: String = DEFAULT_BINARY): String =
         "$binary --version 2>&1 || echo __VM_CLAUDE_MISSING__"
-
-    /**
-     * Reports authentication state as JSON. Used by the health check so the AI
-     * screen can say "installed but not signed in" rather than failing on the first
-     * real prompt with an opaque error.
-     */
-    fun authStatusCommand(binary: String = DEFAULT_BINARY): String =
-        "$binary auth status 2>&1 || echo __VM_CLAUDE_AUTH_FAILED__"
 
     /**
      * Wraps a value in single quotes, which suppress every form of shell expansion.
@@ -187,6 +179,9 @@ internal object ClaudeCodeCommandBuilder {
     const val DEFAULT_BINARY = "PATH=\"\$HOME/.local/bin:\$HOME/.claude/local:\$HOME/.npm-global/bin:" +
         "\$HOME/.bun/bin:\$(ls -dr \"\$HOME\"/.nvm/versions/node/*/bin 2>/dev/null | tr \"\\n\" \":\")" +
         "/usr/local/bin:\$PATH\" claude"
+
+    // The SSH caller reads stdout separately. Keep discovery free of shell output redirects.
+    private val DEFAULT_LIST_BINARY = DEFAULT_BINARY.replace(" 2>/dev/null", "")
 
     /** The CLI documents --autocompact as accepting 100k-1M tokens. */
     const val AUTOCOMPACT_MIN = 100_000

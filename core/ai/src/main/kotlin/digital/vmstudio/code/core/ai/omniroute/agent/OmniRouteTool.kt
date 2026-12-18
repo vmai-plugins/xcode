@@ -336,6 +336,10 @@ private fun OmniRouteTool.parametersSchema(): JsonObject = when (this) {
                 put("type", "string")
                 put("description", "The folder ID to list files from. Defaults to 'root'.")
             }
+            putJsonObject("page_token") {
+                put("type", "string")
+                put("description", "Use nextPageToken from the previous page to continue listing.")
+            }
             putJsonObject("query") {
                 put("type", "string")
                 put("description", "Optional Drive query filter, e.g. name contains 'specs'.")

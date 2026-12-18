@@ -10,6 +10,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import digital.vmstudio.code.core.ai.background.BackgroundAgentRunner
 import digital.vmstudio.code.core.ai.background.OmniRouteBackgroundRunner
 import digital.vmstudio.code.core.ai.background.BackgroundRun
+import digital.vmstudio.code.core.ai.provider.AiProviderKind
 import digital.vmstudio.code.core.ai.execution.AgentExecutionCoordinator
 import digital.vmstudio.code.core.ai.model.AgentEvent
 import digital.vmstudio.code.core.ai.model.AgentPermissionMode
@@ -38,6 +39,7 @@ import digital.vmstudio.code.core.ui.component.openOAuthBrowser
 import digital.vmstudio.code.core.git.GitError
 import digital.vmstudio.code.core.git.GitResult
 import digital.vmstudio.code.core.git.GitService
+import digital.vmstudio.code.core.git.GitHubPaths
 import digital.vmstudio.code.core.project.Project
 import digital.vmstudio.code.core.project.ProjectRepository
 import digital.vmstudio.code.core.project.XServerClusterClient
@@ -141,8 +143,10 @@ data class QueuedMessage(
 data class AgentChatUiState(
     val serverId: String? = null,
     val workingDirectory: String = "",
+    val workspaceBranch: String? = null,
     val transcript: List<TranscriptItem> = emptyList(),
     val isRunning: Boolean = false,
+    val isRestoringWorkspace: Boolean = false,
     val permissionMode: AgentPermissionMode = AgentPermissionMode.ACCEPT_EDITS,
     val health: AiProviderHealth? = null,
     val isCheckingHealth: Boolean = false,
@@ -151,15 +155,10 @@ data class AgentChatUiState(
     val providerSessionId: String? = null,
     /** Detached runs for this project, as the server reports them. */
     val backgroundRuns: List<BackgroundRun> = emptyList(),
+    val backgroundRunsUnavailable: Boolean = false,
     val isStartingBackgroundRun: Boolean = false,
-    /**
-     * Set when a detached run has just started and the watcher should begin.
-     *
-     * Carried in state rather than started here directly: the service lives in the
-     * app module, and a feature module must not depend on it.
-     */
-    val watchServerId: String? = null,
     val initialPrompt: String? = null,
+    val newChatSequence: Long = 0,
     val error: VmError? = null,
     val availableProjects: List<Project> = emptyList(),
     val agentToolsEnabled: Boolean = false,
@@ -200,12 +199,20 @@ data class AgentChatUiState(
 
     /** Whether the user can send/queue a message right now. */
     val canAcceptInput: Boolean
-        get() = !isRunningVerification && selectedModel.isNotBlank()
+        get() = !isRestoringWorkspace && !isRunningVerification && !isStartingBackgroundRun && selectedModel.isNotBlank()
 
     /** A server and folder are chosen; tools and Claude Code have somewhere to work. */
     val hasProject: Boolean
         get() = workingDirectory.isNotBlank() &&
             (serverId != null || workingDirectory.startsWith("/github/") || workingDirectory.startsWith("/vmhub/"))
+
+    val effectiveWorkspaceBranch: String?
+        get() = workspaceBranch
+            ?: availableProjects.firstOrNull { it.serverId == serverId && it.remotePath == workingDirectory }?.branch
+                ?.takeIf { it.isNotBlank() }
+            ?: GitHubPaths.parseWorkspacePath(workingDirectory)?.let { path ->
+                githubRepositories.firstOrNull { it.fullName.equals(path.repoFullName, ignoreCase = true) }?.defaultBranch
+            }
 
     val isResuming: Boolean get() = providerSessionId != null
 
@@ -251,8 +258,10 @@ class AgentChatViewModel @Inject constructor(
     private val xServerClusterClient: XServerClusterClient,
     private val executionCoordinator: AgentExecutionCoordinator,
     private val turnExecutor: AgentTurnExecutor,
+    internal val projectMemory: digital.vmstudio.code.core.ai.background.ProjectMemory,
     private val apkInstaller: digital.vmstudio.code.core.update.ApkInstaller,
     private val antigravityRemoteBridge: digital.vmstudio.code.core.ai.antigravity.AntigravityRemoteBridge,
+    @digital.vmstudio.code.core.common.dispatcher.ApplicationScope private val applicationScope: kotlinx.coroutines.CoroutineScope,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
@@ -266,9 +275,12 @@ class AgentChatViewModel @Inject constructor(
      * it; decoding again turned "+" into spaces and crashed on a "%".
      */
     private val projectPath: String? = savedStateHandle.get<String>(ARG_PATH)
-    private val initialPrompt: String? = savedStateHandle[ARG_INITIAL_PROMPT]
+    private val initialPrompt: String? = if (savedStateHandle.get<Boolean>("recover") == true) {
+        "/plan Review the last unfinished task in this conversation. Check the workspace and current changes, " +
+            "identify what succeeded and what is still uncertain, then propose the next safe step. Do not repeat completed actions."
+    } else savedStateHandle[ARG_INITIAL_PROMPT]
 
-    private val _uiState = MutableStateFlow(AgentChatUiState(serverId = serverId, initialPrompt = initialPrompt))
+    private val _uiState = MutableStateFlow(AgentChatUiState(serverId = serverId, initialPrompt = initialPrompt, isRestoringWorkspace = existingConversationId != null))
     val uiState: StateFlow<AgentChatUiState> = _uiState.asStateFlow()
 
     private var runJob: Job? = null
@@ -299,6 +311,8 @@ class AgentChatViewModel @Inject constructor(
 
     /** Polling for background runs */
     private var pollingJob: Job? = null
+    private var backgroundRefreshJob: Job? = null
+    private var backgroundRefreshWorkspace: AgentChatUiState? = null
 
     private fun startPolling() {
         if (pollingJob?.isActive == true) return
@@ -308,7 +322,9 @@ class AgentChatViewModel @Inject constructor(
                 val visible = _uiState.subscriptionCount.value > 0
                 val starting = System.currentTimeMillis() < listRunsUntil.get()
                 val anyRunning = _uiState.value.backgroundRuns.any { it.isRunning }
-                if (visible && (starting || anyRunning)) refreshBackgroundRuns()
+                if (visible && (starting || anyRunning || _uiState.value.backgroundRunsUnavailable)) {
+                    refreshBackgroundRuns()
+                }
             }
         }
     }
@@ -609,7 +625,11 @@ class AgentChatViewModel @Inject constructor(
     private fun restoreConversation(conversationId: String) {
         viewModelScope.launch {
             val attached = executionCoordinator.attach(conversationId)
-            val stored = conversations.get(conversationId) ?: return@launch
+            val stored = conversations.get(conversationId)
+            if (stored == null) {
+                _uiState.update { it.copy(isRestoringWorkspace = false, error = VmError.NotFound("Chat workspace could not be restored")) }
+                return@launch
+            }
             val rawEntries = conversations.transcript(conversationId)
             val restored = withContext(Dispatchers.Default) {
                 // Chats saved before tool ids were made unique can repeat one; each row
@@ -674,6 +694,11 @@ class AgentChatViewModel @Inject constructor(
                         it.startsWith(GATEWAY_SESSION_PREFIX)
                     },
                     workingDirectory = workingDir,
+                    workspaceBranch = stored.workspaceBranch,
+                    activeAntigravitySessionId = null,
+                    isRestoringWorkspace = false,
+                    backgroundRuns = emptyList(),
+                    backgroundRunsUnavailable = false,
                     transcript = initialTranscript,
                     serverId = effectiveServerId,
                     selectedModel = modelToRestore ?: it.selectedModel,
@@ -706,11 +731,12 @@ class AgentChatViewModel @Inject constructor(
     fun sendInBackground(
         rawPrompt: String,
         attachments: List<Uri> = emptyList(),
+        watchServer: (String) -> Unit = {},
         onStarted: () -> Unit = {},
     ) {
         val state = _uiState.value
         val promptText = rawPrompt.trim()
-        if (promptText.isBlank() || state.isStartingBackgroundRun) return
+        if (promptText.isBlank() || state.isRestoringWorkspace || state.isStartingBackgroundRun) return
         val server = state.serverId
         val directory = state.workingDirectory.trim()
 
@@ -718,110 +744,184 @@ class AgentChatViewModel @Inject constructor(
         // on-device rather than via SSH on a remote VPS, so detach the active run
         // in-process with the wake lock held.
         if (server.isNullOrBlank() || RemoteFileSystem.isLocalServer(server) || directory.startsWith("/github/")) {
-            onStarted()
             send(promptText, attachments)
-            detachToBackground()
+            if (_uiState.value.isRunning) {
+                onStarted()
+                detachToBackground()
+            }
             return
         }
 
+        if (directory.isBlank()) {
+            _uiState.update { it.copy(error = VmError.Validation("Select a VPS folder before starting a background run.")) }
+            return
+        }
+        val branch = state.effectiveWorkspaceBranch
+        val instruction = resolveChatInstruction(promptText, state.permissionMode)
         _uiState.update { it.copy(isStartingBackgroundRun = true, error = null) }
-        viewModelScope.launch {
-            var prompt = promptText
-            if (attachments.isNotEmpty()) {
-                when (val staged = attachmentStager.stage(server, directory, attachments)) {
-                    is VmResult.Failure -> {
-                        _uiState.update { it.copy(isStartingBackgroundRun = false, error = staged.error) }
-                        return@launch
-                    }
-                    is VmResult.Success -> {
-                        if (staged.value.remotePaths.isNotEmpty()) {
-                            prompt += "\n\nAttached files on the server:\n" +
-                                staged.value.remotePaths.joinToString("\n") { "- $it" }
-                        }
-                        if (staged.value.inlinedTextFiles.isNotEmpty()) {
-                            prompt += "\n\nAttached file contents:\n" +
-                                staged.value.inlinedTextFiles.entries.joinToString("\n\n") { (name, content) ->
-                                    "--- $name ---\n$content"
-                                }
-                        }
-                    }
-                }
-            }
-            val result = serverSideRunner.start(
+        applicationScope.launch(Dispatchers.Main.immediate) {
+            val chatId = state.conversationId ?: when (val created = conversations.create(
+                title = promptText.lineSequence().first().take(80),
+                providerId = AiProviderKind.OMNIROUTE.name,
+                modelId = state.selectedModel,
                 serverId = server,
                 workingDirectory = directory,
-                prompt = prompt,
-                model = state.selectedModel,
-                permissionMode = state.permissionMode,
-                history = state.transcript.toConversationTurns(),
-                contextChars = preferences.contextChars(),
-            )
-            when (result) {
-                is VmResult.Success -> {
-                    onStarted()
-                    append(
-                        TranscriptItem.Diagnostic(
-                            id = nextId(),
-                            text = "Started in the background as ${result.value}. " +
-                                "It keeps running if you leave the app.",
-                            isStderr = false,
-                        ),
-                    )
-                    _uiState.update { it.copy(watchServerId = server) }
-                    // A run registers on the server a moment after it starts, so the
-                    // first read can miss it; keep reading for a minute.
-                    listRunsUntil.set(System.currentTimeMillis() + PENDING_START_MILLIS)
-                    refreshBackgroundRuns()
+                workspaceBranch = branch,
+            )) {
+                is VmResult.Success -> created.value
+                is VmResult.Failure -> {
+                    if (isShowingWorkspace(state)) _uiState.update { it.copy(isStartingBackgroundRun = false, error = created.error) }
+                    return@launch
                 }
-                is VmResult.Failure -> _uiState.update { it.copy(error = result.error) }
             }
-            _uiState.update { it.copy(isStartingBackgroundRun = false) }
+            val runWorkspace = state.copy(conversationId = chatId, workspaceBranch = branch)
+            if (isShowingWorkspace(state)) _uiState.update { it.copy(conversationId = chatId, workspaceBranch = branch) }
+            suspend fun recordFailure(error: VmError) {
+                conversations.record(chatId, AgentEvent.Failed(error))
+                if (isShowingWorkspace(runWorkspace)) append(TranscriptItem.Failure(nextId(), error))
+            }
+            var attempted = false
+            try {
+                val saved = conversations.appendUserPrompt(chatId, promptText)
+                if (saved is VmResult.Failure) {
+                    if (isShowingWorkspace(runWorkspace)) _uiState.update { it.copy(error = saved.error) }
+                    return@launch
+                }
+                if (isShowingWorkspace(runWorkspace)) append(TranscriptItem.UserPrompt(nextId(), promptText))
+                var prompt = instruction.prompt + projectMemory.contextFor(server, directory, branch)
+                if (attachments.isNotEmpty()) {
+                    when (val staged = attachmentStager.stage(server, directory, attachments)) {
+                        is VmResult.Failure -> {
+                            recordFailure(staged.error)
+                            return@launch
+                        }
+                        is VmResult.Success -> {
+                            if (staged.value.remotePaths.isNotEmpty()) {
+                                prompt += "\n\nAttached files on the server:\n" +
+                                    staged.value.remotePaths.joinToString("\n") { "- $it" }
+                            }
+                            if (staged.value.inlinedTextFiles.isNotEmpty()) {
+                                prompt += "\n\nAttached file contents:\n" +
+                                    staged.value.inlinedTextFiles.entries.joinToString("\n\n") { (name, content) ->
+                                        "--- $name ---\n$content"
+                                    }
+                            }
+                        }
+                    }
+                }
+                attempted = true
+                val result = serverSideRunner.start(
+                    serverId = server,
+                    workingDirectory = directory,
+                    prompt = prompt,
+                    model = state.selectedModel,
+                    permissionMode = instruction.mode,
+                    history = state.transcript.toConversationTurns(),
+                    contextChars = preferences.contextChars(),
+                    workspaceBranch = branch,
+                    conversationId = chatId,
+                )
+                when (result) {
+                    is VmResult.Success -> {
+                        val message = "Started background run ${result.value} in $directory."
+                        val recorded = conversations.record(chatId, AgentEvent.AssistantMessage(message))
+                        if (isShowingWorkspace(runWorkspace)) {
+                            append(TranscriptItem.AssistantText(nextId(), message))
+                            if (recorded is VmResult.Failure) _uiState.update { it.copy(error = recorded.error) }
+                        }
+                        onStarted()
+                    }
+                    is VmResult.Failure -> recordFailure(result.error)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                recordFailure(VmError.Unexpected(
+                    summary = if (attempted) "Launch status unknown. Check runs before retrying." else "Could not prepare the background run.",
+                ))
+            } finally {
+                // Even a timed-out start may have reached the VPS. Watch the original server.
+                if (attempted) watchServer(server)
+                if (isShowingWorkspace(runWorkspace)) {
+                    _uiState.update { it.copy(isStartingBackgroundRun = false) }
+                    if (attempted) {
+                        listRunsUntil.set(System.currentTimeMillis() + PENDING_START_MILLIS)
+                        refreshBackgroundRuns()
+                    }
+                }
+            }
         }
+    }
+
+    private fun isShowingWorkspace(snapshot: AgentChatUiState): Boolean {
+        val current = _uiState.value
+        return current.serverId == snapshot.serverId &&
+            current.workingDirectory == snapshot.workingDirectory &&
+            current.newChatSequence == snapshot.newChatSequence &&
+            current.conversationId == snapshot.conversationId &&
+            current.effectiveWorkspaceBranch == snapshot.effectiveWorkspaceBranch
     }
 
     /** Re-reads detached runs for this project from the server. */
     fun refreshBackgroundRuns() {
         val state = _uiState.value
         val server = state.serverId ?: return
-        val directory = state.workingDirectory.trim().takeIf { it.isNotBlank() } ?: return
+        val directory = state.workingDirectory.trim()
+        if (state.isRestoringWorkspace || !canVerifySftpWorkspace(server, directory)) return
 
-        viewModelScope.launch {
-            when (val result = backgroundRunner.list(server, directory)) {
-                is VmResult.Success -> _uiState.update { current ->
-                    // Only detached runs are actionable; the user's own interactive
-                    // sessions on the same box are none of this screen's business.
-                    current.copy(backgroundRuns = result.value.filter { it.isBackground })
+        if (backgroundRefreshJob?.isActive == true &&
+            backgroundRefreshWorkspace?.let(::isShowingWorkspace) == true
+        ) return
+        backgroundRefreshJob?.cancel()
+        backgroundRefreshWorkspace = state
+        backgroundRefreshJob = viewModelScope.launch {
+            try {
+                val result = backgroundRunner.list(server, directory, state.conversationId)
+                if (!isShowingWorkspace(state)) return@launch
+                _uiState.update { current ->
+                    when (result) {
+                        is VmResult.Success -> current.copy(
+                            backgroundRuns = result.value.filter {
+                                it.isVisibleInChat(state.conversationId, state.effectiveWorkspaceBranch)
+                            },
+                            backgroundRunsUnavailable = false,
+                        )
+                        is VmResult.Failure -> current.copy(backgroundRunsUnavailable = true)
+                    }
                 }
-                // A polling failure is not worth a banner over a working transcript.
-                is VmResult.Failure -> Unit
+            } finally {
+                if (backgroundRefreshWorkspace === state) backgroundRefreshWorkspace = null
             }
         }
     }
 
     fun stopBackgroundRun(runId: String) {
-        val server = _uiState.value.serverId ?: return
+        val state = _uiState.value
+        val server = state.serverId ?: return
+        if (state.backgroundRuns.none { it.id == runId }) return
         viewModelScope.launch {
             when (val result = backgroundRunner.stop(server, runId)) {
-                is VmResult.Success -> refreshBackgroundRuns()
+                is VmResult.Success -> if (isShowingWorkspace(state)) refreshBackgroundRuns()
                 is VmResult.Failure -> _uiState.update { it.copy(error = result.error) }
             }
         }
     }
 
-    /** Pulls a detached run's output into the transcript as rendered text. */
-    fun backgroundLogs(runId: String) {
-        val server = _uiState.value.serverId ?: return
-        viewModelScope.launch {
-            when (val result = backgroundRunner.logs(server, runId)) {
-                is VmResult.Success -> append(
-                    TranscriptItem.Diagnostic(
-                        id = nextId(),
-                        text = result.value.ifBlank { "No output yet from $runId." },
-                        isStderr = false,
-                    ),
-                )
-                is VmResult.Failure -> _uiState.update { it.copy(error = result.error) }
-            }
+    /** Reads the detached run timeline for the currently selected workspace. */
+    suspend fun backgroundLogs(runId: String): VmResult<String> {
+        val state = _uiState.value
+        val server = state.serverId
+        if (server == null || state.backgroundRuns.none { it.id == runId }) {
+            return VmResult.Failure(VmError.NotFound("Run is unavailable in this workspace"))
+        }
+
+        val result = backgroundRunner.logs(server, runId)
+        if (!isShowingWorkspace(state)) {
+            return VmResult.Failure(VmError.NotFound("The run belongs to a different workspace"))
+        }
+        return when (result) {
+            is VmResult.Success -> VmResult.Success(SecretRedactor.redact(result.value))
+            is VmResult.Failure -> result
         }
     }
 
@@ -909,11 +1009,18 @@ class AgentChatViewModel @Inject constructor(
         workflowFileName: String = "build.yml",
         onTriggered: (Boolean, String) -> Unit = { _, _ -> },
     ) {
+        val state = _uiState.value
+        val repo = GitHubPaths.parseWorkspacePath(state.workingDirectory)?.repoFullName
+        val branch = state.effectiveWorkspaceBranch
+        if (repo == null || branch == null) {
+            onTriggered(false, "Select a GitHub repository and branch first.")
+            return
+        }
         viewModelScope.launch {
             try {
-                when (val result = githubRepositoryClient.dispatchWorkflow("vmai-plugins/xcode", workflowFileName, "main")) {
+                when (val result = githubRepositoryClient.dispatchWorkflow(repo, workflowFileName, branch, exactTarget = true)) {
                     is VmResult.Success -> {
-                        onTriggered(true, "Cloud APK build '$workflowFileName' dispatched to GitHub Actions! Finished APK will deploy to App Hub.")
+                        onTriggered(true, "GitHub Actions started '$workflowFileName' for $repo on $branch.")
                     }
                     is VmResult.Failure -> {
                         val reason = (result.error as? VmError.Network)?.reason
@@ -995,13 +1102,27 @@ class AgentChatViewModel @Inject constructor(
         }
     }
 
+    fun selectGitHubBranch(branch: String) {
+        val state = _uiState.value
+        val ref = branch.trim()
+        if (state.isRunning || state.isRestoringWorkspace || state.isRunningVerification ||
+            GitHubPaths.parseWorkspacePath(state.workingDirectory) == null ||
+            ref.isBlank() || ref == "HEAD" || ref == state.effectiveWorkspaceBranch
+        ) return
+        startNewConversation()
+        _uiState.update { it.copy(workspaceBranch = ref, githubFileTree = emptyList()) }
+    }
+
     fun loadGithubFileTree(repoFullName: String) {
+        val state = _uiState.value
+        val selectedRepo = GitHubPaths.parseWorkspacePath(state.workingDirectory)?.repoFullName
+        val ref = state.effectiveWorkspaceBranch.takeIf { repoFullName.equals(selectedRepo, ignoreCase = true) }
         _uiState.update { it.copy(isLoadingGithubFileTree = true) }
         viewModelScope.launch {
             try {
-                when (val result = githubRepositoryClient.getRepositoryTree(repoFullName)) {
+                when (val result = githubRepositoryClient.getRepositoryTree(repoFullName, ref = ref ?: "HEAD")) {
                     is VmResult.Success -> _uiState.update {
-                        it.copy(githubFileTree = result.value, isLoadingGithubFileTree = false)
+                        if (isShowingWorkspace(state)) it.copy(githubFileTree = result.value, isLoadingGithubFileTree = false) else it.copy(isLoadingGithubFileTree = false)
                     }
                     is VmResult.Failure -> _uiState.update {
                         it.copy(isLoadingGithubFileTree = false)
@@ -1101,10 +1222,16 @@ class AgentChatViewModel @Inject constructor(
             it.copy(
                 serverId = serverId,
                 workingDirectory = path,
+                workspaceBranch = null,
+                backgroundRuns = emptyList(),
+                backgroundRunsUnavailable = false,
                 conversationId = null,
+                newChatSequence = it.newChatSequence + 1,
+                isStartingBackgroundRun = false,
                 providerSessionId = null,
                 transcript = emptyList(),
                 githubFileTree = emptyList(),
+                activeAntigravitySessionId = null,
             )
         }
         viewModelScope.launch { preferenceStore.rememberChatWorkspace(serverId, path) }
@@ -1151,7 +1278,10 @@ class AgentChatViewModel @Inject constructor(
         // A Claude session belongs to the folder it started in, so a different folder
         // is a different conversation; leaving the ids would resume a session that is
         // not there.
-        val switching = !current.isRunning && current.transcript.isNotEmpty()
+        val switching = current.transcript.isNotEmpty()
+        val oldRepo = GitHubPaths.parseWorkspacePath(current.workingDirectory)?.repoFullName
+        val newRepo = GitHubPaths.parseWorkspacePath(path)?.repoFullName
+        val branch = current.effectiveWorkspaceBranch.takeIf { oldRepo != null && oldRepo.equals(newRepo, ignoreCase = true) }
         _uiState.update {
             if (switching) {
                 // A clean new chat: keeping the old transcript on screen while the
@@ -1159,13 +1289,19 @@ class AgentChatViewModel @Inject constructor(
                 // what was shown.
                 it.copy(
                     workingDirectory = path,
+                    workspaceBranch = branch,
+                    backgroundRuns = emptyList(),
+                    backgroundRunsUnavailable = false,
                     conversationId = null,
+                    newChatSequence = it.newChatSequence + 1,
+                    isStartingBackgroundRun = false,
                     providerSessionId = null,
                     transcript = emptyList(),
                     githubFileTree = emptyList(),
+                    activeAntigravitySessionId = null,
                 )
             } else {
-                it.copy(workingDirectory = path, githubFileTree = emptyList())
+                it.copy(isStartingBackgroundRun = false, newChatSequence = it.newChatSequence + 1, workingDirectory = path, workspaceBranch = branch, backgroundRuns = emptyList(), backgroundRunsUnavailable = false, conversationId = null, providerSessionId = null, githubFileTree = emptyList(), activeAntigravitySessionId = null)
             }
         }
         current.serverId?.let { server ->
@@ -1235,14 +1371,19 @@ class AgentChatViewModel @Inject constructor(
             it.copy(
                 serverId = resolvedServerId,
                 workingDirectory = path,
+                workspaceBranch = project?.branch?.takeIf { it.isNotBlank() },
                 conversationId = null,
+                newChatSequence = it.newChatSequence + 1,
+                isStartingBackgroundRun = false,
                 providerSessionId = null,
                 transcript = emptyList(),
-                backgroundRuns = if (project == null) emptyList() else it.backgroundRuns,
+                backgroundRuns = emptyList(),
+                backgroundRunsUnavailable = false,
                 discoveredGitRepos = emptyList(),
                 isDiscoveringGitRepos = false,
                 gitDiscoveryError = null,
                 githubFileTree = emptyList(),
+                activeAntigravitySessionId = null,
             )
         }
         viewModelScope.launch {
@@ -1534,7 +1675,7 @@ class AgentChatViewModel @Inject constructor(
             if (attachments.isNotEmpty()) "Please inspect the attached file(s)." else return
         }
         val workspaceCheck = attachments.isEmpty() && isWorkspaceAccessQuestion(effectivePrompt)
-        if (!state.canAcceptInput && (!workspaceCheck || state.isRunningVerification)) return
+        if (state.isRestoringWorkspace || (!state.canAcceptInput && (!workspaceCheck || state.isRunningVerification))) return
 
         val trimmed = effectivePrompt.trim()
         if (trimmed.equals("/clear", ignoreCase = true) || trimmed.equals("/reset", ignoreCase = true)) {
@@ -1553,17 +1694,9 @@ class AgentChatViewModel @Inject constructor(
             }
         }
 
-        var resolvedInput = effectivePrompt
-        if (trimmed.startsWith("/plan", ignoreCase = true)) {
-            val task = trimmed.removePrefix("/plan").removePrefix(":").trim()
-            resolvedInput = "[ARCHITECTURAL PLAN MODE - DO NOT MODIFY FILES YET]\n" +
-                "Produce a step-by-step architectural design and plan for: $task\n\n" +
-                "1. Scope & Requirements Analysis\n" +
-                "2. System Architecture & Design Decisions\n" +
-                "3. Detailed Implementation Plan (exact files to create or modify)\n" +
-                "4. Verification & Testing Strategy\n\n" +
-                "Do not make file changes or execute build commands yet. Wait for user confirmation."
-        } else if (trimmed.startsWith("/goal", ignoreCase = true)) {
+        val instruction = resolveChatInstruction(effectivePrompt, state.permissionMode)
+        var resolvedInput = instruction.prompt
+        if (trimmed.startsWith("/goal", ignoreCase = true)) {
             val task = trimmed.removePrefix("/goal").removePrefix(":").trim()
             resolvedInput = "[AUTONOMOUS GOAL PERSISTENCE]\n" +
                 "You operate in persistent autonomous goal mode. Continue executing, testing, and self-correcting without stopping until the following objective is 100% complete:\n" +
@@ -1574,19 +1707,17 @@ class AgentChatViewModel @Inject constructor(
         val convId = state.conversationId ?: java.util.UUID.randomUUID().toString()
         val isNewConv = state.conversationId == null
         val queueItemId = nextId()
-        if (attachments.isNotEmpty()) {
-            queuedAttachmentsById[queueItemId] = attachments
-        }
         val request = TurnRequest(
             conversationId = convId,
             isNewConversation = isNewConv,
-            displayPrompt = resolvedInput,
+            displayPrompt = effectivePrompt,
             resolvedPrompt = resolvedInput,
             serverId = state.serverId.orEmpty(),
             workingDirectory = state.workingDirectory.trim(),
+            workspaceBranch = state.effectiveWorkspaceBranch,
             selectedModel = state.selectedModel,
             modelFallbackForRecord = state.selectedModel.ifBlank { state.health?.version.orEmpty() },
-            permissionMode = state.permissionMode,
+            permissionMode = instruction.mode,
             attachmentUriStrings = attachments.map { it.toString() },
             activeAntigravitySessionId = state.activeAntigravitySessionId,
             availableProjects = state.availableProjects,
@@ -1595,20 +1726,21 @@ class AgentChatViewModel @Inject constructor(
         )
         val wasRunningOrQueued = state.isRunning || executionCoordinator.isRunning(convId)
         if (!wasRunningOrQueued) {
-            append(TranscriptItem.UserPrompt(nextId(), resolvedInput))
+            append(TranscriptItem.UserPrompt(nextId(), effectivePrompt))
         }
         val result = turnExecutor.enqueueOrStart(queueItemId, request)
         if (result.startedImmediately) {
             if (wasRunningOrQueued) {
-                append(TranscriptItem.UserPrompt(nextId(), resolvedInput))
+                append(TranscriptItem.UserPrompt(nextId(), effectivePrompt))
             }
-            _uiState.update { it.copy(conversationId = convId, isRunning = true, error = null) }
+            _uiState.update { it.copy(conversationId = convId, workspaceBranch = request.workspaceBranch, isRunning = true, error = null) }
             val attached = result.attached
             if (attached != null) {
                 attachAndCollect(convId, attached)
             }
         } else {
-            _uiState.update { it.copy(conversationId = convId, isRunning = true, error = null) }
+            if (attachments.isNotEmpty()) queuedAttachmentsById[queueItemId] = attachments
+            _uiState.update { it.copy(conversationId = convId, workspaceBranch = request.workspaceBranch, isRunning = true, error = null) }
             syncQueuedMessages(executionCoordinator.queuedRuns.value)
         }
     }
@@ -1667,6 +1799,8 @@ class AgentChatViewModel @Inject constructor(
     }
 
     private fun syncQueuedMessages(allQueued: Map<String, List<AgentExecutionCoordinator.QueuedPromptItem>>) {
+        val pendingIds = allQueued.values.flatten().mapTo(mutableSetOf()) { it.id }
+        queuedAttachmentsById.keys.retainAll(pendingIds)
         val convId = _uiState.value.conversationId
         val items = if (convId == null) {
             emptyList()
@@ -1741,6 +1875,8 @@ class AgentChatViewModel @Inject constructor(
             it.copy(
                 transcript = emptyList(),
                 conversationId = null,
+                isStartingBackgroundRun = false,
+                newChatSequence = it.newChatSequence + 1,
                 providerSessionId = null,
                 queuedMessages = emptyList(),
                 isRunning = false,
@@ -1749,10 +1885,6 @@ class AgentChatViewModel @Inject constructor(
         }
     }
 
-    /** Clears the watch signal once the app layer has acted on it. */
-    fun onWatchStarted() {
-        _uiState.update { it.copy(watchServerId = null) }
-    }
 
     fun dismissError() {
         _uiState.update { it.copy(error = null) }

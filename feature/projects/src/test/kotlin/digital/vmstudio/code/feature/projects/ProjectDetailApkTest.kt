@@ -12,6 +12,26 @@ import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class ProjectDetailApkTest {
+    @Test fun extractsOnlyAcceptedApksIntoPrivateFiles() {
+        val root = java.nio.file.Files.createTempDirectory("build-test").toFile()
+        try {
+            val archive = java.io.File(root, "artifacts.zip")
+            java.util.zip.ZipOutputStream(archive.outputStream()).use { zip ->
+                for (name in listOf("report.xml", "fake.apk", "debug/app.apk", "release/app.apk")) {
+                    zip.putNextEntry(java.util.zip.ZipEntry(name))
+                    zip.write(name.toByteArray())
+                    zip.closeEntry()
+                }
+            }
+            val files = extractApks(archive, root) { it.readText().contains("/") }
+            assertEquals(listOf("app.apk", "app.apk"), files.map { it.first })
+            assertEquals(2, files.map { it.second }.distinct().size)
+            assertTrue(files.all { it.second.parentFile == root })
+            assertEquals(3, root.listFiles()?.size)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 
     @Test
     fun `only a completed transfer is accepted`() {

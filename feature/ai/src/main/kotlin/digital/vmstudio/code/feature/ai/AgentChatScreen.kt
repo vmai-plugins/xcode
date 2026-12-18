@@ -32,6 +32,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.Alignment
@@ -45,6 +46,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.documentfile.provider.DocumentFile
 import digital.vmstudio.code.core.sftp.fs.RemoteFileSystem
+import digital.vmstudio.code.core.git.GitHubPaths
 import digital.vmstudio.code.core.ui.component.VmErrorAction
 import digital.vmstudio.code.core.ui.component.VmErrorPanel
 import digital.vmstudio.code.core.ui.theme.VmTheme
@@ -90,6 +92,19 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import kotlinx.coroutines.launch
 
+private data class DraftKey(
+    val conversation: String?,
+    val newChatSequence: Long,
+    val server: String?,
+    val directory: String,
+    val branch: String?,
+)
+
+private class ChatDraft(initial: String) {
+    val composer = ComposerTextState(initial)
+    val attachments = mutableStateOf(emptyList<Uri>())
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AgentChatScreen(
@@ -109,7 +124,9 @@ fun AgentChatScreen(
     onOpenFiles: (serverId: String, path: String) -> Unit = { _, _ -> },
     onAddNewProject: (() -> Unit)? = null,
     onOpenChatHistory: (() -> Unit)? = null,
+    onOpenDashboard: () -> Unit = {},
     onOpenBrowser: ((String) -> Unit)? = null,
+    openRunDetails: Boolean = false,
     viewModel: AgentChatViewModel = hiltViewModel(),
     conversationsViewModel: AgentConversationsViewModel = hiltViewModel(),
 ) {
@@ -117,14 +134,21 @@ fun AgentChatScreen(
     val spacing = VmTheme.spacing
     val listState = rememberLazyListState()
     val composerFocusRequester = remember { FocusRequester() }
-    val composerTextState = remember { ComposerTextState(state.initialPrompt.orEmpty()) }
+    val drafts = remember { LinkedHashMap<DraftKey, ChatDraft>() }
+    val initialDraft = remember { java.util.concurrent.atomic.AtomicReference(state.initialPrompt) }
+    val draftKey = DraftKey(
+        state.conversationId, state.newChatSequence, state.serverId, state.workingDirectory, state.workspaceBranch,
+    )
+    val draft = remember(draftKey) {
+        drafts.getOrPut(draftKey) {
+            val initial = if (state.isRestoringWorkspace) "" else initialDraft.getAndSet(null).orEmpty()
+            if (drafts.size >= 24) drafts.remove(drafts.keys.first())
+            ChatDraft(initial)
+        }
+    }
+    val composerTextState = draft.composer
     val lastUserPrompt = remember(state.transcript) {
         state.transcript.filterIsInstance<TranscriptItem.UserPrompt>().lastOrNull()?.text
-    }
-    androidx.compose.runtime.LaunchedEffect(state.initialPrompt) {
-        if (!state.initialPrompt.isNullOrBlank() && composerTextState.text.isBlank()) {
-            composerTextState.text = state.initialPrompt.orEmpty()
-        }
     }
     var showDirectoryDialog by remember { mutableStateOf(false) }
     var showServerPickerDialog by remember { mutableStateOf(false) }
@@ -222,12 +246,6 @@ fun AgentChatScreen(
 
     val groupedTranscript = remember(state.transcript) { groupTranscript(state.transcript) }
 
-    state.watchServerId?.let { server ->
-        LaunchedEffect(server) {
-            onWatchBackgroundRuns(server)
-            viewModel.onWatchStarted()
-        }
-    }
 
     FollowTail(listState, state.transcript)
 
@@ -279,12 +297,10 @@ fun AgentChatScreen(
     val openDiff: (String) -> Unit = remember(state.serverId) {
         { path -> state.serverId?.let { onOpenDiff(it, path) } }
     }
-    var attachments by remember { mutableStateOf(emptyList<Uri>()) }
+    var attachments by draft.attachments
     var showGithubTreeSheet by remember { mutableStateOf(false) }
     val githubRepoFullName = remember(state.workingDirectory) {
-        if (state.workingDirectory.startsWith("/github/")) {
-            state.workingDirectory.removePrefix("/github/")
-        } else null
+        GitHubPaths.parseWorkspacePath(state.workingDirectory)?.repoFullName
     }
 
     val artifacts = remember(state.transcript) {
@@ -300,6 +316,8 @@ fun AgentChatScreen(
             .toList()
     }
     var showArtifactsSheet by remember { mutableStateOf(false) }
+    var showRunPanel by rememberSaveable { mutableStateOf(openRunDetails) }
+    var timelineRunId by rememberSaveable { mutableStateOf<String?>(null) }
     val reviewCommands = remember(state.transcript) {
         state.transcript.drop(state.transcript.indexOfLast { it is TranscriptItem.UserPrompt } + 1)
             .filterIsInstance<TranscriptItem.ToolCall>()
@@ -316,7 +334,53 @@ fun AgentChatScreen(
         latestRunResult is TranscriptItem.Failure ||
             (latestRunResult as? TranscriptItem.RunSummary)?.isError == true -> "Run failed"
         latestRunResult is TranscriptItem.RunSummary -> "Completed"
-        else -> null
+        else -> currentChat?.runStatus
+    }
+
+    if (showRunPanel && !state.isRestoringWorkspace) {
+        val hasVpsFolder = canVerifySftpWorkspace(state.serverId, state.workingDirectory)
+        val canVerify = hasVpsFolder && !state.isRunning && !state.isRunningVerification
+        ChatRunPanel(
+            target = githubRepoFullName ?: state.availableServers.firstOrNull { it.id == state.serverId }?.name
+                ?: state.serverId ?: currentProjectName,
+            folder = state.workingDirectory,
+            branch = state.effectiveWorkspaceBranch,
+            status = if (state.isStartingBackgroundRun) "Starting on VPS" else taskStatus,
+            queuedCount = state.queuedMessages.size,
+            serverId = state.serverId,
+            runs = state.backgroundRuns,
+            showVpsRuns = hasVpsFolder,
+            runsUnavailable = state.backgroundRunsUnavailable,
+            timelineRunId = timelineRunId,
+            onTimelineSelected = { timelineRunId = it },
+            memory = if (state.hasProject) viewModel.projectMemory else null,
+            onOpenDashboard = {
+                showRunPanel = false
+                onOpenDashboard()
+            },
+            onDismiss = { showRunPanel = false },
+            onReview = if (lastUserPrompt == null) null else {
+                {
+                    showRunPanel = false
+                    showArtifactsSheet = true
+                }
+            },
+            onVerify = if (!canVerify) null else {
+                {
+                    showRunPanel = false
+                    viewModel.send("/verify workspace")
+                }
+            },
+            onChangeBranch = if (githubRepoFullName == null || state.isRunning || state.isRunningVerification) null else {
+                { branch ->
+                    viewModel.selectGitHubBranch(branch)
+                    showRunPanel = false
+                }
+            },
+            loadLogs = viewModel::backgroundLogs,
+            onStop = viewModel::stopBackgroundRun,
+            onRefresh = viewModel::refreshBackgroundRuns,
+        )
     }
 
     if (showArtifactsSheet) {
@@ -611,45 +675,24 @@ fun AgentChatScreen(
                 }
             }
 
-            if (!isFullScreen && (state.serverId != null || currentProject != null || taskStatus != null || currentChat != null || lastUserPrompt != null)) {
-                val executionTarget = when {
-                    state.workingDirectory.startsWith("/github/") -> "GitHub"
-                    state.workingDirectory.startsWith("/vmhub/") -> "VM Project Hub"
-                    else -> state.availableServers.firstOrNull { it.id == state.serverId }?.name
-                }
-                val workspace = listOfNotNull(currentProjectName, executionTarget).joinToString(" · ")
-                Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
-                            Text(
-                                text = workspace,
-                                style = MaterialTheme.typography.labelLarge,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            val detail = listOfNotNull(
-                                state.workingDirectory.takeIf { it.isNotBlank() && executionTarget != null },
-                                taskStatus,
-                                currentProject?.branch?.takeIf { it.isNotBlank() }?.let { "Configured branch: $it" },
-                            ).joinToString(" · ")
-                            if (detail.isNotEmpty()) {
-                                Text(
-                                    text = detail,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                        if (canVerifySftpWorkspace(state.serverId, state.workingDirectory) && githubRepoFullName == null) {
-                            TextButton(
-                                enabled = !state.isRunning && !state.isRunningVerification,
-                                onClick = { viewModel.send("/verify workspace") },
-                            ) { Text("Verify folder") }
-                        }
+            if (!isFullScreen && (state.hasProject || taskStatus != null || state.backgroundRuns.isNotEmpty())) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = listOfNotNull(currentProjectName, state.effectiveWorkspaceBranch).joinToString(" · "),
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val activeBackground = state.backgroundRuns.count { it.isRunning || it.isBlocked }
+                    TextButton(onClick = {
+                        viewModel.refreshBackgroundRuns()
+                        showRunPanel = true
+                    }) {
+                        Text(taskStatus ?: if (activeBackground > 0) "Runs ($activeBackground)" else "Run details")
                     }
                 }
             }
@@ -861,14 +904,6 @@ fun AgentChatScreen(
                 }
             }
 
-            // Background runs if any exist
-            BackgroundRunsSection(
-                runs = state.backgroundRuns,
-                onOpenLogs = viewModel::backgroundLogs,
-                onStop = viewModel::stopBackgroundRun,
-                onRefresh = viewModel::refreshBackgroundRuns,
-            )
-
             // Antigravity-style Queued Tasks Shelf
             QueuedTasksShelf(
                 queued = state.queuedMessages,
@@ -980,6 +1015,7 @@ fun AgentChatScreen(
                 else state.transcript.asReversed()
                     .takeWhile { it !is TranscriptItem.UserPrompt }
                     .filterIsInstance<TranscriptItem.ToolCall>()
+                    .distinctBy { Triple(it.name, it.affectedPath, it.summary) }
                     .firstOrNull { it.isError }
             }
             if (artifacts.isNotEmpty() || (onOpenBrowser != null && detectedLocalPreviewUrl != null) || latestFailedTool != null) {
@@ -1079,9 +1115,10 @@ fun AgentChatScreen(
                     attachments = emptyList()
                 },
                 onSendInBackground = { text, cleared ->
-                    viewModel.sendInBackground(text, attachments) {
-                        attachments = emptyList()
-                        cleared()
+                    val originalAttachments = attachments
+                    viewModel.sendInBackground(text, originalAttachments, onWatchBackgroundRuns) {
+                        if (attachments == originalAttachments) attachments = emptyList()
+                        if (composerTextState.text == text) cleared()
                     }
                 },
                 onStop = viewModel::stop,

@@ -43,6 +43,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dagger.hilt.android.AndroidEntryPoint
 import digital.vmstudio.code.background.HubTaskReminderJob
+import digital.vmstudio.code.background.RunTimelineTarget
 import digital.vmstudio.code.core.ui.component.VmButton
 import digital.vmstudio.code.core.ui.component.VmButtonStyle
 import digital.vmstudio.code.core.ui.theme.ThemeMode
@@ -55,11 +56,13 @@ class MainActivity : ComponentActivity() {
     private val viewModel: MainViewModel by viewModels()
     private val authViewModel: digital.vmstudio.code.ui.auth.AuthViewModel by viewModels()
     private var openHubTasks by mutableStateOf(false)
+    private var pendingRunTimeline by mutableStateOf<RunTimelineTarget?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        pendingRunTimeline = RunTimelineTarget.parse(savedInstanceState?.getString(STATE_RUN_TIMELINE))
         handleDeepLink(intent)
 
         setContent {
@@ -95,6 +98,8 @@ class MainActivity : ComponentActivity() {
                             hasCompletedOnboarding = ready.preferences.hasCompletedOnboarding,
                             openHubTasks = openHubTasks,
                             onHubTasksOpened = { openHubTasks = false },
+                            pendingRunTimeline = pendingRunTimeline,
+                            onRunTimelineOpened = { pendingRunTimeline = null },
                         )
                     }
                 } else {
@@ -116,6 +121,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_RUN_TIMELINE, pendingRunTimeline?.uri)
+    }
+
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -123,6 +133,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleDeepLink(intent: android.content.Intent?) {
+        if (intent?.action == RunTimelineTarget.ACTION) {
+            RunTimelineTarget.parse(intent.dataString)?.let { pendingRunTimeline = it }
+            intent.data = null
+            return
+        }
         if (intent?.getBooleanExtra(HubTaskReminderJob.OPEN_HUB_TASKS, false) == true) {
             openHubTasks = true
             intent.removeExtra(HubTaskReminderJob.OPEN_HUB_TASKS)
@@ -149,6 +164,10 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    private companion object {
+        const val STATE_RUN_TIMELINE = "pendingRunTimeline"
     }
 }
 

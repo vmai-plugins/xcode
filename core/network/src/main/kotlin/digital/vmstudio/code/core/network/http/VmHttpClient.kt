@@ -6,6 +6,7 @@ import digital.vmstudio.code.core.common.net.NetworkMonitor
 import digital.vmstudio.code.core.common.result.VmResult
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
@@ -127,6 +128,7 @@ class VmHttpClient @Inject constructor(
         destination: File,
         policy: RetryPolicy = RetryPolicy(maxAttempts = 2),
         bypassOfflineCheck: Boolean = false,
+        maxBytes: Long = Long.MAX_VALUE,
     ): VmResult<File> = withContext(ioDispatcher) {
         if (!bypassOfflineCheck) {
             offlineCheck()?.let { return@withContext VmResult.Failure(it) }
@@ -153,7 +155,18 @@ class VmHttpClient @Inject constructor(
                         val tempFile = File(destination.parentFile, "${destination.name}.part.${System.currentTimeMillis()}")
                         try {
                             tempFile.outputStream().use { out ->
-                                body.byteStream().copyTo(out)
+                                if (body.contentLength() > maxBytes) throw IOException("Download exceeds size limit")
+                                val input = body.byteStream()
+                                val buffer = ByteArray(32 * 1024)
+                                var remaining = maxBytes
+                                while (true) {
+                                    kotlin.coroutines.coroutineContext.ensureActive()
+                                    val count = input.read(buffer)
+                                    if (count < 0) break
+                                    if (count > remaining) throw IOException("Download exceeds size limit")
+                                    out.write(buffer, 0, count)
+                                    remaining -= count
+                                }
                             }
                             val moved = tempFile.renameTo(destination) || runCatching {
                                 tempFile.copyTo(destination, overwrite = true)
@@ -318,15 +331,37 @@ class VmHttpClient @Inject constructor(
             request.url.encodedPath.contains("/v1/messages") ||
             request.url.encodedPath.contains("/v1/models"))
 
+        if (request.url.host == "oauth2.googleapis.com" && response.code in 400..499) {
+            val code = runCatching { org.json.JSONObject(body).optString("error") }.getOrNull()
+            val message = when (code) {
+                "invalid_client", "unauthorized_client" -> "Google rejected the browser OAuth client. Use Android sign-in."
+                "invalid_grant" -> "Google authorization expired. Start sign-in again."
+                "redirect_uri_mismatch" -> "The Google callback URL does not match the OAuth configuration."
+                "invalid_scope" -> "Google rejected the requested Drive or Sheets permissions."
+                "access_denied" -> "Google access was denied. Check the permissions on this account."
+                else -> "Google could not complete authorization (HTTP ${response.code}). Retry Android sign-in."
+            }
+            return VmError.Authentication(summary = message)
+        }
+        if (isGithub && response.code == 403) {
+            return VmError.Network(
+                summary = "GitHub denied this request or reached a rate limit",
+                reason = excerpt,
+                suggestedAction = "Check repository permissions or retry after the rate limit resets.",
+                retryable = false,
+                statusCode = 403,
+                endpoint = endpoint,
+            )
+        }
         return when (response.code) {
             401, 403 -> {
                 val summary = when {
-                    isGithub -> if (response.code == 403) "GitHub API rate limit exceeded or access denied" else "GitHub authentication required"
+                    isGithub -> "GitHub authentication required"
                     isAiGateway -> "The AI provider rejected the credentials"
                     else -> "Authentication failed (${response.code})"
                 }
                 val suggestion = when {
-                    isGithub -> "Provide or refresh your GitHub Personal Access Token in Settings."
+                    isGithub -> "Reconnect GitHub in Settings."
                     isAiGateway -> "Check the API key in Settings, and that it is valid for this endpoint."
                     else -> "Check credentials for this service."
                 }

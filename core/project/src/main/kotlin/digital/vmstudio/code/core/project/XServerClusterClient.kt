@@ -45,11 +45,11 @@ class XServerClusterClient @Inject constructor(
         if (cleanHost.isBlank()) return XServerResult.Failure("X-Server host is missing")
         if (cleanToken.isBlank()) return XServerResult.Failure("X-Server pairing token is missing")
 
-        val result = discover(listOf(cleanHost), cleanToken)
+        val result = discover(listOf(cleanHost), cleanToken, requireHeartbeat = true)
         val node = when (result) {
             is XServerResult.Success -> result.value.firstOrNull()
             is XServerResult.Failure -> return result
-        } ?: return XServerResult.Failure("X-Server could not be authenticated")
+        } ?: return XServerResult.Failure("No X-Server responded at the configured host.")
 
         val secret = Secret.of(cleanToken)
         val previousCredentialId = preferencesRepository.preferences.first().xServerPairingCredentialId
@@ -96,32 +96,34 @@ class XServerClusterClient @Inject constructor(
     suspend fun discover(
         hosts: List<String>,
         pairingToken: String,
+        requireHeartbeat: Boolean = false,
     ): XServerResult<List<XServerClusterNode>> = withContext(Dispatchers.IO) {
         if (pairingToken.isBlank()) {
             return@withContext XServerResult.Failure("X-Server pairing token is missing")
         }
 
         val nodes = mutableListOf<XServerClusterNode>()
-        for (host in hosts.distinct()) {
+        val targets = hosts.distinct()
+        for (host in targets) {
             val started = System.currentTimeMillis()
             val infoResult = xServerClient.getInfo(host, pairingToken = pairingToken)
             val info = when (infoResult) {
                 is XServerResult.Success -> infoResult.value
-                is XServerResult.Failure -> continue
+                is XServerResult.Failure -> {
+                    if (targets.size == 1) return@withContext infoResult
+                    continue
+                }
             }
             if (info.protocol != "xserver-v1" || info.nodeId.isBlank() ||
                 info.tlsFingerprint.isBlank() || info.deviceKeySha256.isBlank()
             ) {
+                if (targets.size == 1) return@withContext XServerResult.Failure(
+                    "The device returned an unsupported X-Server identity. Check its runtime version.",
+                )
                 continue
             }
 
-            val nodePin = if (trustStore.fingerprint(info.nodeId) == null) {
-                val accepted = trustStore.trust(info.nodeId, info.tlsFingerprint)
-                if (!accepted) continue
-                info.tlsFingerprint
-            } else {
-                trustStore.fingerprint(info.nodeId)
-            }
+            val nodePin = trustStore.fingerprint(info.nodeId) ?: info.tlsFingerprint
 
             val heartbeatResult = xServerClient.getHeartbeat(
                 host,
@@ -129,8 +131,21 @@ class XServerClusterClient @Inject constructor(
                 pinnedTlsSha256 = nodePin,
             )
             val heartbeat = when (heartbeatResult) {
-                is XServerResult.Success -> heartbeatResult.value
-                is XServerResult.Failure -> null
+                is XServerResult.Success -> heartbeatResult.value.takeIf {
+                    it.nodeId == info.nodeId && it.protocol == info.protocol
+                }
+                is XServerResult.Failure -> {
+                    if (requireHeartbeat && targets.size == 1) return@withContext heartbeatResult
+                    null
+                }
+            }
+            if (requireHeartbeat && heartbeat == null) {
+                if (targets.size == 1) return@withContext XServerResult.Failure("X-Server heartbeat identity did not match.")
+                continue
+            }
+            if (heartbeat != null && !trustStore.trust(info.nodeId, nodePin)) {
+                if (targets.size == 1) return@withContext XServerResult.Failure("X-Server certificate changed during pairing.")
+                continue
             }
 
             nodes += XServerClusterNode(
@@ -140,7 +155,7 @@ class XServerClusterClient @Inject constructor(
                 protocol = info.protocol,
                 host = host,
                 port = info.controlPort,
-                tlsFingerprint = info.tlsFingerprint,
+                tlsFingerprint = nodePin,
                 deviceKeySha256 = info.deviceKeySha256,
                 batteryPercent = heartbeat?.batteryPercent ?: -1,
                 batteryCharging = heartbeat?.batteryCharging ?: false,

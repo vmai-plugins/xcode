@@ -42,7 +42,7 @@ data class WatchResult(
 @Singleton
 class AgentRunWatcher @Inject constructor(
     @ApplicationContext private val context: Context,
-    private val runner: BackgroundAgentRunner,
+    private val inbox: RunInboxStore,
 ) {
 
     private val store = context.agentRunStore
@@ -55,7 +55,7 @@ class AgentRunWatcher @Inject constructor(
      * notifications for runs that are still going.
      */
     suspend fun poll(serverId: String): WatchResult {
-        val runs = when (val result = runner.list(serverId)) {
+        val runs = when (val result = inbox.inspect(serverId)) {
             is VmResult.Success -> result.value.filter { it.isBackground }
             is VmResult.Failure ->
                 return WatchResult(emptyList(), emptyList(), emptyList(), unreachable = true)
@@ -69,8 +69,8 @@ class AgentRunWatcher @Inject constructor(
         // anything else, because its completion could never be announced.
         val announcedFinished = announcedIds(ANNOUNCED_FINISHED)
         val announcedBlocked = announcedIds(ANNOUNCED_BLOCKED)
-        val finished = runs.filter { !it.isRunning && !it.isBlocked && it.id !in announcedFinished }
-        val blocked = runs.filter { it.isBlocked && it.id !in announcedBlocked }
+        val finished = runs.filter { it.isFinished && !wasAnnounced(announcedFinished, serverId, it.id) }
+        val blocked = runs.filter { it.isBlocked && !wasAnnounced(announcedBlocked, serverId, it.id) }
         val running = runs.filter { it.isRunning }
 
         return WatchResult(
@@ -82,16 +82,17 @@ class AgentRunWatcher @Inject constructor(
 
     /** Records that the user has been told about these runs, per announcement kind. */
     suspend fun markAnnounced(
+        serverId: String,
         finishedIds: Collection<String> = emptyList(),
         blockedIds: Collection<String> = emptyList(),
     ) {
         if (finishedIds.isEmpty() && blockedIds.isEmpty()) return
         store.edit { preferences ->
             if (finishedIds.isNotEmpty()) {
-                preferences[ANNOUNCED_FINISHED] = merge(preferences[ANNOUNCED_FINISHED], finishedIds)
+                preferences[ANNOUNCED_FINISHED] = merge(preferences[ANNOUNCED_FINISHED], finishedIds.map { "$serverId/$it" })
             }
             if (blockedIds.isNotEmpty()) {
-                preferences[ANNOUNCED_BLOCKED] = merge(preferences[ANNOUNCED_BLOCKED], blockedIds)
+                preferences[ANNOUNCED_BLOCKED] = merge(preferences[ANNOUNCED_BLOCKED], blockedIds.map { "$serverId/$it" })
             }
         }
     }
@@ -104,24 +105,28 @@ class AgentRunWatcher @Inject constructor(
      * they enabled this.
      */
     suspend fun baseline(serverId: String) {
-        val runs = when (val result = runner.list(serverId)) {
+        val runs = when (val result = inbox.inspect(serverId)) {
             is VmResult.Success -> result.value
             is VmResult.Failure -> return
         }
         markAnnounced(
-            finishedIds = runs.filter { !it.isRunning && !it.isBlocked }.mapNotNull { it.id },
+            serverId = serverId,
+            finishedIds = runs.filter { it.isFinished }.mapNotNull { it.id },
             blockedIds = runs.filter { it.isBlocked }.mapNotNull { it.id },
         )
     }
 
-    suspend fun forget(runIds: Collection<String>) {
+    suspend fun forget(serverId: String, runIds: Collection<String>) {
         if (runIds.isEmpty()) return
-        val remove = runIds.toSet()
+        val remove = runIds.flatMap { listOf(it, "$serverId/$it") }.toSet()
         store.edit { preferences ->
             preferences[ANNOUNCED_FINISHED] = (preferences[ANNOUNCED_FINISHED] ?: emptySet()) - remove
             preferences[ANNOUNCED_BLOCKED] = (preferences[ANNOUNCED_BLOCKED] ?: emptySet()) - remove
         }
     }
+
+    private fun wasAnnounced(ids: Set<String>, serverId: String, runId: String?): Boolean =
+        runId == null || "$serverId/$runId" in ids || runId in ids
 
     /** Newest kept: append incoming at the end of LinkedHashSet and trim excess from the front. */
     private fun merge(existing: Set<String>?, incoming: Collection<String>): Set<String> {

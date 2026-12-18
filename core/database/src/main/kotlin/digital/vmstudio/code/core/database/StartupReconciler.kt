@@ -56,7 +56,7 @@ class StartupReconciler @Inject constructor(
                 agentTaskDao.reconcileInterrupted(System.currentTimeMillis())
                 transferDao.requeueInterrupted()
             }
-            VmLog.i(LogCategory.DATABASE, TAG, "Reconciled interrupted work from previous session")
+            VmLog.i(LogCategory.DATABASE, TAG, "Startup recovery check complete")
         }
     }
 
