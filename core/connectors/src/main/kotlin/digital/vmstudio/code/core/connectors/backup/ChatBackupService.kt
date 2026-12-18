@@ -15,6 +15,7 @@ import digital.vmstudio.code.core.database.entity.MessageStatus
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -23,6 +24,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
@@ -100,7 +102,9 @@ class ChatBackupService @Inject internal constructor(
         }
     }
 
-    suspend fun backup(): VmResult<Unit> = mutex.withLock {
+    suspend fun backup(): VmResult<Unit> = withContext(Dispatchers.IO) { backupSnapshots() }
+
+    private suspend fun backupSnapshots(): VmResult<Unit> = mutex.withLock {
         val currentPreferences = preferences.preferences.first()
         val account = currentPreferences.googleWorkspaceEmail?.takeIf {
             currentPreferences.googleDriveTokenCredentialId != null || currentPreferences.googleDriveRefreshTokenCredentialId != null
@@ -159,7 +163,9 @@ class ChatBackupService @Inject internal constructor(
     }
 
     /** Restores a stable copy. Existing chats are never overwritten by a cloud snapshot. */
-    suspend fun restore(): VmResult<Unit> = mutex.withLock {
+    suspend fun restore(): VmResult<Unit> = withContext(Dispatchers.IO) { restoreSnapshots() }
+
+    private suspend fun restoreSnapshots(): VmResult<Unit> = mutex.withLock {
         val account = state.value.account ?: return@withLock VmResult.Failure(
             digital.vmstudio.code.core.common.error.VmError.Authentication("Connect Google Workspace to restore chats."),
         )
