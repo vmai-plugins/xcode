@@ -1,5 +1,7 @@
 package digital.vmstudio.code.ui
 
+import androidx.compose.material.icons.filled.Language
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -97,6 +99,7 @@ private val workspaceShortcuts = listOf(
     WorkspaceShortcut(VmDestination.Projects, "Projects", Icons.Default.Folder),
     WorkspaceShortcut(VmDestination.Files, "Files", Icons.Default.FolderOpen),
     WorkspaceShortcut(VmDestination.Connectors, "Connectors", Icons.Default.Extension),
+    WorkspaceShortcut(VmDestination.Browser("https://www.google.com"), "Browser", Icons.Default.Language),
 )
 
 @Composable

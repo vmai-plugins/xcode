@@ -520,6 +520,10 @@ fun VmNavHost(
             digital.vmstudio.code.feature.browser.BrowserScreen(
                 url = url,
                 onNavigateBack = { navController.popBackStack() },
+                onAskAi = { prompt ->
+                    navController.currentBackStackEntry?.savedStateHandle?.set("initialPrompt", prompt)
+                    navController.navigate(VmDestination.GeneralChat.route)
+                },
             )
         }
     }
