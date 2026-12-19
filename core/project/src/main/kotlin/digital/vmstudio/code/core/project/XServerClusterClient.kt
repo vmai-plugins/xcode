@@ -1,6 +1,7 @@
 package digital.vmstudio.code.core.project
 
 import digital.vmstudio.code.core.network.xserver.XServerClient
+import digital.vmstudio.code.core.network.xserver.XServerHeartbeatVerifier
 import digital.vmstudio.code.core.network.xserver.XServerResult
 import digital.vmstudio.code.core.network.xserver.XServerTrustStore
 import digital.vmstudio.code.core.common.preferences.UserPreferencesRepository
@@ -50,6 +51,7 @@ class XServerClusterClient @Inject constructor(
             is XServerResult.Success -> result.value.firstOrNull()
             is XServerResult.Failure -> return result
         } ?: return XServerResult.Failure("X-Server could not be authenticated")
+        if (!node.isOnline) return XServerResult.Failure("X-Server heartbeat could not be verified")
 
         val secret = Secret.of(cleanToken)
         val previousCredentialId = preferencesRepository.preferences.first().xServerPairingCredentialId
@@ -101,13 +103,17 @@ class XServerClusterClient @Inject constructor(
             return@withContext XServerResult.Failure("X-Server pairing token is missing")
         }
 
+        val distinctHosts = hosts.distinct()
         val nodes = mutableListOf<XServerClusterNode>()
-        for (host in hosts.distinct()) {
+        for (host in distinctHosts) {
             val started = System.currentTimeMillis()
             val infoResult = xServerClient.getInfo(host, pairingToken = pairingToken)
             val info = when (infoResult) {
                 is XServerResult.Success -> infoResult.value
-                is XServerResult.Failure -> continue
+                is XServerResult.Failure -> {
+                    if (distinctHosts.size == 1) return@withContext infoResult
+                    continue
+                }
             }
             if (info.protocol != "xserver-v1" || info.nodeId.isBlank() ||
                 info.tlsFingerprint.isBlank() || info.deviceKeySha256.isBlank()
@@ -129,8 +135,19 @@ class XServerClusterClient @Inject constructor(
                 pinnedTlsSha256 = nodePin,
             )
             val heartbeat = when (heartbeatResult) {
-                is XServerResult.Success -> heartbeatResult.value
-                is XServerResult.Failure -> null
+                is XServerResult.Success -> heartbeatResult.value.takeIf { it.nodeId == info.nodeId }?.let {
+                    XServerHeartbeatVerifier.verify(
+                        payloadJson = it.signedPayloadJson,
+                        signatureBase64 = it.signatureBase64,
+                        publicKeySpkiBase64 = it.publicKeySpkiBase64,
+                        expectedPublicKeySha256 = info.deviceKeySha256,
+                        heartbeat = it,
+                    ).getOrNull()?.heartbeat
+                }
+                is XServerResult.Failure -> {
+                    if (distinctHosts.size == 1) return@withContext heartbeatResult
+                    null
+                }
             }
 
             nodes += XServerClusterNode(

@@ -15,6 +15,8 @@ import digital.vmstudio.code.core.connectors.ConnectorStatus
 import digital.vmstudio.code.core.connectors.HubConnector
 import digital.vmstudio.code.core.git.GitHubAuthCoordinator
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -94,6 +96,16 @@ class ConnectorDetailViewModel @Inject constructor(
         observationJob?.cancel()
         observationJob = viewModelScope.launch {
             when (connectorId) {
+                "xserver" -> {
+                    while (isActive) {
+                        delay(15_000)
+                        if (_uiState.subscriptionCount.value == 0) continue
+                        if (!uiState.value.isConfiguring && !uiState.value.isTesting) {
+                            val status = connector.status()
+                            _uiState.update { it.copy(status = status) }
+                        }
+                    }
+                }
                 "github" -> {
                     gitHubAuthCoordinator.state.collect { gh ->
                         _uiState.update { cur ->

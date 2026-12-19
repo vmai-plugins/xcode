@@ -1,6 +1,15 @@
 package digital.vmstudio.xserver
 
 import android.os.Bundle
+import android.os.PowerManager
+import android.os.Build
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import androidx.core.app.NotificationManagerCompat
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Arrangement
@@ -28,6 +37,11 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
+    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
+    private fun openSettings(intent: Intent) {
+        runCatching { startActivity(intent) }
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
@@ -46,6 +60,8 @@ class MainActivity : ComponentActivity() {
         var listenerActive by remember { mutableStateOf(false) }
         var listenerError by remember { mutableStateOf<String?>(null) }
         var tlsFingerprint by remember { mutableStateOf<String?>(null) }
+        var notificationsEnabled by remember { mutableStateOf(false) }
+        var batteryUnrestricted by remember { mutableStateOf(false) }
         val runtimePrefs = remember { getSharedPreferences(XServerRuntimeService.PREFS_NAME, MODE_PRIVATE) }
 
         LaunchedEffect(Unit) {
@@ -54,6 +70,8 @@ class MainActivity : ComponentActivity() {
                 listenerActive = runtimePrefs.getBoolean(XServerRuntimeService.KEY_LISTENER_ACTIVE, false)
                 listenerError = runtimePrefs.getString(XServerRuntimeService.KEY_LAST_ERROR, null)
                 tlsFingerprint = runtimePrefs.getString(XServerRuntimeService.KEY_TLS_FINGERPRINT, null)
+                notificationsEnabled = NotificationManagerCompat.from(this@MainActivity).areNotificationsEnabled()
+                batteryUnrestricted = getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
                 delay(5_000)
             }
         }
@@ -62,17 +80,18 @@ class MainActivity : ComponentActivity() {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
                     .padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text("X-Server", style = MaterialTheme.typography.headlineMedium)
-                Text("Production worker runtime", style = MaterialTheme.typography.titleMedium)
+                Text("Device companion", style = MaterialTheme.typography.titleMedium)
                 Text(
                     text = if (listenerActive) "Secure listener active" else "Listener stopped",
                     style = MaterialTheme.typography.titleSmall,
                     color = if (listenerActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
                 )
-                listenerError?.let { Text("Listener retrying: $it", style = MaterialTheme.typography.bodySmall) }
+                listenerError?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
 
                 Text("Node: ${health.nodeId}", style = MaterialTheme.typography.bodySmall)
                 Text("Device: ${health.deviceName}", style = MaterialTheme.typography.bodyMedium)
@@ -118,7 +137,19 @@ class MainActivity : ComponentActivity() {
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { XServerRuntimeService.start(this@MainActivity) }) {
+                    Button(onClick = {
+                        if (Build.VERSION.SDK_INT >= 33 && !notificationsEnabled) {
+                            notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                        try {
+                            XServerRuntimeService.start(this@MainActivity)
+                        } catch (_: RuntimeException) {
+                            runtimePrefs.edit().putString(
+                                XServerRuntimeService.KEY_LAST_ERROR,
+                                "Could not start runtime. Check app permissions and try again.",
+                            ).apply()
+                        }
+                    }) {
                         Text("Start runtime")
                     }
                     Button(onClick = { XServerRuntimeService.stop(this@MainActivity) }) {
@@ -126,6 +157,18 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                Text("Background access", style = MaterialTheme.typography.titleMedium)
+                Text(if (notificationsEnabled) "Runtime notifications enabled" else "Runtime notifications disabled")
+                if (!notificationsEnabled) Button(onClick = {
+                    openSettings(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+                }) { Text("Enable notifications") }
+                Text(if (batteryUnrestricted) "Battery optimization exemption enabled" else "Battery optimization enabled")
+                Button(onClick = {
+                    openSettings(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                }) { Text("App battery and background settings") }
+                Text("On Realme, allow background activity and auto-launch in App battery management. Keep Tailscale connected for access from MSI.",
+                    style = MaterialTheme.typography.bodySmall)
                 Text("Pairing token is revoked when rotated. Share it only with a trusted X-Codes device.", style = MaterialTheme.typography.labelSmall)
             }
         }

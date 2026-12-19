@@ -113,9 +113,11 @@ internal class XServerControlServer(
 
     private fun handleClient(socket: SSLSocket) {
         socket.soTimeout = SOCKET_TIMEOUT_MILLIS
+        var handshakeComplete = false
         runCatching {
             socket.use { client ->
                 client.startHandshake()
+                handshakeComplete = true
                 val writer = OutputStreamWriter(client.outputStream, Charsets.UTF_8)
                 val request = when (val parsed = XServerHttpParser.read(client.inputStream)) {
                     is XServerParseResult.Rejected -> {
@@ -159,6 +161,12 @@ internal class XServerControlServer(
                 sendJson(writer, response.second, response.first)
                 writer.flush()
             }
+        }.onFailure { error ->
+            val stage = if (handshakeComplete) "Request" else "TLS handshake"
+            val detail = "$stage failed (${error.javaClass.simpleName})"
+            android.util.Log.w("XServerControl", detail, error)
+            context.getSharedPreferences(XServerRuntimeService.PREFS_NAME, Context.MODE_PRIVATE)
+                .edit().putString(XServerRuntimeService.KEY_LAST_ERROR, detail).apply()
         }
     }
 

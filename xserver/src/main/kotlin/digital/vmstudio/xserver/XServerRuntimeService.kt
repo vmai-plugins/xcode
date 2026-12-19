@@ -13,6 +13,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.ServiceCompat
 
 class XServerRuntimeService : Service() {
 
@@ -30,7 +31,9 @@ class XServerRuntimeService : Service() {
                 .putString(KEY_TLS_FINGERPRINT, fingerprint)
                 .apply()
             if (inForeground) {
-                NotificationManagerCompat.from(this).notify(NOTIFICATION_ID, notification())
+                runCatching {
+                    NotificationManagerCompat.from(this).notify(NOTIFICATION_ID, notification())
+                }
             }
         }
     }
@@ -48,17 +51,24 @@ class XServerRuntimeService : Service() {
             return START_NOT_STICKY
         }
 
+        ensureChannel()
+        ServiceCompat.startForeground(
+            this,
+            NOTIFICATION_ID,
+            notification(),
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0,
+        )
+        inForeground = true
         runtimePrefs.edit().putBoolean(KEY_RUNTIME_ENABLED, true).apply()
         acquireWakeLock()
-        ensureChannel()
-        startForeground(NOTIFICATION_ID, notification())
-        inForeground = true
         controlServer.start()
         return START_STICKY
     }
 
     override fun onDestroy() {
+        inForeground = false
         controlServer.stop()
+        runtimePrefs.edit().putBoolean(KEY_LISTENER_ACTIVE, false).apply()
         releaseWakeLock()
         super.onDestroy()
     }
@@ -104,6 +114,10 @@ class XServerRuntimeService : Service() {
     }
 
     private fun notification(): Notification {
+        val openPending = PendingIntent.getActivity(
+            this, 1, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
         val stopIntent = Intent(this, XServerRuntimeService::class.java).apply {
             action = ACTION_STOP
         }
@@ -127,6 +141,7 @@ class XServerRuntimeService : Service() {
             .setContentTitle("X-Server runtime active")
             .setContentText("${health.role} · $detail")
             .setOngoing(true)
+            .setContentIntent(openPending)
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .addAction(android.R.drawable.ic_delete, "Stop", stopPending)

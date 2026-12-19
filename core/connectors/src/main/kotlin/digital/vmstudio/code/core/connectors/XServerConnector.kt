@@ -1,6 +1,7 @@
 package digital.vmstudio.code.core.connectors
 
 import digital.vmstudio.code.core.common.preferences.UserPreferencesRepository
+import digital.vmstudio.code.core.network.xserver.XServerResult
 import digital.vmstudio.code.core.project.XServerClusterClient
 import kotlinx.coroutines.flow.first
 import javax.inject.Inject
@@ -45,14 +46,14 @@ class XServerConnector @Inject constructor(
 
     override suspend fun status(): ConnectorStatus {
         val prefs = preferencesRepository.preferences.first()
-        val credentialId = prefs.xServerPairingCredentialId
-        val host = prefs.xServerHost
-        return if (!credentialId.isNullOrBlank() && host.isNotBlank()) {
-            ConnectorStatus.CONNECTED
-        } else {
-            ConnectorStatus.NOT_CONFIGURED
+        if (prefs.xServerPairingCredentialId.isNullOrBlank() || prefs.xServerHost.isBlank()) {
+            return ConnectorStatus.NOT_CONFIGURED
         }
+        return if (testConnection().success) ConnectorStatus.CONNECTED else ConnectorStatus.CONFIGURED
     }
+
+    override suspend fun currentFieldValues(): Map<String, String> =
+        mapOf("host" to preferencesRepository.preferences.first().xServerHost)
 
     override suspend fun testConnection(): ConnectorResult {
         val prefs = preferencesRepository.preferences.first()
@@ -62,7 +63,7 @@ class XServerConnector @Inject constructor(
             return ConnectorResult(false, null, "Configure X-Server host and pairing token")
         }
         return when (val result = xServerClusterClient.discover(listOf(host), token)) {
-            is digital.vmstudio.code.core.network.xserver.XServerResult.Success -> {
+            is XServerResult.Success -> {
                 val node = result.value.firstOrNull()
                 if (node == null) {
                     ConnectorResult(false, null, "X-Server did not return a valid node")
@@ -72,7 +73,7 @@ class XServerConnector @Inject constructor(
                     ConnectorResult(true, "Connected to ${node.name} (${node.role})")
                 }
             }
-            is digital.vmstudio.code.core.network.xserver.XServerResult.Failure ->
+            is XServerResult.Failure ->
                 ConnectorResult(false, null, result.reason ?: result.summary)
         }
     }
@@ -81,18 +82,18 @@ class XServerConnector @Inject constructor(
         val host = settings["host"]?.trim().orEmpty()
         val token = settings["pairingToken"]?.trim().orEmpty()
         return when (val result = xServerClusterClient.pair(host, token)) {
-            is digital.vmstudio.code.core.network.xserver.XServerResult.Success ->
+            is XServerResult.Success ->
                 ConnectorResult(true, "Paired ${result.value.name} (${result.value.nodeId})")
-            is digital.vmstudio.code.core.network.xserver.XServerResult.Failure ->
+            is XServerResult.Failure ->
                 ConnectorResult(false, null, result.reason ?: result.summary)
         }
     }
 
     override suspend fun disconnect(): ConnectorResult {
         return when (val result = xServerClusterClient.unpair()) {
-            is digital.vmstudio.code.core.network.xserver.XServerResult.Success ->
+            is XServerResult.Success ->
                 ConnectorResult(true, "X-Server disconnected")
-            is digital.vmstudio.code.core.network.xserver.XServerResult.Failure ->
+            is XServerResult.Failure ->
                 ConnectorResult(false, null, result.reason ?: result.summary)
         }
     }

@@ -133,7 +133,7 @@ fun ConnectorDetailScreen(
                         ConnectorStatus.ERROR -> "Error"
                         ConnectorStatus.DISCONNECTED -> "Disconnected"
                         ConnectorStatus.NOT_CONFIGURED -> "Not configured"
-                        ConnectorStatus.CONFIGURED -> "Configured"
+                        ConnectorStatus.CONFIGURED -> if (connectorId == "xserver") "Paired · offline" else "Configured"
                     }
                     Text(
                         text = "Status: $statusText",
@@ -252,7 +252,9 @@ fun ConnectorDetailScreen(
 
                 OutlinedButton(
                     onClick = { viewModel.disconnect() },
-                    enabled = state.status == ConnectorStatus.CONNECTED && !state.isConfiguring && !state.isTesting,
+                    enabled = (state.status == ConnectorStatus.CONNECTED ||
+                        (connectorId == "xserver" && state.status == ConnectorStatus.CONFIGURED)) &&
+                        !state.isConfiguring && !state.isTesting,
                     modifier = Modifier.weight(1f),
                 ) {
                     Text("Disconnect")

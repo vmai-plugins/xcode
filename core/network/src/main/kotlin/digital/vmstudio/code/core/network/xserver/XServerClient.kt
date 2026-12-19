@@ -105,18 +105,17 @@ class XServerClient(
             val context = SSLContext.getInstance("TLS").apply {
                 init(null, arrayOf<TrustManager>(trustManager), java.security.SecureRandom())
             }
-            val socket = context.socketFactory.createSocket() as SSLSocket
-            socket.soTimeout = 5_000
-            socket.connect(InetSocketAddress(host, port), 5_000)
-            socket.startHandshake()
+            val body = (context.socketFactory.createSocket() as SSLSocket).use { ssl ->
+                ssl.soTimeout = 5_000
+                ssl.connect(InetSocketAddress(host, port), 5_000)
+                ssl.startHandshake()
 
-            if (pinnedTlsSha256.isNullOrBlank()) {
-                val peer = socket.session.peerCertificates.firstOrNull() as? X509Certificate
-                    ?: throw IllegalStateException("X-Server did not present a certificate")
-                trustManager.observe(peer)
-            }
+                if (pinnedTlsSha256.isNullOrBlank()) {
+                    val peer = ssl.session.peerCertificates.firstOrNull() as? X509Certificate
+                        ?: throw IllegalStateException("X-Server did not present a certificate")
+                    trustManager.observe(peer)
+                }
 
-            val body = socket.use { ssl ->
                 ssl.outputStream.write(
                     ("GET $path HTTP/1.1\r\n" +
                         "Host: $host:$port\r\n" +
