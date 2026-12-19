@@ -1,20 +1,79 @@
 name: Deploy
+
 on:
-  push:
+  workflow_run:
+    workflows: [Build]
+    types: [completed]
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: app-hub-deploy
+  cancel-in-progress: false
+
 jobs:
   deploy:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event != 'pull_request' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - name: Deploy to VPS
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Select successful build for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          RUN_ID="$BUILD_RUN_ID"
+          if [ -z "$RUN_ID" ]; then
+            SHA="$(git rev-parse HEAD)"
+            RUN_ID="$(gh run list --workflow build.yml --branch main --commit "$SHA" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
+          fi
+          if [ -z "$RUN_ID" ]; then
+            echo "::error::No successful Build run exists for this commit. Complete the debug/release builds and tests first."
+            exit 1
+          fi
+          gh run download "$RUN_ID" --name app-debug --dir apk
+          test -s apk/app-debug.apk
+          echo "BUILD_RUN_ID=$RUN_ID" >> "$GITHUB_ENV"
+
+      - name: Publish verified APK to App Hub
         env:
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST || 'root@200.234.41.231' }}
           TARGET_DIR: /home/vmstudio-apps/htdocs/apps.vmstudio.digital/x-codes
         run: |
-          mkdir -p ~/.ssh && echo "$DEPLOY_SSH_KEY" > ~/.ssh/id_rsa && chmod 600 ~/.ssh/id_rsa
-          ssh -o StrictHostKeyChecking=accept-new "$DEPLOY_HOST" "mkdir -p $TARGET_DIR"
-          scp -i ~/.ssh/id_rsa app/build/outputs/apk/debug/app-debug.apk "${DEPLOY_HOST}:${TARGET_DIR}/xcodes-latest.apk"
+          set -euo pipefail
+          if [ -z "$DEPLOY_SSH_KEY" ]; then
+            echo "::error::DEPLOY_SSH_KEY is required for App Hub publishing."
+            exit 1
+          fi
+          mkdir -p ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_rsa
+          chmod 600 ~/.ssh/id_rsa
+          SHA="$(git rev-parse HEAD)"
+          SHORT_SHA="${SHA:0:8}"
+          APK_NAME="xcodes-${SHORT_SHA}-debug.apk"
+          CHECKSUM="$(sha256sum apk/app-debug.apk | cut -d ' ' -f 1)"
+          ssh -o StrictHostKeyChecking=accept-new "$DEPLOY_HOST" "mkdir -p '$TARGET_DIR/build-info'"
+          scp apk/app-debug.apk "${DEPLOY_HOST}:${TARGET_DIR}/.${APK_NAME}.uploading"
+          ssh "$DEPLOY_HOST" "cd '$TARGET_DIR' && echo '$CHECKSUM  .$APK_NAME.uploading' | sha256sum -c - && mv '.$APK_NAME.uploading' '$APK_NAME' && chmod 644 '$APK_NAME' && cp '$APK_NAME' .xcodes-latest.uploading.apk && mv .xcodes-latest.uploading.apk xcodes-latest.apk && chmod 644 xcodes-latest.apk"
+          VERSION_NAME="$(sed -n 's/.*VERSION_NAME = "\([^"]*\)".*/\1/p' build-logic/convention/src/main/kotlin/digital/vmstudio/buildlogic/BuildConfig.kt)"
+          jq -n --arg commit "$SHA" --arg version "$VERSION_NAME" --arg checksum "$CHECKSUM" --arg run "$BUILD_RUN_ID" --arg apk "$APK_NAME" \
+            '{commit:$commit,version_name:$version,sha256:$checksum,workflow_run_id:$run,build_type:"debug",apk:$apk}' > metadata.json
+          scp metadata.json "${DEPLOY_HOST}:${TARGET_DIR}/build-info/.xcodes-latest.uploading.json"
+          ssh "$DEPLOY_HOST" "cd '$TARGET_DIR/build-info' && mv .xcodes-latest.uploading.json xcodes-latest.json && chmod 644 xcodes-latest.json"
+          curl --fail --retry 3 --silent --show-error "https://apps.vmstudio.digital/x-codes/$APK_NAME" --output downloaded.apk
+          echo "$CHECKSUM  downloaded.apk" | sha256sum -c -
+          echo "APK https://apps.vmstudio.digital/x-codes/$APK_NAME" >> "$GITHUB_STEP_SUMMARY"
