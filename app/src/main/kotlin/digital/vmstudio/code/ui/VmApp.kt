@@ -113,6 +113,10 @@ fun VmApp(
     openHubTasks: Boolean = false,
     onHubTasksOpened: () -> Unit = {},
 ) {
+    val browserContext = androidx.compose.ui.platform.LocalContext.current
+    androidx.compose.runtime.LaunchedEffect(browserContext.applicationContext) {
+        digital.vmstudio.code.feature.browser.BrowserRuntime.initialize(browserContext)
+    }
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     val currentConversationId = backStackEntry?.arguments

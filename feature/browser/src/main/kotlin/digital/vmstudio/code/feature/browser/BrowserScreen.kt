@@ -5,7 +5,6 @@ import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import android.os.Bundle
 import android.os.Build
 import android.os.Environment
 import android.net.Uri
@@ -54,6 +53,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
@@ -69,8 +73,75 @@ fun BrowserScreen(
     modifier: Modifier = Modifier,
     onAskAi: ((String) -> Unit)? = null,
 ) {
+    val context = LocalContext.current
+    BrowserRuntime.initialize(context)
+    val holder = rememberSaveableStateHolder()
+    var tabError by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(url) {
+        if (url in setOf("https://www.google.com", "https://google.com") && BrowserRuntime.selectedId != null) {
+            return@LaunchedEffect
+        }
+        val existing = BrowserRuntime.tabs.firstOrNull { it.url == normalizeBrowserUrl(url) }
+        when {
+            existing != null -> BrowserRuntime.select(existing.id)
+            BrowserRuntime.selectedId == null || url !in setOf("https://www.google.com", "https://google.com") -> {
+                runCatching { BrowserRuntime.open(normalizeBrowserUrl(url)) }
+                    .onFailure { tabError = it.message }
+            }
+        }
+    }
+    Column(modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth()) {
+            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
+                BrowserRuntime.tabs.toList().forEach { tab ->
+                    FilterChip(
+                        selected = tab.id == BrowserRuntime.selectedId,
+                        onClick = { BrowserRuntime.select(tab.id) },
+                        label = { Text(tab.title.take(24), maxLines = 1) },
+                        trailingIcon = {
+                            IconButton(onClick = { BrowserRuntime.close(tab.id); holder.removeState(tab.id) }) {
+                                Icon(Icons.Default.Close, contentDescription = "Close ${tab.title}")
+                            }
+                        },
+                        modifier = Modifier.padding(end = 6.dp),
+                    )
+                }
+                TextButton(onClick = {
+                    runCatching { BrowserRuntime.open("about:blank") }.onFailure { tabError = it.message }
+                }) { Text("New tab") }
+            }
+            TextButton(onClick = { BrowserRuntime.setAgentControl(!BrowserRuntime.agentControlEnabled) }) {
+                Text(if (BrowserRuntime.agentControlEnabled) "Pause agent" else "Enable agent")
+            }
+        }
+        if (BrowserRuntime.agentControlEnabled) {
+            Text(BrowserRuntime.lastAction, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 12.dp))
+        }
+        tabError?.let { message ->
+            TextButton(onClick = { tabError = null }) { Text(message, color = MaterialTheme.colorScheme.error) }
+        }
+        val tab = BrowserRuntime.tabs.firstOrNull { it.id == BrowserRuntime.selectedId }
+        if (tab != null) {
+            holder.SaveableStateProvider(tab.id) {
+                BrowserPage(tab.id, tab.url, onNavigateBack, Modifier.weight(1f), onAskAi)
+            }
+        } else {
+            TextButton(onClick = onNavigateBack) { Text("Back to chat") }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun BrowserPage(
+    tabId: String,
+    url: String,
+    onNavigateBack: () -> Unit,
+    modifier: Modifier,
+    onAskAi: ((String) -> Unit)?,
+) {
     var webView: WebView? by remember { mutableStateOf(null) }
-    var savedPage by rememberSaveable { mutableStateOf<Bundle?>(null) }
     var address by rememberSaveable { mutableStateOf(url) }
     var scriptsEnabled by rememberSaveable { mutableStateOf(true) }
     var desktopMode by rememberSaveable { mutableStateOf(false) }
@@ -116,11 +187,9 @@ fun BrowserScreen(
 
     DisposableEffect(Unit) {
         onDispose {
+            pendingSslError?.first?.cancel()
             webView?.let { wv ->
-                savedPage = Bundle().also { wv.saveState(it) }
                 (wv.parent as? ViewGroup)?.removeView(wv)
-                wv.stopLoading()
-                wv.destroy()
             }
             webView = null
         }
@@ -141,20 +210,17 @@ fun BrowserScreen(
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = {
-                        if (canGoBack) {
-                            webView?.goBack()
-                        } else {
-                            onNavigateBack()
-                        }
-                    }) {
+                    IconButton(onClick = onNavigateBack) {
                         Icon(
-                            imageVector = if (canGoBack) Icons.AutoMirrored.Filled.ArrowBack else Icons.Default.Close,
-                            contentDescription = "Back",
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Back to chat",
                         )
                     }
                 },
                 actions = {
+                    IconButton(onClick = { webView?.goBack() }, enabled = canGoBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Previous page")
+                    }
                     if (onAskAi != null) {
                         IconButton(onClick = {
                             val title = currentTitle
@@ -251,8 +317,10 @@ fun BrowserScreen(
 
             AndroidView(
                 modifier = Modifier.fillMaxWidth().weight(1f),
-                factory = { context ->
-                    WebView(context).apply {
+                factory = { viewContext ->
+                    val context = viewContext.applicationContext
+                    BrowserRuntime.view(tabId).apply {
+                        (parent as? ViewGroup)?.removeView(this)
                         layoutParams = ViewGroup.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -321,6 +389,7 @@ fun BrowserScreen(
                             }
 
                             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                BrowserRuntime.invalidateSnapshot(tabId)
                                 isLoading = true
                                 pageError = null
                                 url?.let { currentUrl = it; address = it }
@@ -333,7 +402,7 @@ fun BrowserScreen(
                                 url?.let { currentUrl = it }
                                 canGoBack = view?.canGoBack() == true
                                 canGoForward = view?.canGoForward() == true
-                                savedPage = Bundle().also { view?.saveState(it) }
+                                url?.let { BrowserRuntime.update(tabId, it, view?.title) }
                             }
 
                             @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
@@ -376,9 +445,6 @@ fun BrowserScreen(
                             }
                         }
                         webView = this
-                        if (savedPage?.let { restoreState(it) } == null) {
-                            loadUrl(normalizeBrowserUrl(url))
-                        }
                     }
                 },
                 update = { view ->
