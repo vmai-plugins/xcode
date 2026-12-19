@@ -522,8 +522,14 @@ private fun AgentChat(
 
 /** Opens one conversation route at a time so stale chat destinations cannot stack. */
 private fun navigateToConversation(navController: NavHostController, conversationId: String) {
-    navController.navigate(VmDestination.AgentConversation.routeFor(android.net.Uri.encode(conversationId))) {
-        popUpTo(VmDestination.AgentConversation.ROUTE_PATTERN) { inclusive = true }
+    navController.navigate(VmDestination.AgentConversation.routeFor(conversationId)) {
+        // Keep only one chat destination. The old implementation popped by the
+        // route pattern, which is not a concrete back-stack entry and could leave
+        // the previous chat alive underneath the newly opened one.
+        popUpTo(navController.graph.id) {
+            inclusive = false
+            saveState = false
+        }
         launchSingleTop = true
     }
 }
