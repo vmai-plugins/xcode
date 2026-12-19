@@ -322,12 +322,7 @@ fun VmNavHost(
         composable(VmDestination.Chats.route) {
             AgentConversationsScreen(
                 onOpenConversation = { conversationId ->
-                    navController.navigate(
-                        VmDestination.AgentConversation.routeFor(conversationId),
-                    ) {
-                        popUpTo(VmDestination.Chats.route) { inclusive = true }
-                        launchSingleTop = true
-                    }
+                    navigateToConversation(navController, conversationId)
                 },
                 onNewConversation = { navigateToNewChat(navController) },
                 onOpenTasks = { navController.navigate(VmDestination.Tasks.route) },
