@@ -60,6 +60,7 @@ class ConnectorDetailViewModelTest {
             primaryOAuthLabel = null,
         )
         every { connector.status } answers { liveStatus }
+        every { connector.supportedActions() } returns emptyList()
         coEvery { connector.status() } coAnswers { liveStatus }
         coEvery { connector.currentFieldValues() } returns emptyMap()
         coEvery { connector.testConnection() } coAnswers {
