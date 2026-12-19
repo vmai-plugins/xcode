@@ -520,6 +520,14 @@ private fun AgentChat(
     )
 }
 
+/** Opens one conversation route at a time so stale chat destinations cannot stack. */
+private fun navigateToConversation(navController: NavHostController, conversationId: String) {
+    navController.navigate(VmDestination.AgentConversation.routeFor(android.net.Uri.encode(conversationId))) {
+        popUpTo(VmDestination.AgentConversation.ROUTE_PATTERN) { inclusive = true }
+        launchSingleTop = true
+    }
+}
+
 /** Clears the stack and reopens the start screen, which forwards into a fresh chat. */
 fun navigateToNewChat(navController: NavHostController) {
     navController.navigate(VmDestination.NewChat.route) {
