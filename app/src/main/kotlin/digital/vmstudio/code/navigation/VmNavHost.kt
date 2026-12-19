@@ -355,12 +355,7 @@ fun VmNavHost(
             TasksScreen(
                 onNavigateBack = { navController.popBackStack() },
                 onOpenConversation = { conversationId ->
-                    navController.navigate(
-                        VmDestination.AgentConversation.routeFor(conversationId),
-                    ) {
-                        popUpTo(VmDestination.AgentConversation.ROUTE_PATTERN) { inclusive = true }
-                        launchSingleTop = true
-                    }
+                    navigateToConversation(navController, conversationId)
                 },
                 onReviewChanges = { serverId, filePath ->
                     navController.navigate(
