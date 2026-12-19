@@ -1,5 +1,6 @@
 package digital.vmstudio.code.core.connectors.whatsapp
 
+import digital.vmstudio.code.core.common.error.displayText
 import digital.vmstudio.code.core.common.log.LogCategory
 import digital.vmstudio.code.core.common.log.VmLog
 import digital.vmstudio.code.core.common.preferences.UserPreferences
@@ -146,7 +147,7 @@ class WhatsAppNotifier @Inject constructor(
             recipientNumber = numericRecipient,
         )
 
-        return when (val result = evolutionClient.sendText(config, text)) {
+        return when (val result = evolutionClient.sendText(config = config, number = numericRecipient, text = text)) {
             is VmResult.Success -> {
                 VmLog.d(LogCategory.NETWORK, TAG, "$context WhatsApp notification sent to $numericRecipient")
                 true
