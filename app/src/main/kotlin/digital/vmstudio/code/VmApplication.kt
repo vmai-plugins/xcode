@@ -39,6 +39,8 @@ class VmApplication : Application() {
 
     @Inject lateinit var preferencesRepository: dagger.Lazy<UserPreferencesRepository>
 
+    @Inject lateinit var chatHistorySyncService: dagger.Lazy<digital.vmstudio.code.core.ai.sync.ChatHistorySyncService>
+
     @Inject @ApplicationScope lateinit var applicationScope: CoroutineScope
 
     override fun onCreate() {
@@ -52,11 +54,14 @@ class VmApplication : Application() {
         startBackgroundModelSync()
     }
 
-    /** Wires two-way companion chat synchronization off the main startup path. */
+    /** Wires automatic two-way cloud chat synchronization (X-Brain + Google Drive) off the main startup path. */
     private fun wireCloudChatSync() {
         applicationScope.launch {
+            val cloudSync = chatHistorySyncService.get()
+            cloudSync.startAutoSyncObserver()
             (conversations.get() as? digital.vmstudio.code.core.ai.repository.DefaultAgentConversationRepository)?.cloudSyncHook = { id ->
                 projectHubClient.get().syncChatToServer(id)
+                cloudSync.scheduleAutoBackup()
             }
         }
     }

@@ -44,6 +44,7 @@ import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -80,6 +81,8 @@ class OmniRouteAgentLoop @Inject constructor(
     private val policyManager: PolicyManager,
     private val toolApprovalGate: ToolApprovalGate,
     private val projectDao: dagger.Lazy<digital.vmstudio.code.core.database.dao.ProjectDao>,
+    private val xServerClient: digital.vmstudio.code.core.ai.computeruse.XServerComputerUseClient,
+    private val browserQaAuditor: digital.vmstudio.code.core.ai.skills.BrowserQaAuditor,
 ) {
 
     private val json = VmLenientJson
@@ -473,6 +476,7 @@ class OmniRouteAgentLoop @Inject constructor(
         // restricted run or web access disabled does not get it.
         if (!config.restricted && config.webAccessEnabled) {
             add(OmniRouteTool.WEB_FETCH)
+            add(OmniRouteTool.BROWSER_QA_AUDIT)
         }
         if (!isLocalWorkspace && !isGitHubWorkspace) add(OmniRouteTool.LIST_APKS)
         if (!config.googleDriveToken.isNullOrBlank()) {
@@ -492,6 +496,12 @@ class OmniRouteAgentLoop @Inject constructor(
         add(OmniRouteTool.GITHUB_GET_JOB_LOGS)
         add(OmniRouteTool.MCP_LIST_TOOLS)
         add(OmniRouteTool.MCP_RESOURCE_READ)
+        add(OmniRouteTool.SKILL_LIST)
+        add(OmniRouteTool.SKILL_READ)
+        add(OmniRouteTool.MEMORY_READ)
+        add(OmniRouteTool.DEVICE_SCREEN_TREE)
+        add(OmniRouteTool.DEVICE_SCREENSHOT)
+        add(OmniRouteTool.DEVICE_APPS)
         if (config.permissionMode != AgentPermissionMode.PLAN) {
             add(OmniRouteTool.WRITE_FILE)
             add(OmniRouteTool.EDIT_FILE)
@@ -501,6 +511,12 @@ class OmniRouteAgentLoop @Inject constructor(
             add(OmniRouteTool.GITHUB_CREATE_WORKFLOW)
             add(OmniRouteTool.GITHUB_SYNC_LOCAL)
             add(OmniRouteTool.MCP_CALL)
+            add(OmniRouteTool.MEMORY_WRITE)
+            add(OmniRouteTool.DEVICE_TAP)
+            add(OmniRouteTool.DEVICE_SWIPE)
+            add(OmniRouteTool.DEVICE_TYPE)
+            add(OmniRouteTool.DEVICE_KEY)
+            add(OmniRouteTool.DEVICE_LAUNCH_APP)
             if (!config.restricted) {
                 add(OmniRouteTool.RUN_COMMAND)
                 add(OmniRouteTool.RUN_BUILD)
@@ -1035,6 +1051,19 @@ class OmniRouteAgentLoop @Inject constructor(
             OmniRouteTool.MCP_RESOURCE_READ -> mcpResourceRead(call, workingDirectory)
             OmniRouteTool.INVOKE_SUBAGENT -> ToolOutcome("invoke_subagent is executed directly by the agent loop.", isError = false)
             OmniRouteTool.ASK_USER -> ToolOutcome("ask_user is executed directly by the agent loop.", isError = false)
+            OmniRouteTool.DEVICE_SCREEN_TREE -> deviceScreenTree(call)
+            OmniRouteTool.DEVICE_SCREENSHOT -> deviceScreenshot(call)
+            OmniRouteTool.DEVICE_APPS -> deviceApps(call)
+            OmniRouteTool.DEVICE_TAP -> deviceTap(call)
+            OmniRouteTool.DEVICE_SWIPE -> deviceSwipe(call)
+            OmniRouteTool.DEVICE_TYPE -> deviceType(call)
+            OmniRouteTool.DEVICE_KEY -> deviceKey(call)
+            OmniRouteTool.DEVICE_LAUNCH_APP -> deviceLaunchApp(call)
+            OmniRouteTool.SKILL_LIST -> skillList()
+            OmniRouteTool.SKILL_READ -> skillRead(call)
+            OmniRouteTool.BROWSER_QA_AUDIT -> browserQaAudit(call)
+            OmniRouteTool.MEMORY_READ -> memoryRead(serverId, workingDirectory)
+            OmniRouteTool.MEMORY_WRITE -> memoryWrite(call, serverId, workingDirectory)
         }
     }
 
@@ -1044,6 +1073,182 @@ class OmniRouteAgentLoop @Inject constructor(
         return when (val result = webFetcher.fetch(url)) {
             is VmResult.Success -> ToolOutcome(result.value, isError = false)
             is VmResult.Failure -> ToolOutcome(result.error.summaryWithReason(), isError = true)
+        }
+    }
+
+    private fun resolveXServerTarget(argumentsJson: String): Triple<String, Int, String?> {
+        val host = argument(argumentsJson, "host")?.takeIf { it.isNotBlank() }
+            ?: digital.vmstudio.code.core.ai.computeruse.XServerComputerUseClient.DEFAULT_HOST
+        val port = argument(argumentsJson, "port")?.toIntOrNull()
+            ?: digital.vmstudio.code.core.ai.computeruse.XServerComputerUseClient.DEFAULT_PORT
+        val token = argument(argumentsJson, "token")?.takeIf { it.isNotBlank() }
+        return Triple(host, port, token)
+    }
+
+    private fun xServerMissingTokenOutcome(): ToolOutcome = ToolOutcome(
+        "Missing X-Server pairing token. Pass 'token' from the X-Server app (or call ask_user to request the pairing token).",
+        isError = true,
+    )
+
+    private fun VmResult<String>.toToolOutcome(): ToolOutcome = when (this) {
+        is VmResult.Success -> ToolOutcome(value, isError = false)
+        is VmResult.Failure -> ToolOutcome(error.summaryWithReason(), isError = true)
+    }
+
+    private suspend fun deviceScreenTree(call: OmniRouteToolCall): ToolOutcome {
+        val (host, port, token) = resolveXServerTarget(call.argumentsJson)
+        val tok = token ?: return xServerMissingTokenOutcome()
+        val pin = argument(call.argumentsJson, "tls_fingerprint")
+        return xServerClient.screenTree(host, port, tok, pin).toToolOutcome()
+    }
+
+    private suspend fun deviceScreenshot(call: OmniRouteToolCall): ToolOutcome {
+        val (host, port, token) = resolveXServerTarget(call.argumentsJson)
+        val tok = token ?: return xServerMissingTokenOutcome()
+        val pin = argument(call.argumentsJson, "tls_fingerprint")
+        return xServerClient.screenshot(host, port, tok, pin).toToolOutcome()
+    }
+
+    private suspend fun deviceApps(call: OmniRouteToolCall): ToolOutcome {
+        val (host, port, token) = resolveXServerTarget(call.argumentsJson)
+        val tok = token ?: return xServerMissingTokenOutcome()
+        val pin = argument(call.argumentsJson, "tls_fingerprint")
+        return xServerClient.listApps(host, port, tok, pin).toToolOutcome()
+    }
+
+    private suspend fun deviceTap(call: OmniRouteToolCall): ToolOutcome {
+        val (host, port, token) = resolveXServerTarget(call.argumentsJson)
+        val tok = token ?: return xServerMissingTokenOutcome()
+        val x = argument(call.argumentsJson, "x")?.toDoubleOrNull()
+            ?: return ToolOutcome("Missing required numeric argument \"x\".", isError = true)
+        val y = argument(call.argumentsJson, "y")?.toDoubleOrNull()
+            ?: return ToolOutcome("Missing required numeric argument \"y\".", isError = true)
+        return xServerClient.tap(host, port, tok, argument(call.argumentsJson, "tls_fingerprint"), x, y).toToolOutcome()
+    }
+
+    private suspend fun deviceSwipe(call: OmniRouteToolCall): ToolOutcome {
+        val (host, port, token) = resolveXServerTarget(call.argumentsJson)
+        val tok = token ?: return xServerMissingTokenOutcome()
+        val sx = argument(call.argumentsJson, "start_x")?.toDoubleOrNull()
+            ?: return ToolOutcome("Missing required numeric argument \"start_x\".", isError = true)
+        val sy = argument(call.argumentsJson, "start_y")?.toDoubleOrNull()
+            ?: return ToolOutcome("Missing required numeric argument \"start_y\".", isError = true)
+        val ex = argument(call.argumentsJson, "end_x")?.toDoubleOrNull()
+            ?: return ToolOutcome("Missing required numeric argument \"end_x\".", isError = true)
+        val ey = argument(call.argumentsJson, "end_y")?.toDoubleOrNull()
+            ?: return ToolOutcome("Missing required numeric argument \"end_y\".", isError = true)
+        val duration = argument(call.argumentsJson, "duration_ms")?.toLongOrNull() ?: 320L
+        return xServerClient.swipe(host, port, tok, argument(call.argumentsJson, "tls_fingerprint"), sx, sy, ex, ey, duration).toToolOutcome()
+    }
+
+    private suspend fun deviceType(call: OmniRouteToolCall): ToolOutcome {
+        val (host, port, token) = resolveXServerTarget(call.argumentsJson)
+        val tok = token ?: return xServerMissingTokenOutcome()
+        val text = argument(call.argumentsJson, "text")
+            ?: return ToolOutcome("Missing required argument \"text\".", isError = true)
+        val x = argument(call.argumentsJson, "x")?.toDoubleOrNull()
+        val y = argument(call.argumentsJson, "y")?.toDoubleOrNull()
+        return xServerClient.typeText(host, port, tok, argument(call.argumentsJson, "tls_fingerprint"), text, x, y).toToolOutcome()
+    }
+
+    private suspend fun deviceKey(call: OmniRouteToolCall): ToolOutcome {
+        val (host, port, token) = resolveXServerTarget(call.argumentsJson)
+        val tok = token ?: return xServerMissingTokenOutcome()
+        val action = argument(call.argumentsJson, "action")?.takeIf { it.isNotBlank() }
+            ?: return ToolOutcome("Missing required argument \"action\".", isError = true)
+        return xServerClient.pressKey(host, port, tok, argument(call.argumentsJson, "tls_fingerprint"), action).toToolOutcome()
+    }
+
+    private suspend fun deviceLaunchApp(call: OmniRouteToolCall): ToolOutcome {
+        val (host, port, token) = resolveXServerTarget(call.argumentsJson)
+        val tok = token ?: return xServerMissingTokenOutcome()
+        val pkg = argument(call.argumentsJson, "package_name")?.takeIf { it.isNotBlank() }
+            ?: return ToolOutcome("Missing required argument \"package_name\".", isError = true)
+        return xServerClient.launchApp(host, port, tok, argument(call.argumentsJson, "tls_fingerprint"), pkg).toToolOutcome()
+    }
+
+    private fun skillList(): ToolOutcome {
+        val items = digital.vmstudio.code.core.ai.skills.AgentSkillRegistry.listSkills().map { skill ->
+            buildJsonObject {
+                put("id", skill.id)
+                put("title", skill.title)
+                put("summary", skill.summary)
+                putJsonArray("tools") { skill.tools.forEach { add(it) } }
+            }
+        }
+        val payload = buildJsonObject {
+            putJsonArray("skills") { items.forEach { add(it) } }
+        }.toString()
+        return ToolOutcome(payload, isError = false)
+    }
+
+    private fun skillRead(call: OmniRouteToolCall): ToolOutcome {
+        val id = argument(call.argumentsJson, "skill_id")?.takeIf { it.isNotBlank() }
+            ?: return ToolOutcome("Missing required argument \"skill_id\".", isError = true)
+        val skill = digital.vmstudio.code.core.ai.skills.AgentSkillRegistry.getSkill(id)
+            ?: return ToolOutcome("Unknown skill \"$id\". Call skill_list to see valid skill IDs.", isError = true)
+        return ToolOutcome(
+            "## ${skill.title} (${skill.id})\nTools: ${skill.tools.joinToString(", ")}\n\n${skill.instructions}",
+            isError = false,
+        )
+    }
+
+    private suspend fun browserQaAudit(call: OmniRouteToolCall): ToolOutcome {
+        val url = argument(call.argumentsJson, "url")?.takeIf { it.isNotBlank() }
+            ?: return ToolOutcome("Missing required argument \"url\".", isError = true)
+        return browserQaAuditor.audit(url).toToolOutcome()
+    }
+
+    private suspend fun memoryRead(serverId: String, workingDirectory: String): ToolOutcome {
+        val resolved = resolvePath(workingDirectory, ".xcodes/memory.md")
+        parseGitHubPath(resolved)?.let { (repoFullName, relativePath) ->
+            return when (val res = gitHubRepositoryClient.getFileContent(repoFullName, relativePath)) {
+                is VmResult.Success -> ToolOutcome(res.value, isError = false)
+                is VmResult.Failure -> ToolOutcome("No .xcodes/memory.md found yet in $repoFullName.", isError = false)
+            }
+        }
+        val targetServerId = effectiveServerIdForPath(serverId, resolved)
+        return when (val res = remoteFileSystem.readText(targetServerId, resolved, MAX_READ_BYTES)) {
+            is VmResult.Success -> ToolOutcome(res.value, isError = false)
+            is VmResult.Failure -> ToolOutcome("No .xcodes/memory.md found yet in $workingDirectory.", isError = false)
+        }
+    }
+
+    private suspend fun memoryWrite(
+        call: OmniRouteToolCall,
+        serverId: String,
+        workingDirectory: String,
+    ): ToolOutcome {
+        val note = argument(call.argumentsJson, "note")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return ToolOutcome("Missing required argument \"note\".", isError = true)
+        val category = argument(call.argumentsJson, "category")?.trim()?.takeIf { it.isNotEmpty() } ?: "note"
+        val resolved = resolvePath(workingDirectory, ".xcodes/memory.md")
+        val timestamp = java.time.Instant.now().toString()
+        val entry = "\n- **[$category | $timestamp]** $note\n"
+
+        parseGitHubPath(resolved)?.let { (repoFullName, relativePath) ->
+            val existing = (gitHubRepositoryClient.getFileContent(repoFullName, relativePath) as? VmResult.Success)?.value
+                ?: "# X-Codes Project Memory\n"
+            return when (
+                val res = gitHubRepositoryClient.putFileContent(
+                    repoFullName = repoFullName,
+                    path = relativePath,
+                    content = existing.trimEnd() + "\n" + entry.trimStart(),
+                    commitMessage = "Update .xcodes/memory.md via X-Codes AI",
+                )
+            ) {
+                is VmResult.Success -> ToolOutcome("Saved note to .xcodes/memory.md on GitHub.", isError = false)
+                is VmResult.Failure -> ToolOutcome(res.error.summaryWithReason(), isError = true)
+            }
+        }
+
+        val targetServerId = effectiveServerIdForPath(serverId, resolved)
+        val existing = (remoteFileSystem.readText(targetServerId, resolved, MAX_READ_BYTES) as? VmResult.Success)?.value
+            ?: "# X-Codes Project Memory\n"
+        val updated = existing.trimEnd() + "\n" + entry.trimStart()
+        return when (val res = remoteFileSystem.writeText(targetServerId, resolved, updated)) {
+            is VmResult.Success -> ToolOutcome("Saved note to $resolved.", isError = false)
+            is VmResult.Failure -> ToolOutcome(res.error.summaryWithReason(), isError = true)
         }
     }
 
@@ -2358,6 +2563,19 @@ class OmniRouteAgentLoop @Inject constructor(
         OmniRouteTool.MCP_LIST_TOOLS -> "MCP list tools"
         OmniRouteTool.MCP_RESOURCE_READ -> "MCP read resource ${path ?: "?"}"
         OmniRouteTool.ASK_USER -> "Ask user ${path ?: ""}"
+        OmniRouteTool.DEVICE_SCREEN_TREE -> "Inspect Android UI tree"
+        OmniRouteTool.DEVICE_SCREENSHOT -> "Capture Android screenshot"
+        OmniRouteTool.DEVICE_APPS -> "List installed Android apps"
+        OmniRouteTool.DEVICE_TAP -> "Tap screen (${path ?: "x,y"})"
+        OmniRouteTool.DEVICE_SWIPE -> "Swipe screen"
+        OmniRouteTool.DEVICE_TYPE -> "Type text on device"
+        OmniRouteTool.DEVICE_KEY -> "Press device key"
+        OmniRouteTool.DEVICE_LAUNCH_APP -> "Launch Android app"
+        OmniRouteTool.SKILL_LIST -> "List X-Codes skills"
+        OmniRouteTool.SKILL_READ -> "Load skill playbook"
+        OmniRouteTool.BROWSER_QA_AUDIT -> "Run live Browser QA audit"
+        OmniRouteTool.MEMORY_READ -> "Read project memory (.xcodes/memory.md)"
+        OmniRouteTool.MEMORY_WRITE -> "Save project memory note"
         null -> toolName
     }
     private suspend fun runBuild(
@@ -2617,6 +2835,18 @@ class OmniRouteAgentLoop @Inject constructor(
         }
         if (OmniRouteTool.MCP_CALL in allowedTools) {
             append("Use mcp_list_tools to discover available Model Context Protocol (MCP) tools across connected apps (WordPress, external servers, databases), mcp_call to execute them, and mcp_resource_read to inspect schemas and resources. ")
+        }
+        if (OmniRouteTool.SKILL_LIST in allowedTools) {
+            append("Use skill_list and skill_read to load specialized playbooks (computer-use, browser-qa, github-ci-release, play-store-release, wordpress-growth, project-memory) before complex multi-step workflows. ")
+        }
+        if (OmniRouteTool.DEVICE_SCREEN_TREE in allowedTools) {
+            append("For Android Computer Use via X-Server, always inspect with device_screen_tree or device_screenshot before calling device_tap, device_type, device_swipe, device_key, or device_launch_app. ")
+        }
+        if (OmniRouteTool.BROWSER_QA_AUDIT in allowedTools) {
+            append("Use browser_qa_audit(url) to audit live websites for HTTP status, SEO metadata, form plugins, and Google Tag Manager / Google Ads / GA4 conversion tags. ")
+        }
+        if (OmniRouteTool.MEMORY_READ in allowedTools) {
+            append("Use memory_read and memory_write to persist key architectural decisions and verified fixes in .xcodes/memory.md. ")
         }
         if (OmniRouteTool.EDIT_FILE in allowedTools) {
             append(

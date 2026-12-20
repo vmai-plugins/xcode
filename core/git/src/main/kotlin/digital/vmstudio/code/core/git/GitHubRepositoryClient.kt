@@ -30,6 +30,17 @@ internal const val PAGE_SIZE = 100
 internal const val REPOSITORIES_URL = "https://api.github.com/user/repos?per_page=$PAGE_SIZE&sort=updated"
 internal const val USER_URL = "https://api.github.com/user"
 
+enum class GitHubRepoProjectType(
+    val label: String,
+    val badge: String,
+) {
+    ANDROID_APP("Android App", "APK"),
+    WORDPRESS_PLUGIN("WordPress Plugin", "WP Plugin"),
+    WEB_OR_NODE("Web / Node.js", "Web"),
+    PHP_PROJECT("PHP / Backend", "PHP"),
+    OTHER("Repository", "Repo"),
+}
+
 data class GitHubRepository(
     val id: Long,
     val fullName: String,
@@ -37,6 +48,8 @@ data class GitHubRepository(
     val cloneUrl: String,
     val defaultBranch: String,
     val isPrivate: Boolean,
+    val language: String? = null,
+    val topics: List<String> = emptyList(),
 )
 
 data class GitHubTreeItem(
@@ -325,6 +338,12 @@ class GitHubRepositoryClient @Inject constructor(
         VmResult.Success(
             List(json.length()) { index ->
                 val repo = json.getJSONObject(index)
+                val topicsArr = repo.optJSONArray("topics")
+                val topicsList = if (topicsArr != null) {
+                    List(topicsArr.length()) { t -> topicsArr.optString(t) }.filter { it.isNotBlank() }
+                } else {
+                    emptyList()
+                }
                 GitHubRepository(
                     id = repo.getLong("id"),
                     fullName = repo.getString("full_name"),
@@ -332,6 +351,8 @@ class GitHubRepositoryClient @Inject constructor(
                     cloneUrl = repo.getString("clone_url"),
                     defaultBranch = repo.optString("default_branch").ifBlank { "main" },
                     isPrivate = repo.optBoolean("private"),
+                    language = repo.optString("language").takeIf { it.isNotBlank() && it != "null" },
+                    topics = topicsList,
                 )
             },
         )
@@ -967,6 +988,147 @@ class GitHubRepositoryClient @Inject constructor(
         }
     }
 
+    /**
+     * Inspects the repository root tree and metadata to distinguish Android Apps (APK targets)
+     * from WordPress Plugins, PHP backends, and Web/Node projects.
+     */
+    suspend fun detectRepositoryProjectType(
+        repoFullName: String,
+        ref: String = "HEAD",
+        languageHint: String? = null,
+        topics: List<String> = emptyList(),
+    ): VmResult<GitHubRepoProjectType> {
+        val treeResult = getRepositoryTree(repoFullName, ref = ref, recursive = false)
+        val rootPaths = when (treeResult) {
+            is VmResult.Success -> treeResult.value.map { it.path.lowercase() }.toSet()
+            is VmResult.Failure -> return treeResult
+        }
+
+        val hasGradle = rootPaths.any {
+            it == "gradlew" ||
+                it == "settings.gradle" ||
+                it == "settings.gradle.kts" ||
+                it == "build.gradle" ||
+                it == "build.gradle.kts"
+        }
+        val hasAppModule = rootPaths.contains("app") || rootPaths.contains("android")
+        val hasFlutter = rootPaths.contains("pubspec.yaml") && rootPaths.contains("android")
+        val hasManifest = rootPaths.contains("androidmanifest.xml")
+
+        if (hasGradle || hasFlutter || hasManifest || (hasAppModule && (languageHint.equals("Kotlin", true) || languageHint.equals("Java", true)))) {
+            return VmResult.Success(GitHubRepoProjectType.ANDROID_APP)
+        }
+
+        val hasPhpFiles = rootPaths.any { it.endsWith(".php") }
+        val hasWpMarkers = rootPaths.any {
+            it == "readme.txt" || it == "uninstall.php" || it == "includes" || it == "admin" || it == "languages" || it == "wp-content"
+        }
+        val repoSlugLower = repoFullName.lowercase()
+        val topicMatch = topics.any { it.lowercase().contains("wordpress") || it.lowercase().contains("wp-plugin") }
+        val slugMatch = repoSlugLower.contains("plugin") || repoSlugLower.contains("wp-") || repoSlugLower.contains("wordpress") || repoSlugLower.contains("vmai") || repoSlugLower.contains("x-brain")
+
+        if ((hasPhpFiles && (hasWpMarkers || slugMatch || topicMatch)) || (languageHint.equals("PHP", true) && hasWpMarkers)) {
+            return VmResult.Success(GitHubRepoProjectType.WORDPRESS_PLUGIN)
+        }
+
+        if (hasPhpFiles || rootPaths.contains("composer.json") || languageHint.equals("PHP", true)) {
+            return VmResult.Success(GitHubRepoProjectType.PHP_PROJECT)
+        }
+
+        if (rootPaths.contains("package.json") || rootPaths.contains("index.html") || rootPaths.contains("tsconfig.json")) {
+            return VmResult.Success(GitHubRepoProjectType.WEB_OR_NODE)
+        }
+
+        return VmResult.Success(GitHubRepoProjectType.OTHER)
+    }
+
+    /** Downloads a GitHub Actions artifact zip using authenticated Bearer token. */
+    suspend fun downloadArtifactZip(
+        archiveDownloadUrl: String,
+        destinationZip: File,
+    ): VmResult<File> {
+        val secret = when (val result = readToken()) {
+            is VmResult.Success -> result.value
+            is VmResult.Failure -> return result
+        }
+        return try {
+            val token = secret.useAsString { it.trim() }
+            destinationZip.parentFile?.mkdirs()
+            val request = Request.Builder()
+                .url(archiveDownloadUrl)
+                .header("Authorization", "Bearer $token")
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .build()
+            httpClient.download(request, destinationZip)
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (exception: Exception) {
+            VmResult.Failure(
+                VmError.Network(
+                    summary = "Failed to download GitHub Actions artifact",
+                    reason = exception.message,
+                ),
+            )
+        } finally {
+            secret.wipe()
+        }
+    }
+
+    /** Extracts the first .apk inside a downloaded GitHub Actions artifact zip into [outputDir]. */
+    fun extractApkFromArtifactZip(zipFile: File, outputDir: File): VmResult<File> {
+        if (!zipFile.exists()) {
+            return VmResult.Failure(
+                VmError.FileSystem(
+                    summary = "Downloaded artifact archive not found",
+                    path = zipFile.absolutePath,
+                ),
+            )
+        }
+        outputDir.mkdirs()
+        return try {
+            var extractedApk: File? = null
+            ZipInputStream(FileInputStream(zipFile)).use { zipIn ->
+                var entry = zipIn.nextEntry
+                val buffer = ByteArray(16 * 1024)
+                while (entry != null) {
+                    if (!entry.isDirectory && entry.name.endsWith(".apk", ignoreCase = true)) {
+                        val fileName = entry.name.substringAfterLast('/').substringAfterLast('\\').ifBlank { "app-build.apk" }
+                        val target = safeZipEntryFile(outputDir, fileName)
+                        if (target != null) {
+                            FileOutputStream(target).use { out ->
+                                while (true) {
+                                    val read = zipIn.read(buffer)
+                                    if (read < 0) break
+                                    out.write(buffer, 0, read)
+                                }
+                            }
+                            extractedApk = target
+                            break
+                        }
+                    }
+                    zipIn.closeEntry()
+                    entry = zipIn.nextEntry
+                }
+            }
+            extractedApk?.let { VmResult.Success(it) } ?: VmResult.Failure(
+                VmError.FileSystem(
+                    summary = "No APK file found inside artifact archive",
+                    path = zipFile.absolutePath,
+                    reason = "The downloaded workflow artifact did not contain an .apk file.",
+                ),
+            )
+        } catch (e: Exception) {
+            VmResult.Failure(
+                VmError.FileSystem(
+                    summary = "Failed to extract APK from artifact",
+                    path = zipFile.absolutePath,
+                    reason = e.message,
+                ),
+            )
+        }
+    }
+
     /** Commits a production-ready Android CI/CD workflow YAML to .github/workflows/android.yml. */
     suspend fun createDefaultAndroidWorkflow(repoFullName: String, branch: String = "main"): VmResult<Unit> {
         val workflowYaml = """
@@ -978,6 +1140,15 @@ class GitHubRepositoryClient @Inject constructor(
               pull_request:
                 branches: [ $branch ]
               workflow_dispatch:
+                inputs:
+                  variant:
+                    description: 'Build variant (debug or release)'
+                    required: false
+                    default: 'debug'
+                    type: choice
+                    options:
+                      - debug
+                      - release
 
             jobs:
               build:
@@ -999,15 +1170,20 @@ class GitHubRepositoryClient @Inject constructor(
                   - name: Make gradlew executable
                     run: chmod +x ./gradlew
 
-                  - name: Build Debug APK
-                    run: ./gradlew assembleDebug --no-daemon --stacktrace
+                  - name: Build APK
+                    run: |
+                      if [ "${'$'}{{ github.event.inputs.variant }}" = "release" ]; then
+                        ./gradlew assembleRelease --no-daemon --stacktrace
+                      else
+                        ./gradlew assembleDebug --no-daemon --stacktrace
+                      fi
 
                   - name: Upload Build Artifacts
                     uses: actions/upload-artifact@v4
                     with:
-                      name: app-debug-apk
-                      path: '**/build/outputs/apk/debug/*.apk'
-                      retention-days: 7
+                      name: app-${'$'}{{ github.event.inputs.variant || 'debug' }}-apk
+                      path: '**/build/outputs/apk/**/*.apk'
+                      retention-days: 14
         """.trimIndent()
 
         return putFileContent(
@@ -1015,6 +1191,56 @@ class GitHubRepositoryClient @Inject constructor(
             path = ".github/workflows/android.yml",
             content = workflowYaml,
             commitMessage = "ci: add GitHub Actions Android CI/CD pipeline",
+            branch = branch,
+        )
+    }
+
+    /** Commits a WordPress Plugin CI & ZIP packaging workflow to .github/workflows/wp-plugin-ci.yml. */
+    suspend fun createWordPressPluginWorkflow(repoFullName: String, branch: String = "main"): VmResult<Unit> {
+        val slug = repoFullName.substringAfter('/').ifBlank { "wp-plugin" }
+        val workflowYaml = """
+            name: WordPress Plugin CI & ZIP
+
+            on:
+              push:
+                branches: [ $branch ]
+              workflow_dispatch:
+
+            jobs:
+              lint-and-package:
+                name: PHP Lint & Package ZIP
+                runs-on: ubuntu-latest
+                steps:
+                  - name: Checkout Repository
+                    uses: actions/checkout@v4
+
+                  - name: Setup PHP 8.2
+                    uses: shivammathur/setup-php@v2
+                    with:
+                      php-version: '8.2'
+
+                  - name: PHP Syntax Lint
+                    run: find . -name "*.php" -not -path "./vendor/*" -exec php -l {} +
+
+                  - name: Package Plugin ZIP
+                    run: |
+                      mkdir -p dist/$slug
+                      rsync -av --exclude='.git' --exclude='.github' --exclude='dist' --exclude='node_modules' ./ dist/$slug/
+                      cd dist && zip -r ../$slug.zip $slug
+
+                  - name: Upload Plugin ZIP Artifact
+                    uses: actions/upload-artifact@v4
+                    with:
+                      name: $slug-plugin-zip
+                      path: $slug.zip
+                      retention-days: 14
+        """.trimIndent()
+
+        return putFileContent(
+            repoFullName = repoFullName,
+            path = ".github/workflows/wp-plugin-ci.yml",
+            content = workflowYaml,
+            commitMessage = "ci: add WordPress plugin PHP lint & ZIP build workflow",
             branch = branch,
         )
     }

@@ -5,9 +5,11 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import digital.vmstudio.code.core.common.result.VmResult
+import digital.vmstudio.code.core.git.GitHubArtifact
 import digital.vmstudio.code.core.git.GitHubAuthCoordinator
 import digital.vmstudio.code.core.git.GitHubConnectionDiagnostics
 import digital.vmstudio.code.core.git.GitHubDeviceAuth
+import digital.vmstudio.code.core.git.GitHubRepoProjectType
 import digital.vmstudio.code.core.git.GitHubRepository
 import digital.vmstudio.code.core.git.GitHubRepositoryClient
 import digital.vmstudio.code.core.git.GitHubWorkflow
@@ -15,8 +17,11 @@ import digital.vmstudio.code.core.git.GitHubWorkflowJob
 import digital.vmstudio.code.core.git.GitHubWorkflowRun
 import digital.vmstudio.code.core.project.ProjectRepository
 import digital.vmstudio.code.core.ui.component.openOAuthBrowser
+import digital.vmstudio.code.core.update.ApkInstaller
 import java.io.File
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -59,6 +64,16 @@ data class GitHubSettingsUiState(
     val connectionDiagnostics: GitHubConnectionDiagnostics? = null,
     val isTestingConnection: Boolean = false,
     val connectionTestError: String? = null,
+    val repoTypes: Map<String, GitHubRepoProjectType> = emptyMap(),
+    val selectedRepoType: GitHubRepoProjectType? = null,
+    val isDetectingRepoType: Boolean = false,
+    val selectedBuildVariant: String = "debug",
+    val selectedBranch: String = "main",
+    val artifacts: List<GitHubArtifact> = emptyList(),
+    val downloadingArtifactId: Long? = null,
+    val artifactMessage: String? = null,
+    val jobLogs: Map<Long, String> = emptyMap(),
+    val loadingJobLogId: Long? = null,
 )
 
 @HiltViewModel
@@ -66,6 +81,7 @@ class GitHubSettingsViewModel @Inject constructor(
     private val github: GitHubRepositoryClient,
     private val authCoordinator: GitHubAuthCoordinator,
     private val projectRepository: ProjectRepository,
+    private val apkInstaller: ApkInstaller,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(GitHubSettingsUiState())
@@ -91,39 +107,95 @@ class GitHubSettingsViewModel @Inject constructor(
     }
 
     fun selectRepository(repo: GitHubRepo) {
-        _uiState.update { it.copy(selectedRepo = repo, selectedRunJobs = emptyList(), selectedRunId = null) }
+        _uiState.update {
+            it.copy(
+                selectedRepo = repo,
+                selectedBranch = repo.defaultBranch,
+                selectedRepoType = it.repoTypes[repo.fullName],
+                selectedRunJobs = emptyList(),
+                selectedRunId = null,
+                artifacts = emptyList(),
+                artifactMessage = null,
+                jobLogs = emptyMap(),
+            )
+        }
         loadActionsForRepo(repo.fullName)
     }
 
+    fun setBuildVariant(variant: String) {
+        _uiState.update { it.copy(selectedBuildVariant = variant) }
+    }
+
     fun loadActionsForRepo(repoFullName: String) {
+        val repoMeta = _uiState.value.repositories.firstOrNull { it.fullName == repoFullName }
+            ?: _uiState.value.selectedRepo?.takeIf { it.fullName == repoFullName }
+        val branchRef = repoMeta?.defaultBranch ?: _uiState.value.selectedBranch
+
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoadingActions = true, actionsMessage = null) }
-            val workflowsResult = github.listWorkflows(repoFullName)
-            val runsResult = github.listWorkflowRuns(repoFullName)
-
-            val failures = mutableListOf<String>()
-            val workflows = when (workflowsResult) {
-                is VmResult.Success -> workflowsResult.value
-                is VmResult.Failure -> {
-                    failures += workflowsResult.error.summary
-                    emptyList()
-                }
-            }
-            val runs = when (runsResult) {
-                is VmResult.Success -> runsResult.value
-                is VmResult.Failure -> {
-                    failures += runsResult.error.summary
-                    emptyList()
-                }
-            }
-
             _uiState.update {
                 it.copy(
-                    isLoadingActions = false,
-                    workflows = workflows,
-                    workflowRuns = runs,
-                    actionsMessage = failures.distinct().joinToString(" • ").takeIf { msg -> msg.isNotBlank() },
+                    isLoadingActions = true,
+                    isDetectingRepoType = true,
+                    actionsMessage = null,
+                    selectedBranch = branchRef,
                 )
+            }
+            coroutineScope {
+                val workflowsDeferred = async { github.listWorkflows(repoFullName) }
+                val runsDeferred = async { github.listWorkflowRuns(repoFullName) }
+                val artifactsDeferred = async { github.listWorkflowArtifacts(repoFullName) }
+                val typeDeferred = async {
+                    github.detectRepositoryProjectType(
+                        repoFullName = repoFullName,
+                        ref = branchRef,
+                        languageHint = repoMeta?.language,
+                        topics = repoMeta?.topics.orEmpty(),
+                    )
+                }
+
+                val workflowsResult = workflowsDeferred.await()
+                val runsResult = runsDeferred.await()
+                val artifactsResult = artifactsDeferred.await()
+                val typeResult = typeDeferred.await()
+
+                val failures = mutableListOf<String>()
+                val workflows = when (workflowsResult) {
+                    is VmResult.Success -> workflowsResult.value
+                    is VmResult.Failure -> {
+                        failures += workflowsResult.error.summary
+                        emptyList()
+                    }
+                }
+                val runs = when (runsResult) {
+                    is VmResult.Success -> runsResult.value
+                    is VmResult.Failure -> {
+                        failures += runsResult.error.summary
+                        emptyList()
+                    }
+                }
+                val artifacts = when (artifactsResult) {
+                    is VmResult.Success -> artifactsResult.value
+                    is VmResult.Failure -> emptyList()
+                }
+                val detectedType = (typeResult as? VmResult.Success)?.value
+
+                _uiState.update { current ->
+                    val updatedTypes = if (detectedType != null) {
+                        current.repoTypes + (repoFullName to detectedType)
+                    } else {
+                        current.repoTypes
+                    }
+                    current.copy(
+                        isLoadingActions = false,
+                        isDetectingRepoType = false,
+                        workflows = workflows,
+                        workflowRuns = runs,
+                        artifacts = artifacts,
+                        repoTypes = updatedTypes,
+                        selectedRepoType = detectedType ?: current.selectedRepoType,
+                        actionsMessage = failures.distinct().joinToString(" • ").takeIf { msg -> msg.isNotBlank() },
+                    )
+                }
             }
         }
     }
@@ -131,31 +203,48 @@ class GitHubSettingsViewModel @Inject constructor(
     fun triggerBuild(
         workflowFileName: String? = null,
         repo: String? = null,
-        branch: String = "main",
+        branch: String? = null,
         onTriggered: (Boolean, String) -> Unit = { _, _ -> },
     ) {
-        val targetRepo = repo ?: _uiState.value.selectedRepo?.fullName ?: _uiState.value.repositories.firstOrNull()?.fullName
+        val targetRepoObj = _uiState.value.selectedRepo
+            ?: _uiState.value.repositories.firstOrNull()
+        val targetRepo = repo ?: targetRepoObj?.fullName
         if (targetRepo.isNullOrBlank()) {
             onTriggered(false, "No repository selected. Please choose a repository first.")
             return
         }
+        val effectiveBranch = branch ?: targetRepoObj?.defaultBranch ?: _uiState.value.selectedBranch
         val effectiveWorkflow = workflowFileName?.takeIf { it.isNotBlank() } ?: run {
             val activePaths = _uiState.value.workflows
                 .filter { it.state.equals("active", ignoreCase = true) }
                 .map { it.path.substringAfterLast('/') }
             activePaths.firstOrNull { it.equals("build.yml", ignoreCase = true) }
                 ?: activePaths.firstOrNull { it.equals("android.yml", ignoreCase = true) }
+                ?: activePaths.firstOrNull { it.equals("wp-plugin-ci.yml", ignoreCase = true) }
                 ?: activePaths.firstOrNull { !it.contains("maintenance", ignoreCase = true) }
                 ?: "build.yml"
+        }
+
+        val inputs = if (_uiState.value.selectedRepoType == GitHubRepoProjectType.ANDROID_APP &&
+            (effectiveWorkflow.equals("android.yml", ignoreCase = true) || effectiveWorkflow.equals("build.yml", ignoreCase = true))
+        ) {
+            mapOf("variant" to _uiState.value.selectedBuildVariant)
+        } else {
+            emptyMap()
         }
 
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, error = null) }
             try {
-                when (val result = github.dispatchWorkflow(targetRepo, effectiveWorkflow, branch)) {
+                var result = github.dispatchWorkflow(targetRepo, effectiveWorkflow, effectiveBranch, inputs)
+                // Fallback without inputs if the repo's existing workflow doesn't declare a `variant` input
+                if (result is VmResult.Failure && inputs.isNotEmpty()) {
+                    result = github.dispatchWorkflow(targetRepo, effectiveWorkflow, effectiveBranch, emptyMap())
+                }
+                when (result) {
                     is VmResult.Success -> {
                         _uiState.update { it.copy(isLoading = false) }
-                        onTriggered(true, "Cloud build '$effectiveWorkflow' dispatched to $targetRepo! Checking runs...")
+                        onTriggered(true, "Cloud build '$effectiveWorkflow' dispatched to $targetRepo ($effectiveBranch)!")
                         delay(2500)
                         loadActionsForRepo(targetRepo)
                     }
@@ -190,9 +279,10 @@ class GitHubSettingsViewModel @Inject constructor(
     }
 
     fun createDefaultAndroidWorkflow(repoFullName: String, onResult: (Boolean, String) -> Unit = { _, _ -> }) {
+        val branch = _uiState.value.selectedRepo?.takeIf { it.fullName == repoFullName }?.defaultBranch ?: "main"
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingActions = true) }
-            when (val result = github.createDefaultAndroidWorkflow(repoFullName)) {
+            when (val result = github.createDefaultAndroidWorkflow(repoFullName, branch)) {
                 is VmResult.Success -> {
                     _uiState.update { it.copy(isLoadingActions = false) }
                     onResult(true, "Added .github/workflows/android.yml pipeline to $repoFullName!")
@@ -201,6 +291,101 @@ class GitHubSettingsViewModel @Inject constructor(
                 is VmResult.Failure -> {
                     _uiState.update { it.copy(isLoadingActions = false) }
                     onResult(false, "Failed to create workflow: ${result.error.summary}")
+                }
+            }
+        }
+    }
+
+    fun createWordPressPluginWorkflow(repoFullName: String, onResult: (Boolean, String) -> Unit = { _, _ -> }) {
+        val branch = _uiState.value.selectedRepo?.takeIf { it.fullName == repoFullName }?.defaultBranch ?: "main"
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingActions = true) }
+            when (val result = github.createWordPressPluginWorkflow(repoFullName, branch)) {
+                is VmResult.Success -> {
+                    _uiState.update { it.copy(isLoadingActions = false) }
+                    onResult(true, "Added .github/workflows/wp-plugin-ci.yml to $repoFullName!")
+                    loadActionsForRepo(repoFullName)
+                }
+                is VmResult.Failure -> {
+                    _uiState.update { it.copy(isLoadingActions = false) }
+                    onResult(false, "Failed to create WP plugin workflow: ${result.error.summary}")
+                }
+            }
+        }
+    }
+
+    fun loadJobLogs(repoFullName: String, jobId: Long) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(loadingJobLogId = jobId) }
+            when (val result = github.getWorkflowJobLogs(repoFullName, jobId)) {
+                is VmResult.Success -> {
+                    _uiState.update { current ->
+                        current.copy(
+                            loadingJobLogId = null,
+                            jobLogs = current.jobLogs + (jobId to result.value),
+                        )
+                    }
+                }
+                is VmResult.Failure -> {
+                    _uiState.update { current ->
+                        current.copy(
+                            loadingJobLogId = null,
+                            jobLogs = current.jobLogs + (jobId to "Failed to load logs: ${result.error.summary}"),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun downloadAndInstallArtifact(
+        context: Context,
+        artifact: GitHubArtifact,
+        onResult: (Boolean, String) -> Unit = { _, _ -> },
+    ) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    downloadingArtifactId = artifact.id,
+                    artifactMessage = "Downloading ${artifact.name}...",
+                )
+            }
+            val downloadsDir = File(context.cacheDir, "downloads").apply { mkdirs() }
+            val safeName = artifact.name.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            val zipFile = File(downloadsDir, "${safeName}_${artifact.id}.zip")
+
+            when (val dl = github.downloadArtifactZip(artifact.archiveDownloadUrl, zipFile)) {
+                is VmResult.Failure -> {
+                    val msg = "Download failed: ${dl.error.summary}"
+                    _uiState.update { it.copy(downloadingArtifactId = null, artifactMessage = msg) }
+                    onResult(false, msg)
+                    return@launch
+                }
+                is VmResult.Success -> {
+                    val apkResult = github.extractApkFromArtifactZip(zipFile, downloadsDir)
+                    if (apkResult is VmResult.Success) {
+                        val apkFile = apkResult.value
+                        val installRes = apkInstaller.install(apkFile)
+                        _uiState.update {
+                            it.copy(
+                                downloadingArtifactId = null,
+                                artifactMessage = "Ready: ${apkFile.name}",
+                            )
+                        }
+                        when (installRes) {
+                            is VmResult.Success -> onResult(true, "Opening Android installer for ${apkFile.name}...")
+                            is VmResult.Failure -> onResult(false, installRes.error.summary)
+                        }
+                    } else {
+                        // Non-APK artifact (e.g. WordPress plugin ZIP)
+                        _uiState.update {
+                            it.copy(
+                                downloadingArtifactId = null,
+                                artifactMessage = "Saved archive: ${zipFile.name} (${zipFile.length() / 1024} KB)",
+                            )
+                        }
+                        onResult(true, "Saved ${zipFile.name} to app cache/downloads/")
+                    }
                 }
             }
         }

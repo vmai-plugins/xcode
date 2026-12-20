@@ -153,6 +153,58 @@ enum class OmniRouteTool(val toolName: String, val description: String) {
         "ask_user",
         "Ask the user a question, prompt for setup credentials (e.g. WordPress Application Password, MCP server configuration, API keys), or request explicit user decisions during execution.",
     ),
+    DEVICE_SCREEN_TREE(
+        "device_screen_tree",
+        "Inspect the active Android device UI accessibility tree (interactive elements, text, bounds, centerX/centerY, foregroundPackage) via X-Server Computer Use.",
+    ),
+    DEVICE_SCREENSHOT(
+        "device_screenshot",
+        "Capture a live JPEG screenshot from the connected Android device via X-Server Computer Use (Android 11+).",
+    ),
+    DEVICE_APPS(
+        "device_apps",
+        "List installed launchable Android apps (packageName and label) on the X-Server device.",
+    ),
+    DEVICE_TAP(
+        "device_tap",
+        "Tap at screen coordinates (x, y) on the connected Android device via X-Server Computer Use.",
+    ),
+    DEVICE_SWIPE(
+        "device_swipe",
+        "Swipe from (start_x, start_y) to (end_x, end_y) on the connected Android device via X-Server Computer Use.",
+    ),
+    DEVICE_TYPE(
+        "device_type",
+        "Type text into the focused input field (or tap optional x, y first) on the connected Android device via X-Server.",
+    ),
+    DEVICE_KEY(
+        "device_key",
+        "Perform a global Android navigation key action (back, home, recents, notifications, quick_settings) via X-Server.",
+    ),
+    DEVICE_LAUNCH_APP(
+        "device_launch_app",
+        "Launch an Android app by package_name on the connected X-Server device.",
+    ),
+    SKILL_LIST(
+        "skill_list",
+        "List all available high-quality X-Codes agent skills and playbooks (computer-use, browser-qa, github-ci-release, play-store-release, wordpress-growth, project-memory).",
+    ),
+    SKILL_READ(
+        "skill_read",
+        "Read the full workflow instructions and checklist for a specific X-Codes skill by skill_id.",
+    ),
+    BROWSER_QA_AUDIT(
+        "browser_qa_audit",
+        "Perform a live HTTP, SEO, form-plugin, and Google Tag Manager / Google Ads / GA4 conversion tracking audit on a public URL.",
+    ),
+    MEMORY_READ(
+        "memory_read",
+        "Read persistent project brain notes from .xcodes/memory.md in the current workspace.",
+    ),
+    MEMORY_WRITE(
+        "memory_write",
+        "Append a concise architectural decision, deployment note, or verified fix to .xcodes/memory.md in the current workspace.",
+    ),
     ;
 
     companion object {
@@ -636,6 +688,169 @@ private fun OmniRouteTool.parametersSchema(): JsonObject = when (this) {
         }
         putJsonArray("required") {
             add("question")
+        }
+    }
+
+    OmniRouteTool.DEVICE_SCREEN_TREE,
+    OmniRouteTool.DEVICE_SCREENSHOT,
+    OmniRouteTool.DEVICE_APPS -> buildJsonObject {
+        put("type", "object")
+        putJsonObject("properties") {
+            putJsonObject("host") {
+                put("type", "string")
+                put("description", "Optional X-Server host/IP (defaults to 127.0.0.1 for this phone).")
+            }
+            putJsonObject("port") {
+                put("type", "integer")
+                put("description", "Optional X-Server port (defaults to 19091).")
+            }
+            putJsonObject("token") {
+                put("type", "string")
+                put("description", "X-Server pairing Bearer token.")
+            }
+            putJsonObject("tls_fingerprint") {
+                put("type", "string")
+                put("description", "Optional SHA-256 TLS certificate pin.")
+            }
+        }
+        putJsonArray("required") { }
+    }
+
+    OmniRouteTool.DEVICE_TAP -> buildJsonObject {
+        put("type", "object")
+        putJsonObject("properties") {
+            putJsonObject("x") {
+                put("type", "number")
+                put("description", "Horizontal screen coordinate in pixels.")
+            }
+            putJsonObject("y") {
+                put("type", "number")
+                put("description", "Vertical screen coordinate in pixels.")
+            }
+            putJsonObject("host") { put("type", "string"); put("description", "Optional X-Server host (default 127.0.0.1).") }
+            putJsonObject("port") { put("type", "integer"); put("description", "Optional X-Server port (default 19091).") }
+            putJsonObject("token") { put("type", "string"); put("description", "X-Server pairing Bearer token.") }
+        }
+        putJsonArray("required") {
+            add("x")
+            add("y")
+        }
+    }
+
+    OmniRouteTool.DEVICE_SWIPE -> buildJsonObject {
+        put("type", "object")
+        putJsonObject("properties") {
+            putJsonObject("start_x") { put("type", "number"); put("description", "Start X coordinate.") }
+            putJsonObject("start_y") { put("type", "number"); put("description", "Start Y coordinate.") }
+            putJsonObject("end_x") { put("type", "number"); put("description", "End X coordinate.") }
+            putJsonObject("end_y") { put("type", "number"); put("description", "End Y coordinate.") }
+            putJsonObject("duration_ms") { put("type", "integer"); put("description", "Swipe duration in ms (default 320).") }
+            putJsonObject("host") { put("type", "string"); put("description", "Optional X-Server host (default 127.0.0.1).") }
+            putJsonObject("port") { put("type", "integer"); put("description", "Optional X-Server port (default 19091).") }
+            putJsonObject("token") { put("type", "string"); put("description", "X-Server pairing Bearer token.") }
+        }
+        putJsonArray("required") {
+            add("start_x")
+            add("start_y")
+            add("end_x")
+            add("end_y")
+        }
+    }
+
+    OmniRouteTool.DEVICE_TYPE -> buildJsonObject {
+        put("type", "object")
+        putJsonObject("properties") {
+            putJsonObject("text") { put("type", "string"); put("description", "Text to enter into the input field.") }
+            putJsonObject("x") { put("type", "number"); put("description", "Optional X coordinate to tap before typing.") }
+            putJsonObject("y") { put("type", "number"); put("description", "Optional Y coordinate to tap before typing.") }
+            putJsonObject("host") { put("type", "string"); put("description", "Optional X-Server host (default 127.0.0.1).") }
+            putJsonObject("port") { put("type", "integer"); put("description", "Optional X-Server port (default 19091).") }
+            putJsonObject("token") { put("type", "string"); put("description", "X-Server pairing Bearer token.") }
+        }
+        putJsonArray("required") {
+            add("text")
+        }
+    }
+
+    OmniRouteTool.DEVICE_KEY -> buildJsonObject {
+        put("type", "object")
+        putJsonObject("properties") {
+            putJsonObject("action") {
+                put("type", "string")
+                put("description", "One of: back, home, recents, notifications, quick_settings.")
+            }
+            putJsonObject("host") { put("type", "string"); put("description", "Optional X-Server host (default 127.0.0.1).") }
+            putJsonObject("port") { put("type", "integer"); put("description", "Optional X-Server port (default 19091).") }
+            putJsonObject("token") { put("type", "string"); put("description", "X-Server pairing Bearer token.") }
+        }
+        putJsonArray("required") {
+            add("action")
+        }
+    }
+
+    OmniRouteTool.DEVICE_LAUNCH_APP -> buildJsonObject {
+        put("type", "object")
+        putJsonObject("properties") {
+            putJsonObject("package_name") {
+                put("type", "string")
+                put("description", "Android application package name (e.g. 'com.android.chrome').")
+            }
+            putJsonObject("host") { put("type", "string"); put("description", "Optional X-Server host (default 127.0.0.1).") }
+            putJsonObject("port") { put("type", "integer"); put("description", "Optional X-Server port (default 19091).") }
+            putJsonObject("token") { put("type", "string"); put("description", "X-Server pairing Bearer token.") }
+        }
+        putJsonArray("required") {
+            add("package_name")
+        }
+    }
+
+    OmniRouteTool.SKILL_LIST,
+    OmniRouteTool.MEMORY_READ -> buildJsonObject {
+        put("type", "object")
+        putJsonObject("properties") { }
+        putJsonArray("required") { }
+    }
+
+    OmniRouteTool.SKILL_READ -> buildJsonObject {
+        put("type", "object")
+        putJsonObject("properties") {
+            putJsonObject("skill_id") {
+                put("type", "string")
+                put("description", "Skill ID to load (e.g. 'computer-use', 'browser-qa', 'github-ci-release', 'play-store-release', 'wordpress-growth', 'project-memory').")
+            }
+        }
+        putJsonArray("required") {
+            add("skill_id")
+        }
+    }
+
+    OmniRouteTool.BROWSER_QA_AUDIT -> buildJsonObject {
+        put("type", "object")
+        putJsonObject("properties") {
+            putJsonObject("url") {
+                put("type", "string")
+                put("description", "Public HTTP/HTTPS URL to audit for SEO, forms, and tracking tags.")
+            }
+        }
+        putJsonArray("required") {
+            add("url")
+        }
+    }
+
+    OmniRouteTool.MEMORY_WRITE -> buildJsonObject {
+        put("type", "object")
+        putJsonObject("properties") {
+            putJsonObject("note") {
+                put("type", "string")
+                put("description", "Concise decision, architecture note, or verified fix to append to .xcodes/memory.md.")
+            }
+            putJsonObject("category") {
+                put("type", "string")
+                put("description", "Optional category label (e.g. 'architecture', 'deployment', 'bugfix').")
+            }
+        }
+        putJsonArray("required") {
+            add("note")
         }
     }
 }

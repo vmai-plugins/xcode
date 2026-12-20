@@ -1,0 +1,240 @@
+package digital.vmstudio.code.core.ai.computeruse
+
+import digital.vmstudio.code.core.common.error.VmError
+import digital.vmstudio.code.core.common.result.VmResult
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.security.MessageDigest
+import java.security.cert.X509Certificate
+import java.util.concurrent.TimeUnit
+import javax.inject.Inject
+import javax.inject.Singleton
+import javax.net.ssl.SSLContext
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509TrustManager
+
+/**
+ * Authenticated HTTPS client for X-Server's Computer Use & Device Automation API (port 19091).
+ * Supports optional SHA-256 certificate fingerprint pinning for X-Server's self-signed TLS identity.
+ */
+@Singleton
+class XServerComputerUseClient @Inject constructor() {
+
+    companion object {
+        const val DEFAULT_HOST = "127.0.0.1"
+        const val DEFAULT_PORT = 19091
+        private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+    }
+
+    suspend fun screenInfo(
+        host: String = DEFAULT_HOST,
+        port: Int = DEFAULT_PORT,
+        token: String,
+        tlsFingerprint: String? = null,
+    ): VmResult<String> = get(host, port, "/screen/info", token, tlsFingerprint)
+
+    suspend fun screenTree(
+        host: String = DEFAULT_HOST,
+        port: Int = DEFAULT_PORT,
+        token: String,
+        tlsFingerprint: String? = null,
+    ): VmResult<String> = get(host, port, "/screen/tree", token, tlsFingerprint)
+
+    suspend fun screenshot(
+        host: String = DEFAULT_HOST,
+        port: Int = DEFAULT_PORT,
+        token: String,
+        tlsFingerprint: String? = null,
+    ): VmResult<String> = get(host, port, "/screen/screenshot", token, tlsFingerprint)
+
+    suspend fun listApps(
+        host: String = DEFAULT_HOST,
+        port: Int = DEFAULT_PORT,
+        token: String,
+        tlsFingerprint: String? = null,
+    ): VmResult<String> = get(host, port, "/apps", token, tlsFingerprint)
+
+    suspend fun tap(
+        host: String = DEFAULT_HOST,
+        port: Int = DEFAULT_PORT,
+        token: String,
+        tlsFingerprint: String? = null,
+        x: Double,
+        y: Double,
+    ): VmResult<String> {
+        val body = buildJsonObject {
+            put("x", x)
+            put("y", y)
+        }.toString()
+        return post(host, port, "/input/tap", body, token, tlsFingerprint)
+    }
+
+    suspend fun swipe(
+        host: String = DEFAULT_HOST,
+        port: Int = DEFAULT_PORT,
+        token: String,
+        tlsFingerprint: String? = null,
+        startX: Double,
+        startY: Double,
+        endX: Double,
+        endY: Double,
+        durationMs: Long = 320L,
+    ): VmResult<String> {
+        val body = buildJsonObject {
+            put("startX", startX)
+            put("startY", startY)
+            put("endX", endX)
+            put("endY", endY)
+            put("durationMs", durationMs)
+        }.toString()
+        return post(host, port, "/input/swipe", body, token, tlsFingerprint)
+    }
+
+    suspend fun typeText(
+        host: String = DEFAULT_HOST,
+        port: Int = DEFAULT_PORT,
+        token: String,
+        tlsFingerprint: String? = null,
+        text: String,
+        x: Double? = null,
+        y: Double? = null,
+    ): VmResult<String> {
+        val body = buildJsonObject {
+            put("text", text)
+            if (x != null && y != null) {
+                put("x", x)
+                put("y", y)
+            }
+        }.toString()
+        return post(host, port, "/input/type", body, token, tlsFingerprint)
+    }
+
+    suspend fun pressKey(
+        host: String = DEFAULT_HOST,
+        port: Int = DEFAULT_PORT,
+        token: String,
+        tlsFingerprint: String? = null,
+        action: String,
+    ): VmResult<String> {
+        val body = buildJsonObject {
+            put("action", action)
+        }.toString()
+        return post(host, port, "/input/key", body, token, tlsFingerprint)
+    }
+
+    suspend fun launchApp(
+        host: String = DEFAULT_HOST,
+        port: Int = DEFAULT_PORT,
+        token: String,
+        tlsFingerprint: String? = null,
+        packageName: String,
+    ): VmResult<String> {
+        val body = buildJsonObject {
+            put("packageName", packageName)
+        }.toString()
+        return post(host, port, "/app/launch", body, token, tlsFingerprint)
+    }
+
+    private suspend fun get(
+        host: String,
+        port: Int,
+        path: String,
+        token: String,
+        tlsFingerprint: String?,
+    ): VmResult<String> = execute(
+        host = host,
+        port = port,
+        tlsFingerprint = tlsFingerprint,
+        request = Request.Builder()
+            .url("https://$host:$port$path")
+            .header("Authorization", "Bearer $token")
+            .header("Accept", "application/json")
+            .get()
+            .build(),
+    )
+
+    private suspend fun post(
+        host: String,
+        port: Int,
+        path: String,
+        jsonBody: String,
+        token: String,
+        tlsFingerprint: String?,
+    ): VmResult<String> = execute(
+        host = host,
+        port = port,
+        tlsFingerprint = tlsFingerprint,
+        request = Request.Builder()
+            .url("https://$host:$port$path")
+            .header("Authorization", "Bearer $token")
+            .header("Accept", "application/json")
+            .header("Content-Type", "application/json")
+            .post(jsonBody.toRequestBody(JSON_MEDIA))
+            .build(),
+    )
+
+    private suspend fun execute(
+        host: String,
+        port: Int,
+        tlsFingerprint: String?,
+        request: Request,
+    ): VmResult<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val client = buildClient(tlsFingerprint)
+            client.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    return@runCatching VmResult.Failure(
+                        VmError.Network(
+                            summary = "X-Server ($host:$port) returned HTTP ${response.code}",
+                            reason = body.ifBlank { response.message },
+                        ),
+                    )
+                }
+                VmResult.Success(body)
+            }
+        }.getOrElse { error ->
+            VmResult.Failure(
+                VmError.Network(
+                    summary = "Failed to reach X-Server at $host:$port",
+                    reason = error.message ?: error.javaClass.simpleName,
+                ),
+            )
+        }
+    }
+
+    private fun buildClient(expectedFingerprint: String?): OkHttpClient {
+        val normalizedPin = expectedFingerprint?.trim()?.lowercase()?.replace(":", "")?.takeIf { it.isNotEmpty() }
+        val trustManager = object : X509TrustManager {
+            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
+            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+                val leaf = chain?.firstOrNull()
+                    ?: throw java.security.cert.CertificateException("Empty server certificate chain")
+                if (normalizedPin != null) {
+                    val digest = MessageDigest.getInstance("SHA-256").digest(leaf.encoded)
+                    val actual = digest.joinToString("") { "%02x".format(it) }
+                    if (actual != normalizedPin) {
+                        throw java.security.cert.CertificateException("X-Server TLS fingerprint mismatch")
+                    }
+                }
+            }
+            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+        }
+        val sslContext = SSLContext.getInstance("TLS").apply {
+            init(null, arrayOf<TrustManager>(trustManager), java.security.SecureRandom())
+        }
+        return OkHttpClient.Builder()
+            .sslSocketFactory(sslContext.socketFactory, trustManager)
+            .hostnameVerifier { _, _ -> true }
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .writeTimeout(6, TimeUnit.SECONDS)
+            .build()
+    }
+}
