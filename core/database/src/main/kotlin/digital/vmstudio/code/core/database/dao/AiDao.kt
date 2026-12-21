@@ -19,6 +19,10 @@ interface ConversationDao {
     @Query("SELECT * FROM conversation WHERE isArchived = 0 ORDER BY updatedAtMillis DESC")
     fun observeAll(): Flow<List<ConversationEntity>>
 
+    /** Every conversation including archived ones; used only by cloud backup. */
+    @Query("SELECT * FROM conversation ORDER BY updatedAtMillis DESC")
+    suspend fun snapshotAllConversations(): List<ConversationEntity>
+
     @Query(
         "SELECT * FROM conversation WHERE projectId = :projectId AND isArchived = 0 ORDER BY updatedAtMillis DESC",
     )
@@ -136,6 +140,10 @@ interface ToolExecutionDao {
 
     @Query("SELECT * FROM tool_execution WHERE conversationId = :conversationId ORDER BY startedAtMillis ASC")
     fun observeForConversation(conversationId: String): Flow<List<ToolExecutionEntity>>
+
+    /** Every tool execution across conversations; used only by cloud backup. */
+    @Query("SELECT * FROM tool_execution ORDER BY startedAtMillis ASC")
+    suspend fun snapshotAll(): List<ToolExecutionEntity>
 
     @Query("SELECT * FROM tool_execution WHERE id = :id")
     suspend fun getById(id: String): ToolExecutionEntity?

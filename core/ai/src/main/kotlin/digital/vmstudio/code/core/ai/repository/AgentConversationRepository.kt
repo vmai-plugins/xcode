@@ -128,6 +128,15 @@ interface AgentConversationRepository {
     suspend fun delete(conversationId: String): VmResult<Unit>
 }
 
+/** What changed in a conversation, for cloud-sync subscribers. */
+enum class ChatChange {
+    /** A conversation was created or its content/metadata changed. */
+    UPSERT,
+
+    /** A conversation was deleted; sync must remember the deletion (tombstone). */
+    DELETE,
+}
+
 @Singleton
 class DefaultAgentConversationRepository @Inject constructor(
     private val conversationDao: ConversationDao,
@@ -140,7 +149,18 @@ class DefaultAgentConversationRepository @Inject constructor(
      * Optional cloud sync hook. Set by the app module after Hilt wiring completes
      * to avoid a circular dependency between :core:ai and :core:project.
      */
-    var cloudSyncHook: (suspend (String) -> Unit)? = null
+    var cloudSyncHook: (suspend (String, ChatChange) -> Unit)? = null
+
+    /** Fire-and-forget cloud notification; sync failures must never break local writes. */
+    private suspend fun notifyCloudSync(conversationId: String, change: ChatChange) {
+        try {
+            cloudSyncHook?.invoke(conversationId, change)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (e: Exception) {
+            VmLog.w(LogCategory.AI, "AgentConversationRepository", "Cloud sync notification failed: ${e.message}")
+        }
+    }
 
     private val transcriptCacheLock = Any()
     private val transcriptCache = object : LinkedHashMap<String, Pair<Long, List<StoredEntry>>>(MAX_CACHED_TRANSCRIPTS, 0.75f, true) {
@@ -261,6 +281,7 @@ class DefaultAgentConversationRepository @Inject constructor(
                     updatedAtMillis = now,
                 ),
             )
+            notifyCloudSync(effectiveId, ChatChange.UPSERT)
             effectiveId
         }
     }
@@ -272,14 +293,7 @@ class DefaultAgentConversationRepository @Inject constructor(
         vmCatching(::mapError) {
             invalidateTranscript(conversationId)
             insertMessage(conversationId, MessageRole.USER, prompt)
-            // Auto-sync prompt to cloud backend (fire-and-forget)
-            try {
-                cloudSyncHook?.invoke(conversationId)
-            } catch (c: CancellationException) {
-                throw c
-            } catch (e: Exception) {
-                VmLog.w(LogCategory.AI, "AgentConversationRepository", "Prompt cloud sync failed: ${e.message}")
-            }
+            notifyCloudSync(conversationId, ChatChange.UPSERT)
             Unit
         }
     }
@@ -350,13 +364,7 @@ class DefaultAgentConversationRepository @Inject constructor(
                         conversationDao.updateProviderSession(conversationId, it, now)
                     }
                     // Auto-sync completed turn to cloud backend (fire-and-forget)
-                    try {
-                        cloudSyncHook?.invoke(conversationId)
-                    } catch (c: CancellationException) {
-                        throw c
-                    } catch (e: Exception) {
-                        VmLog.w(LogCategory.AI, "AgentConversationRepository", "Turn completed cloud sync failed: ${e.message}")
-                    }
+                    notifyCloudSync(conversationId, ChatChange.UPSERT)
                 }
 
                 is AgentEvent.Failed -> {
@@ -367,13 +375,7 @@ class DefaultAgentConversationRepository @Inject constructor(
                         status = MessageStatus.FAILED,
                         errorText = event.error.summary,
                     )
-                    try {
-                        cloudSyncHook?.invoke(conversationId)
-                    } catch (c: CancellationException) {
-                        throw c
-                    } catch (e: Exception) {
-                        VmLog.w(LogCategory.AI, "AgentConversationRepository", "Turn failed cloud sync error: ${e.message}")
-                    }
+                    notifyCloudSync(conversationId, ChatChange.UPSERT)
                 }
 
                 // Deltas are display-only. The complete AssistantMessage that follows is
@@ -394,8 +396,9 @@ class DefaultAgentConversationRepository @Inject constructor(
         withContext(ioDispatcher) {
             vmCatching(::mapError) {
                 conversationDao.getById(conversationId)?.let {
-                    conversationDao.upsert(it.copy(title = title))
+                    conversationDao.upsert(it.copy(title = title, updatedAtMillis = System.currentTimeMillis()))
                 }
+                notifyCloudSync(conversationId, ChatChange.UPSERT)
                 Unit
             }
         }
@@ -404,6 +407,7 @@ class DefaultAgentConversationRepository @Inject constructor(
         withContext(ioDispatcher) {
             vmCatching(::mapError) {
                 conversationDao.updateModel(conversationId, modelId, System.currentTimeMillis())
+                notifyCloudSync(conversationId, ChatChange.UPSERT)
                 Unit
             }
         }
@@ -423,6 +427,7 @@ class DefaultAgentConversationRepository @Inject constructor(
                     ),
                 )
             }
+            notifyCloudSync(conversationId, ChatChange.UPSERT)
             Unit
         }
     }
@@ -430,6 +435,9 @@ class DefaultAgentConversationRepository @Inject constructor(
     override suspend fun delete(conversationId: String): VmResult<Unit> =
         withContext(ioDispatcher) {
             invalidateTranscript(conversationId)
+            // Record the tombstone before deleting so the next cloud backup
+            // carries the deletion even if the process dies right after.
+            notifyCloudSync(conversationId, ChatChange.DELETE)
             vmCatching(::mapError) { conversationDao.deleteById(conversationId) }
         }
 

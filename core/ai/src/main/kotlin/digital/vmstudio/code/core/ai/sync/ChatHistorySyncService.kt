@@ -1,15 +1,23 @@
 package digital.vmstudio.code.core.ai.sync
 
+import android.content.Context
+import dagger.hilt.android.qualifiers.ApplicationContext
 import digital.vmstudio.code.core.common.dispatcher.IoDispatcher
 import digital.vmstudio.code.core.common.error.VmError
+import digital.vmstudio.code.core.common.log.LogCategory
+import digital.vmstudio.code.core.common.log.VmLog
 import digital.vmstudio.code.core.common.preferences.UserPreferences
 import digital.vmstudio.code.core.common.preferences.UserPreferencesRepository
 import digital.vmstudio.code.core.common.result.VmResult
 import digital.vmstudio.code.core.database.dao.ConversationDao
+import digital.vmstudio.code.core.database.dao.MessageDao
+import digital.vmstudio.code.core.database.dao.ToolExecutionDao
 import digital.vmstudio.code.core.database.entity.ConversationEntity
 import digital.vmstudio.code.core.database.entity.MessageEntity
 import digital.vmstudio.code.core.database.entity.MessageRole
 import digital.vmstudio.code.core.database.entity.MessageStatus
+import digital.vmstudio.code.core.database.entity.ToolExecutionEntity
+import digital.vmstudio.code.core.database.entity.ToolExecutionStatus
 import digital.vmstudio.code.core.network.http.VmHttpClient
 import digital.vmstudio.code.core.security.store.HubCredentialManager
 import digital.vmstudio.code.core.security.store.SecureCredentialStore
@@ -43,18 +51,35 @@ data class ChatSyncSummary(
     val detail: String,
 )
 
+/** A remote conversation replaces the local copy only when it is strictly newer. */
+internal fun shouldApplyRemoteConversation(localUpdatedAtMillis: Long?, remoteUpdatedAtMillis: Long): Boolean =
+    localUpdatedAtMillis == null || remoteUpdatedAtMillis > localUpdatedAtMillis
+
+/** A tombstone deletes a conversation unless the conversation changed after the deletion. */
+internal fun isDeletedByTombstone(tombstoneDeletedAtMillis: Long?, conversationUpdatedAtMillis: Long): Boolean =
+    tombstoneDeletedAtMillis != null && tombstoneDeletedAtMillis >= conversationUpdatedAtMillis
+
 /**
- * Backs up and restores X-Codes Room chat history (conversations + messages) to:
+ * Backs up and restores the full X-Codes chat history (conversations, messages
+ * with reasoning/errors, tool executions, and deletion tombstones) to:
  * 1. X-Brain Hub REST (`/wp-json/xcodes/v1/chat-history/backup` & `/restore`), which also mirrors to Google Drive on the server.
  * 2. Directly to Google Drive (`X-Codes Backups/xcodes-chat-history-v1.json`) when a Google Drive OAuth token is stored on-device.
+ *
+ * Sync is automatic (ChatGPT/Codex style): [scheduleAutoBackup] runs after every
+ * local mutation, [startAutoSyncObserver] restores on startup/connection, and
+ * every backup first pulls and merges the cloud snapshot so one device never
+ * overwrites another device's newer chats with its stale local copy.
  */
 @Singleton
 class ChatHistorySyncService @Inject constructor(
     private val conversationDao: ConversationDao,
+    private val messageDao: MessageDao,
+    private val toolExecutionDao: ToolExecutionDao,
     private val preferencesRepository: UserPreferencesRepository,
     private val hubCredentialManager: HubCredentialManager,
     private val credentialStore: SecureCredentialStore,
     private val httpClient: VmHttpClient,
+    @ApplicationContext private val context: Context,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
     private val rawClient = OkHttpClient.Builder()
@@ -66,6 +91,8 @@ class ChatHistorySyncService @Inject constructor(
     private val syncScope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private var pendingBackupJob: Job? = null
     @Volatile private var hasAutoRestoredThisSession = false
+
+    private val tombstonePrefs by lazy { context.getSharedPreferences(TOMBSTONE_PREFS, Context.MODE_PRIVATE) }
 
     /**
      * Starts automatic background cloud sync like ChatGPT/Codex:
@@ -88,25 +115,63 @@ class ChatHistorySyncService @Inject constructor(
     }
 
     /**
-     * Schedules a silent, debounced background cloud backup after any chat message or update.
+     * Schedules a silent, debounced background cloud backup after any chat change.
      */
     fun scheduleAutoBackup() {
         pendingBackupJob?.cancel()
         pendingBackupJob = syncScope.launch {
-            delay(2_500L)
+            delay(BACKUP_DEBOUNCE_MILLIS)
             runCatching { backupNow() }
         }
     }
 
+    /** Runs any pending debounced backup immediately (e.g. when the app backgrounds). */
+    fun flushPendingBackup() {
+        if (pendingBackupJob?.isActive != true) return
+        pendingBackupJob?.cancel()
+        pendingBackupJob = syncScope.launch { runCatching { backupNow() } }
+    }
+
+    /**
+     * Remembers that [conversationId] was deleted locally so the deletion is
+     * carried to other devices instead of the chat resurrecting from the cloud.
+     * Called from the repository's cloud-sync hook before the local row goes.
+     */
+    fun recordTombstone(conversationId: String) {
+        if (conversationId.isBlank()) return
+        val tombstones = loadTombstones().toMutableMap()
+        tombstones[conversationId] = System.currentTimeMillis()
+        saveTombstones(tombstones)
+    }
+
     suspend fun backupNow(): VmResult<ChatSyncSummary> = withContext(ioDispatcher) {
-        val conversations = conversationDao.observeAll().first()
+        val prefs = preferencesRepository.preferences.first()
+
+        // Pull-and-merge first: never overwrite the cloud snapshot with a stale
+        // local copy that is missing chats another device has already backed up.
+        val remote = downloadSnapshot(prefs)
+        if (remote.snapshot != null) {
+            runCatching { applySnapshot(remote.snapshot) }
+                .onFailure { VmLog.w(LogCategory.AI, TAG, "Pre-backup merge failed: ${it.message}") }
+        }
+
+        val conversations = conversationDao.snapshotAllConversations()
+        val tombstones = pruneTombstones(loadTombstones())
+        if (conversations.isEmpty() && tombstones.isEmpty()) {
+            // Never overwrite a good cloud backup with an empty local snapshot.
+            return@withContext VmResult.Success(
+                ChatSyncSummary(0, 0, false, false, "No chats to back up yet; cloud snapshot left untouched."),
+            )
+        }
+
         val allMessages = mutableListOf<MessageEntity>()
         for (conv in conversations) {
             allMessages += conversationDao.snapshotMessages(conv.id)
         }
+        val allTools = toolExecutionDao.snapshotAll()
+            .filter { tool -> conversations.any { it.id == tool.conversationId } }
 
-        val snapshotJson = serializeSnapshot(conversations, allMessages).toString()
-        val prefs = preferencesRepository.preferences.first()
+        val snapshotJson = serializeSnapshot(conversations, allMessages, allTools, tombstones).toString()
 
         var xBrainOk = false
         var xBrainErr: String? = null
@@ -177,8 +242,39 @@ class ChatHistorySyncService @Inject constructor(
 
     suspend fun restoreNow(): VmResult<ChatSyncSummary> = withContext(ioDispatcher) {
         val prefs = preferencesRepository.preferences.first()
-        var snapshotObj: JSONObject? = null
-        var sourceLabel = ""
+        val remote = downloadSnapshot(prefs)
+        val snapshot = remote.snapshot ?: return@withContext VmResult.Failure(
+            VmError.Network(
+                summary = "No cloud chat backup found",
+                reason = remote.error ?: "Back up your chats first or connect X-Brain / Google Drive.",
+            ),
+        )
+
+        val restored = applySnapshot(snapshot)
+        VmResult.Success(
+            ChatSyncSummary(
+                conversationsCount = restored.first,
+                messagesCount = restored.second,
+                syncedToXBrain = remote.source == "X-Brain",
+                syncedToGoogleDrive = remote.source == "Google Drive",
+                detail = "Restored ${restored.first} chats (${restored.second} messages) from ${remote.source}.",
+            ),
+        )
+    }
+
+    private data class RemoteSnapshot(
+        val snapshot: JSONObject? = null,
+        val source: String = "",
+        val error: String? = null,
+    )
+
+    /**
+     * Downloads the cloud snapshot from every connected source and returns the
+     * newest one (by `exportedAtMillis`), so a stale X-Brain copy never shadows
+     * a fresher direct Google Drive backup (or vice versa).
+     */
+    private suspend fun downloadSnapshot(prefs: UserPreferences): RemoteSnapshot {
+        val candidates = mutableListOf<Pair<JSONObject, String>>()
         var lastError: String? = null
 
         val hubKey = readHubKey(prefs)
@@ -194,69 +290,62 @@ class ChatHistorySyncService @Inject constructor(
             when (val res = httpClient.execute(req)) {
                 is VmResult.Success -> {
                     val parsed = runCatching { JSONObject(res.value).optJSONObject("snapshot") }.getOrNull()
-                    if (parsed != null) {
-                        snapshotObj = parsed
-                        sourceLabel = "X-Brain"
-                    }
+                    if (parsed != null) candidates += parsed to "X-Brain"
                 }
                 is VmResult.Failure -> lastError = res.error.summary
             }
         }
 
-        if (snapshotObj == null) {
-            val driveToken = readGoogleDriveToken(prefs)
-            if (!driveToken.isNullOrBlank()) {
-                downloadFromGoogleDrive(driveToken).fold(
-                    onSuccess = { jsonText ->
-                        snapshotObj = runCatching { JSONObject(jsonText) }.getOrNull()
-                        if (snapshotObj != null) sourceLabel = "Google Drive"
-                    },
-                    onFailure = { lastError = it.message },
-                )
-            }
+        val driveToken = readGoogleDriveToken(prefs)
+        if (!driveToken.isNullOrBlank()) {
+            downloadFromGoogleDrive(driveToken).fold(
+                onSuccess = { jsonText ->
+                    runCatching { JSONObject(jsonText) }.getOrNull()?.let { candidates += it to "Google Drive" }
+                },
+                onFailure = { lastError = it.message },
+            )
         }
 
-        val snapshot = snapshotObj ?: return@withContext VmResult.Failure(
-            VmError.Network(
-                summary = "No cloud chat backup found",
-                reason = lastError ?: "Back up your chats first or connect X-Brain / Google Drive.",
-            ),
-        )
-
-        val restored = applySnapshot(snapshot)
-        VmResult.Success(
-            ChatSyncSummary(
-                conversationsCount = restored.first,
-                messagesCount = restored.second,
-                syncedToXBrain = sourceLabel == "X-Brain",
-                syncedToGoogleDrive = sourceLabel == "Google Drive",
-                detail = "Restored ${restored.first} chats (${restored.second} messages) from $sourceLabel.",
-            ),
-        )
+        if (candidates.isEmpty()) return RemoteSnapshot(error = lastError)
+        val (snapshot, source) = candidates.maxByOrNull { it.first.optLong("exportedAtMillis", 0L) }!!
+        return RemoteSnapshot(snapshot = snapshot, source = source, error = lastError)
     }
 
-    private suspend fun applySnapshot(snapshot: JSONObject): Pair<Int, Int> {
-        val convArray = snapshot.optJSONArray("conversations") ?: JSONArray()
-        val msgArray = snapshot.optJSONArray("messages") ?: JSONArray()
-        val messagesByConv = mutableMapOf<String, MutableList<MessageEntity>>()
-        for (i in 0 until msgArray.length()) {
-            val m = msgArray.optJSONObject(i) ?: continue
-            val convId = m.optString("conversationId")
-            if (convId.isBlank()) continue
-            val entity = MessageEntity(
-                id = m.optString("id"),
-                conversationId = convId,
-                role = runCatching { MessageRole.valueOf(m.optString("role", "USER")) }.getOrDefault(MessageRole.USER),
-                content = m.optString("content", ""),
-                status = runCatching { MessageStatus.valueOf(m.optString("status", "COMPLETE")) }.getOrDefault(MessageStatus.COMPLETE),
-                sequence = m.optLong("sequence", i.toLong()),
-                createdAtMillis = m.optLong("createdAtMillis", System.currentTimeMillis()),
-            )
-            messagesByConv.getOrPut(convId) { mutableListOf() }.add(entity)
-        }
-
+    /**
+     * Merges a cloud snapshot into Room. Conversations/messages/tools are
+     * upserted by id; a conversation's metadata is replaced only when the cloud
+     * copy is strictly newer (`updatedAtMillis`), tombstones delete local chats
+     * that are not newer than the deletion. One bad row (e.g. a projectId whose
+     * project does not exist on this device) never aborts the whole restore.
+     *
+     * @return (chats inserted or updated, messages inserted or updated)
+     */
+    internal suspend fun applySnapshot(snapshot: JSONObject): Pair<Int, Int> {
         var restoredChats = 0
         var restoredMessages = 0
+
+        // 1) Tombstones: merge, then apply deletions to not-newer local chats.
+        val tombstones = loadTombstones().toMutableMap()
+        val tombArray = snapshot.optJSONArray("tombstones") ?: JSONArray()
+        for (i in 0 until tombArray.length()) {
+            val t = tombArray.optJSONObject(i) ?: continue
+            val id = t.optString("id")
+            if (id.isBlank()) continue
+            val deletedAt = t.optLong("deletedAtMillis", 0L)
+            val known = tombstones[id] ?: 0L
+            if (deletedAt > known) tombstones[id] = deletedAt
+        }
+        for ((id, deletedAt) in tombstones) {
+            val local = conversationDao.getById(id) ?: continue
+            if (isDeletedByTombstone(deletedAt, local.updatedAtMillis)) {
+                conversationDao.deleteById(id)
+            }
+        }
+        saveTombstones(pruneTombstones(tombstones))
+
+        // 2) Conversations.
+        val convArray = snapshot.optJSONArray("conversations") ?: JSONArray()
+        val liveConvIds = mutableSetOf<String>()
         for (i in 0 until convArray.length()) {
             val c = convArray.optJSONObject(i) ?: continue
             val id = c.optString("id")
@@ -276,32 +365,104 @@ class ChatHistorySyncService @Inject constructor(
                 updatedAtMillis = c.optLong("updatedAtMillis", System.currentTimeMillis()),
                 isArchived = c.optBoolean("isArchived", false),
             )
-            val rows = messagesByConv[id].orEmpty()
+            // A deletion newer than this copy wins over the stale cloud row.
+            if (isDeletedByTombstone(tombstones[id], chat.updatedAtMillis)) continue
+
             val existing = conversationDao.getById(id)
-            if (existing == null) {
-                conversationDao.upsert(chat)
-                if (rows.isNotEmpty()) {
-                    conversationDao.insertRestored(rows)
-                }
+            val shouldApply = shouldApplyRemoteConversation(existing?.updatedAtMillis, chat.updatedAtMillis)
+            if (!shouldApply) {
+                liveConvIds += id
+                continue
+            }
+            val applied = runCatching { conversationDao.upsert(chat) }
+                .recoverCatching { conversationDao.upsert(chat.copy(projectId = null)) }
+                .isSuccess
+            if (applied) {
+                liveConvIds += id
                 restoredChats++
-                restoredMessages += rows.size
             } else {
-                val existingMsgIds = conversationDao.snapshotMessages(id).map { it.id }.toSet()
-                val newRows = rows.filter { it.id !in existingMsgIds }
-                if (newRows.isNotEmpty()) {
-                    conversationDao.insertRestored(newRows)
-                    restoredMessages += newRows.size
+                VmLog.w(LogCategory.AI, TAG, "Could not restore conversation $id; skipped")
+            }
+        }
+
+        // 3) Messages (with reasoning / error text / token count / model).
+        val msgArray = snapshot.optJSONArray("messages") ?: JSONArray()
+        val messagesByConv = mutableMapOf<String, MutableList<MessageEntity>>()
+        for (i in 0 until msgArray.length()) {
+            val m = msgArray.optJSONObject(i) ?: continue
+            val convId = m.optString("conversationId")
+            if (convId.isBlank() || convId !in liveConvIds) continue
+            val entity = MessageEntity(
+                id = m.optString("id"),
+                conversationId = convId,
+                role = runCatching { MessageRole.valueOf(m.optString("role", "USER")) }.getOrDefault(MessageRole.USER),
+                content = m.optString("content", ""),
+                reasoning = m.optString("reasoning").takeIf { it.isNotBlank() },
+                status = runCatching { MessageStatus.valueOf(m.optString("status", "COMPLETE")) }.getOrDefault(MessageStatus.COMPLETE),
+                errorText = m.optString("errorText").takeIf { it.isNotBlank() },
+                tokenCount = m.optInt("tokenCount", 0),
+                modelId = m.optString("modelId").takeIf { it.isNotBlank() },
+                sequence = m.optLong("sequence", i.toLong()),
+                createdAtMillis = m.optLong("createdAtMillis", System.currentTimeMillis()),
+            )
+            if (entity.id.isBlank()) continue
+            messagesByConv.getOrPut(convId) { mutableListOf() }.add(entity)
+        }
+        for ((convId, rows) in messagesByConv) {
+            val localById = conversationDao.snapshotMessages(convId).associateBy { it.id }
+            val newRows = rows.filter { it.id !in localById }
+            if (newRows.isNotEmpty()) {
+                conversationDao.insertRestored(newRows)
+                restoredMessages += newRows.size
+            }
+            for (row in rows) {
+                val local = localById[row.id] ?: continue
+                if (local != row) {
+                    messageDao.upsert(row)
+                    restoredMessages++
                 }
             }
         }
+
+        // 4) Tool executions, upserted; a run still marked RUNNING on another
+        // device can never resume here, so it restores as CANCELLED.
+        val toolArray = snapshot.optJSONArray("toolExecutions") ?: JSONArray()
+        for (i in 0 until toolArray.length()) {
+            val t = toolArray.optJSONObject(i) ?: continue
+            val convId = t.optString("conversationId")
+            val toolId = t.optString("id")
+            if (convId.isBlank() || toolId.isBlank() || convId !in liveConvIds) continue
+            val status = runCatching { ToolExecutionStatus.valueOf(t.optString("status", "FAILED")) }
+                .getOrDefault(ToolExecutionStatus.FAILED)
+            val entity = ToolExecutionEntity(
+                id = toolId,
+                conversationId = convId,
+                messageId = t.optString("messageId").takeIf { it.isNotBlank() },
+                taskId = t.optString("taskId").takeIf { it.isNotBlank() },
+                toolName = t.optString("toolName", ""),
+                providerCallId = t.optString("providerCallId").takeIf { it.isNotBlank() },
+                argumentsJson = t.optString("argumentsJson", "{}"),
+                status = if (status == ToolExecutionStatus.RUNNING) ToolExecutionStatus.CANCELLED else status,
+                resultText = t.optString("resultText").takeIf { it.isNotBlank() },
+                errorText = t.optString("errorText").takeIf { it.isNotBlank() },
+                requiresApproval = t.optBoolean("requiresApproval", false),
+                riskLevel = t.optString("riskLevel", "provider-managed"),
+                startedAtMillis = t.optLong("startedAtMillis", 0L),
+                finishedAtMillis = t.optLong("finishedAtMillis", 0L),
+            )
+            runCatching { toolExecutionDao.upsert(entity) }
+        }
+
         return restoredChats to restoredMessages
     }
 
-    private fun serializeSnapshot(
+    internal fun serializeSnapshot(
         conversations: List<ConversationEntity>,
         messages: List<MessageEntity>,
+        toolExecutions: List<ToolExecutionEntity>,
+        tombstones: Map<String, Long>,
     ): JSONObject = JSONObject().apply {
-        put("version", 1)
+        put("version", SNAPSHOT_VERSION)
         put("exportedAtMillis", System.currentTimeMillis())
         put("conversations", JSONArray().apply {
             conversations.forEach { c ->
@@ -329,13 +490,77 @@ class ChatHistorySyncService @Inject constructor(
                     put("conversationId", m.conversationId)
                     put("role", m.role.name)
                     put("content", m.content)
+                    m.reasoning?.let { put("reasoning", it) }
                     put("status", m.status.name)
+                    m.errorText?.let { put("errorText", it) }
+                    put("tokenCount", m.tokenCount)
+                    m.modelId?.let { put("modelId", it) }
                     put("sequence", m.sequence)
                     put("createdAtMillis", m.createdAtMillis)
                 })
             }
         })
+        put("toolExecutions", JSONArray().apply {
+            toolExecutions.forEach { t ->
+                put(JSONObject().apply {
+                    put("id", t.id)
+                    put("conversationId", t.conversationId)
+                    put("messageId", t.messageId ?: "")
+                    put("taskId", t.taskId ?: "")
+                    put("toolName", t.toolName)
+                    put("providerCallId", t.providerCallId ?: "")
+                    put("argumentsJson", t.argumentsJson)
+                    put("status", t.status.name)
+                    put("resultText", t.resultText ?: "")
+                    put("errorText", t.errorText ?: "")
+                    put("requiresApproval", t.requiresApproval)
+                    put("riskLevel", t.riskLevel)
+                    put("startedAtMillis", t.startedAtMillis)
+                    put("finishedAtMillis", t.finishedAtMillis)
+                })
+            }
+        })
+        put("tombstones", JSONArray().apply {
+            tombstones.forEach { (id, deletedAt) ->
+                put(JSONObject().apply {
+                    put("id", id)
+                    put("deletedAtMillis", deletedAt)
+                })
+            }
+        })
     }
+
+    // --- tombstone store (local-only deletion memory) --------------------------
+
+    private fun loadTombstones(): Map<String, Long> {
+        val raw = tombstonePrefs.getString(TOMBSTONE_KEY, null) ?: return emptyMap()
+        val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyMap()
+        val out = mutableMapOf<String, Long>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val id = o.optString("id")
+            if (id.isNotBlank()) out[id] = o.optLong("deletedAtMillis", 0L)
+        }
+        return out
+    }
+
+    private fun saveTombstones(tombstones: Map<String, Long>) {
+        val arr = JSONArray()
+        tombstones.forEach { (id, deletedAt) ->
+            arr.put(JSONObject().apply {
+                put("id", id)
+                put("deletedAtMillis", deletedAt)
+            })
+        }
+        tombstonePrefs.edit().putString(TOMBSTONE_KEY, arr.toString()).apply()
+    }
+
+    private fun pruneTombstones(tombstones: Map<String, Long>): Map<String, Long> {
+        val cutoff = System.currentTimeMillis() - TOMBSTONE_TTL_MILLIS
+        return tombstones.filterValues { it >= cutoff }
+    }
+
+    // --- credentials / endpoints ------------------------------------------------
 
     private suspend fun readHubKey(prefs: UserPreferences): String? {
         return when (val res = hubCredentialManager.read()) {
@@ -367,6 +592,8 @@ class ChatHistorySyncService @Inject constructor(
         val root = withScheme.substringBefore("/wp-admin").substringBefore("/wp-json").removeSuffix("/")
         return "$root/wp-json/xcodes/v1"
     }
+
+    // --- Google Drive (direct, on-device token) ---------------------------------
 
     private fun uploadToGoogleDrive(token: String, content: String): Result<String> = runCatching {
         val query = URLEncoder.encode("name='xcodes-chat-history-v1.json' and trashed=false", "UTF-8")
@@ -432,5 +659,14 @@ class ChatHistorySyncService @Inject constructor(
             if (!resp.isSuccessful) error("Drive download HTTP ${resp.code}")
             body
         }
+    }
+
+    private companion object {
+        const val TAG = "ChatHistorySyncService"
+        const val SNAPSHOT_VERSION = 2
+        const val BACKUP_DEBOUNCE_MILLIS = 2_500L
+        const val TOMBSTONE_PREFS = "chat_sync_tombstones"
+        const val TOMBSTONE_KEY = "deleted_conversations"
+        const val TOMBSTONE_TTL_MILLIS = 90L * 24 * 60 * 60 * 1000
     }
 }

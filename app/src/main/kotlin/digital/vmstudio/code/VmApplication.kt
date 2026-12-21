@@ -34,8 +34,6 @@ class VmApplication : Application() {
 
     @Inject lateinit var conversations: dagger.Lazy<digital.vmstudio.code.core.ai.repository.AgentConversationRepository>
 
-    @Inject lateinit var projectHubClient: dagger.Lazy<digital.vmstudio.code.core.project.VmProjectHubClient>
-
     @Inject lateinit var modelCatalog: dagger.Lazy<OmniRouteModelCatalog>
 
     @Inject lateinit var preferencesRepository: dagger.Lazy<UserPreferencesRepository>
@@ -62,10 +60,21 @@ class VmApplication : Application() {
         applicationScope.launch {
             val cloudSync = chatHistorySyncService.get()
             cloudSync.startAutoSyncObserver()
-            (conversations.get() as? digital.vmstudio.code.core.ai.repository.DefaultAgentConversationRepository)?.cloudSyncHook = { id ->
-                projectHubClient.get().syncChatToServer(id)
+            (conversations.get() as? digital.vmstudio.code.core.ai.repository.DefaultAgentConversationRepository)?.cloudSyncHook = { id, change ->
+                if (change == digital.vmstudio.code.core.ai.repository.ChatChange.DELETE) {
+                    cloudSync.recordTombstone(id)
+                }
                 cloudSync.scheduleAutoBackup()
             }
+            // Flush a pending debounced backup the moment the app backgrounds,
+            // so closing the app right after a reply never loses the backup.
+            androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle.addObserver(
+                object : androidx.lifecycle.DefaultLifecycleObserver {
+                    override fun onStop(owner: androidx.lifecycle.LifecycleOwner) {
+                        cloudSync.flushPendingBackup()
+                    }
+                },
+            )
         }
     }
 

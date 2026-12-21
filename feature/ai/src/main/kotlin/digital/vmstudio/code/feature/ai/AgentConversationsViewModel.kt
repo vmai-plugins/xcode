@@ -46,12 +46,13 @@ data class AgentConversationsUiState(
 @HiltViewModel
 class AgentConversationsViewModel @Inject constructor(
     private val conversations: AgentConversationRepository,
-    private val projectHubClient: digital.vmstudio.code.core.project.VmProjectHubClient,
+    private val chatHistorySyncService: dagger.Lazy<digital.vmstudio.code.core.ai.sync.ChatHistorySyncService>,
     private val userPreferences: digital.vmstudio.code.core.common.preferences.UserPreferencesRepository,
     private val executionCoordinator: AgentExecutionCoordinator,
 ) : ViewModel() {
 
     private val error = MutableStateFlow<VmError?>(null)
+    private val lastHubSyncMillis = java.util.concurrent.atomic.AtomicLong(0L)
 
     init {
         syncWithHubInternal(force = false)
@@ -92,28 +93,27 @@ class AgentConversationsViewModel @Inject constructor(
     }
 
     private fun syncWithHubInternal(force: Boolean) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastHubSyncMillis.get() < SYNC_COOLDOWN_MILLIS) return
         viewModelScope.launch {
-            when (val res = projectHubClient.syncAllChatsFromServer(force = force)) {
-                is VmResult.Failure -> error.value = res.error
-                is VmResult.Success -> Unit
+            // The snapshot restore is also run automatically at app startup;
+            // this covers opening the list after connecting a hub mid-session.
+            // "No cloud backup found" on a fresh account is not an error here.
+            when (val res = chatHistorySyncService.get().restoreNow()) {
+                is VmResult.Failure -> {
+                    if (res.error.summary != "No cloud chat backup found") {
+                        error.value = res.error
+                    }
+                }
+                is VmResult.Success -> lastHubSyncMillis.set(System.currentTimeMillis())
             }
         }
     }
 
     fun delete(id: String) {
         viewModelScope.launch {
-            try {
-                projectHubClient.deleteChatFromServer(id)
-            } catch (c: kotlinx.coroutines.CancellationException) {
-                throw c
-            } catch (e: Exception) {
-                digital.vmstudio.code.core.common.log.VmLog.w(
-                    digital.vmstudio.code.core.common.log.LogCategory.AI,
-                    "AgentConversationsVM",
-                    "Delete chat from server failed",
-                    e,
-                )
-            }
+            // Local delete records a tombstone via the cloud-sync hook, which
+            // propagates the deletion in the next automatic backup.
             when (val result = conversations.delete(id)) {
                 is VmResult.Failure -> error.value = result.error
                 is VmResult.Success -> Unit
@@ -138,5 +138,9 @@ class AgentConversationsViewModel @Inject constructor(
 
     fun dismissError() {
         error.value = null
+    }
+
+    private companion object {
+        const val SYNC_COOLDOWN_MILLIS = 30_000L
     }
 }
