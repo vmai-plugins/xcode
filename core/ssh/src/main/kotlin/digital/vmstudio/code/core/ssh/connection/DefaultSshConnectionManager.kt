@@ -175,6 +175,7 @@ class DefaultSshConnectionManager @Inject constructor(
             val session = withContext(ioDispatcher) {
                 val attemptVerifier = TofuHostKeyVerifier(hostKeyRepository)
                 val attemptClient = buildClient(server, attemptVerifier)
+                configureKeepAlive(attemptClient, server)
                 try {
                     runInterruptible { attemptClient.connect(server.host, server.port) }
                     client = attemptClient
@@ -186,7 +187,6 @@ class DefaultSshConnectionManager @Inject constructor(
                     throw t
                 }
                 authenticate(attemptClient, server)
-                configureKeepAlive(attemptClient, server)
 
                 val info = ServerProbe.probe(attemptClient, server, ioDispatcher)
                 SshSession(

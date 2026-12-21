@@ -3,6 +3,7 @@ package digital.vmstudio.code
 import android.app.Application
 import dagger.hilt.android.HiltAndroidApp
 import digital.vmstudio.code.core.common.dispatcher.ApplicationScope
+import digital.vmstudio.code.core.common.net.NetworkMonitor
 import digital.vmstudio.code.core.common.log.DiagnosticsLogSink
 import digital.vmstudio.code.core.common.log.LogCategory
 import digital.vmstudio.code.core.common.log.LogLevel
@@ -40,6 +41,8 @@ class VmApplication : Application() {
     @Inject lateinit var preferencesRepository: dagger.Lazy<UserPreferencesRepository>
 
     @Inject lateinit var chatHistorySyncService: dagger.Lazy<digital.vmstudio.code.core.ai.sync.ChatHistorySyncService>
+
+    @Inject lateinit var networkMonitor: dagger.Lazy<NetworkMonitor>
 
     @Inject @ApplicationScope lateinit var applicationScope: CoroutineScope
 
@@ -89,7 +92,9 @@ class VmApplication : Application() {
             // Wait a bit after app startup to avoid competing with initial loads
             delay(30_000)
             while (isActive) {
-                modelCatalog.get().syncIfStale()
+                if (networkMonitor.get().isOnlineNow() != false) {
+                    modelCatalog.get().syncIfStale()
+                }
                 // Check again every 15 minutes
                 delay(15 * 60 * 1000)
             }

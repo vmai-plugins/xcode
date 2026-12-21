@@ -10,6 +10,7 @@ import digital.vmstudio.code.core.common.preferences.UserPreferencesRepository
 import digital.vmstudio.code.core.ssh.connection.SshConnectionState
 import digital.vmstudio.code.core.ssh.selection.ServerSelectionResolver
 import digital.vmstudio.code.core.ui.theme.ThemeMode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -73,6 +74,8 @@ class MainViewModel @Inject constructor(
                         connectionManager.session(targetServerId)
                     }
                 }
+            } catch (c: CancellationException) {
+                throw c
             } catch (_: Throwable) {
                 // Background auto-connect failure is non-fatal
             }

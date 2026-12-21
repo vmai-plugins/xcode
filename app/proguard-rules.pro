@@ -27,9 +27,6 @@
 # Never strip the structured error types: their names appear in diagnostics.
 -keep class digital.vmstudio.code.core.common.error.** { *; }
 
-# Allow shrinking without halting on optional dependencies
--dontwarn **
-
 # AndroidX Credentials & Google Identity models
 -keep class androidx.credentials.** { *; }
 -keep class com.google.android.libraries.identity.googleid.** { *; }

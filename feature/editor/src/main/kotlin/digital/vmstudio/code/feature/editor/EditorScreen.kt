@@ -406,18 +406,10 @@ private fun EditorContent(
     onRedo: () -> Unit,
 ) {
     val spacing = VmTheme.spacing
-    val verticalScrollState = rememberScrollState()
-    val horizontalScrollState = rememberScrollState()
-    val text = snapshot.textFieldValue.text
-    val lineCount = remember(text) { text.count { it == '\n' } + 1 }
-    val lineNumbers = remember(lineCount) { (1..lineCount).joinToString("\n") }
     // The size chosen in Settings; mono at a fixed 12sp ignored it.
     val baseStyle = VmTheme.code.editor
     val fontSp = baseStyle.fontSize.value.coerceAtLeast(10f)
-    val editorStyle = baseStyle.copy(
-        platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
-    )
-    val gutterWidth = (lineCount.toString().length * (fontSp * 0.65f) + 20).dp
+    var soraEditor by remember { mutableStateOf<io.github.rosemoe.sora.widget.CodeEditor?>(null) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         saveError?.let { err ->
@@ -433,82 +425,48 @@ private fun EditorContent(
             )
         }
 
-        Row(
+        Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
         ) {
-            // Line number gutter
-            Column(
-                modifier = Modifier
-                    .widthIn(min = gutterWidth)
-                    .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.surfaceContainerLowest)
-                    .verticalScroll(verticalScrollState)
-                    .padding(end = spacing.sm),
-                horizontalAlignment = Alignment.End,
-            ) {
-                // One text block in the editor's own style, so each number sits on
-                // its line at any font size instead of drifting further down.
-                Text(
-                    text = lineNumbers,
-                    softWrap = false,
-                    style = editorStyle.copy(
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                        textAlign = TextAlign.End,
-                    ),
-                    modifier = Modifier.padding(vertical = spacing.xs),
-                )
-            }
+            SoraCodeEditor(
+                textFieldValue = snapshot.textFieldValue,
+                language = snapshot.language,
+                fontSp = fontSp,
+                wordWrap = false,
+                onValueChange = onValueChange,
+                onEditorReady = { soraEditor = it },
+                modifier = Modifier.fillMaxSize(),
+            )
 
-            // Editor
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxSize(),
-            ) {
-                val colorScheme = editorColorScheme()
-                val highlighter = SyntaxHighlighters.forLanguage(snapshot.language)
-                val highlight = remember(highlighter, colorScheme) {
-                    SyntaxHighlightTransformation(highlighter, colorScheme)
-                }
-
-                BasicTextField(
-                    value = snapshot.textFieldValue,
-                    onValueChange = onValueChange,
-                    textStyle = editorStyle.copy(color = colorScheme.plain),
-                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                    visualTransformation = highlight,
+            if (isSaving) {
+                CircularProgressIndicator(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(verticalScrollState)
-                        .horizontalScroll(horizontalScrollState)
-                        .padding(horizontal = spacing.sm, vertical = spacing.xs),
+                        .align(Alignment.TopEnd)
+                        .padding(spacing.sm),
                 )
-
-                if (isSaving) {
-                    CircularProgressIndicator(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(spacing.sm),
-                    )
-                }
             }
         }
 
         DeveloperSymbolBar(
             onInsert = { symbol, cursorOffset ->
-                val current = snapshot.textFieldValue
-                val text = current.text
-                val selection = current.selection
-                val newText = text.replaceRange(selection.min, selection.max, symbol)
-                val newCursor = (selection.min + cursorOffset).coerceIn(0, newText.length)
-                onValueChange(
-                    current.copy(
-                        text = newText,
-                        selection = androidx.compose.ui.text.TextRange(newCursor),
-                    ),
-                )
+                val activeEditor = soraEditor
+                if (activeEditor != null) {
+                    activeEditor.insertText(symbol, cursorOffset)
+                } else {
+                    val current = snapshot.textFieldValue
+                    val text = current.text
+                    val selection = current.selection
+                    val newText = text.replaceRange(selection.min, selection.max, symbol)
+                    val newCursor = (selection.min + cursorOffset).coerceIn(0, newText.length)
+                    onValueChange(
+                        current.copy(
+                            text = newText,
+                            selection = androidx.compose.ui.text.TextRange(newCursor),
+                        ),
+                    )
+                }
             },
             onUndo = onUndo,
             onRedo = onRedo,
@@ -560,7 +518,7 @@ private class SyntaxHighlightTransformation(
 private const val MAX_HIGHLIGHT_CHARS = 60_000
 
 @Composable
-private fun editorColorScheme(): ColorScheme {
+internal fun editorColorScheme(): ColorScheme {
     val colors = MaterialTheme.colorScheme
     val vmColors = VmTheme.colors
     return ColorScheme(

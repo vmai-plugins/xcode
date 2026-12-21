@@ -13,4 +13,5 @@ dependencies {
     implementation(projects.core.git)
     implementation(projects.core.database)
     implementation(libs.androidx.activity.compose)
+    implementation(libs.sora.editor)
 }

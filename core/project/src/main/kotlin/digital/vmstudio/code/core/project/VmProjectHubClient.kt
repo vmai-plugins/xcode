@@ -228,10 +228,8 @@ class VmProjectHubClient @Inject constructor(
         } else {
             getEffectiveHubBaseUrl()
         }
-        val encKey = java.net.URLEncoder.encode(trimmed, "UTF-8")
-        val sep = if (baseUrl.contains("?")) "&" else "?"
         val request = Request.Builder()
-            .url("$baseUrl/projects${sep}key=$encKey")
+            .url("$baseUrl/projects")
             .header("X-VMPJ-Key", trimmed)
             .header("X-Hub-Key", trimmed)
             .header("Authorization", "Bearer $trimmed")
@@ -355,12 +353,8 @@ class VmProjectHubClient @Inject constructor(
             ?: return@withContext VmResult.Failure(VmError.Authentication("Device is not paired with VM Project Hub. Enter your Hub Pairing Key in Connectors."))
 
         val baseUrl = getEffectiveHubBaseUrl()
-        val encKey = java.net.URLEncoder.encode(hubKey, "UTF-8")
-        val sep = if (baseUrl.contains("?")) "&" else "?"
-        val authenticatedUrl = "$baseUrl/projects${sep}key=$encKey"
-
         val request = Request.Builder()
-            .url(authenticatedUrl)
+            .url("$baseUrl/projects")
             .header("X-VMPJ-Key", hubKey)
             .header("Authorization", "Bearer $hubKey")
             .header("Accept", "application/json")
@@ -383,12 +377,8 @@ class VmProjectHubClient @Inject constructor(
                 .orEmpty()
 
         val baseUrl = getEffectiveHubBaseUrl()
-        val encKey = java.net.URLEncoder.encode(hubKey, "UTF-8")
-        val sep = if (baseUrl.contains("?")) "&" else "?"
-        val authenticatedUrl = "$baseUrl/tasks${sep}key=$encKey"
-
         val request = Request.Builder()
-            .url(authenticatedUrl)
+            .url("$baseUrl/tasks")
             .header("X-VMPJ-Key", hubKey)
             .header("Authorization", "Bearer $hubKey")
             .header("Accept", "application/json")
@@ -406,12 +396,8 @@ class VmProjectHubClient @Inject constructor(
             ?: return@withContext VmResult.Failure(VmError.Authentication("Device is not paired with VM Project Hub. Enter your Hub Pairing Key in Connectors."))
 
         val baseUrl = getEffectiveHubBaseUrl()
-        val encKey = java.net.URLEncoder.encode(hubKey, "UTF-8")
-        val sep = if (baseUrl.contains("?")) "&" else "?"
-        val authenticatedUrl = "$baseUrl/credentials${sep}key=$encKey"
-
         val request = Request.Builder()
-            .url(authenticatedUrl)
+            .url("$baseUrl/credentials")
             .header("X-VMPJ-Key", hubKey)
             .header("Authorization", "Bearer $hubKey")
             .header("Accept", "application/json")
