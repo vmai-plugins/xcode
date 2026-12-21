@@ -587,7 +587,16 @@ fun AgentChatScreen(
                             },
                             onOpenConnectors = onOpenConnectors,
                             clusterNodes = state.clusterNodes,
-                            onRefreshCluster = viewModel::refreshClusterNodes,
+                            clusterReachability = state.clusterReachability,
+                            isRefreshingCluster = state.isRefreshingCluster,
+                            activeServerId = state.serverId,
+                            canSwitchNode = !state.isRunning,
+                            onRefreshCluster = { viewModel.refreshClusterNodes(liveProbe = true) },
+                            onSelectClusterNode = { nodeId ->
+                                if (nodeId != state.serverId) {
+                                    viewModel.selectServerFolder(nodeId, state.workingDirectory)
+                                }
+                            },
                             activeServer = activeServer,
                         )
                     }

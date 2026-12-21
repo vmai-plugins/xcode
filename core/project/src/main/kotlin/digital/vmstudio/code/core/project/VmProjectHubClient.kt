@@ -151,9 +151,24 @@ data class ClusterNode(
     val ollamaReady: Boolean,
     val latencyMs: Long,
     val lastSeen: Long,
+    val host: String = "",
+    val port: Int = 22,
+    val localIp: String = "",
+    val localPort: Int = 22,
+    val user: String = "",
+    val models: List<String> = emptyList(),
 ) {
     val isOnline: Boolean get() = status.equals("online", ignoreCase = true)
+    val isStandby: Boolean get() = status.equals("standby", ignoreCase = true)
+    val primaryAddress: String
+        get() = localIp.ifBlank { ip }.ifBlank { tailscaleIp }.ifBlank { host }
 }
+
+data class NodePhoneReachability(
+    val routeLabel: String,
+    val latencyMs: Long,
+    val reachable: Boolean,
+)
 
 @Singleton
 class VmProjectHubClient @Inject constructor(
@@ -998,11 +1013,12 @@ class VmProjectHubClient @Inject constructor(
         }
     }
 
-    suspend fun fetchClusterNodes(): VmResult<List<ClusterNode>> = withContext(ioDispatcher) {
+    suspend fun fetchClusterNodes(liveProbe: Boolean = false): VmResult<List<ClusterNode>> = withContext(ioDispatcher) {
         val hubKey = getEffectiveHubKey() ?: return@withContext VmResult.Failure(VmError.Authentication("Device is not paired with VM Project Hub. Enter your Hub Pairing Key in Connectors."))
         val baseUrl = getEffectiveHubBaseUrl().replace("/xcodes/v1", "/vmpj/v1")
+        val url = if (liveProbe) "$baseUrl/cluster/nodes?probe=1" else "$baseUrl/cluster/nodes"
         val request = Request.Builder()
-            .url("$baseUrl/cluster/nodes")
+            .url(url)
             .header("X-VMPJ-Key", hubKey)
             .header("Accept", "application/json")
             .get()
@@ -1016,17 +1032,27 @@ class VmProjectHubClient @Inject constructor(
                     val nodesArray = root?.get("nodes") as? JsonArray ?: JsonArray(emptyList())
                     val nodes = nodesArray.mapNotNull { el ->
                         val obj = el as? JsonObject ?: return@mapNotNull null
+                        val localIp = obj.str("local_ip").orEmpty().ifBlank { obj.str("ip").orEmpty() }
+                        val modelsList = (obj["models"] as? JsonArray)
+                            ?.mapNotNull { (it as? JsonPrimitive)?.content?.takeIf { s -> s.isNotBlank() } }
+                            .orEmpty()
                         ClusterNode(
                             id = obj.str("id").orEmpty(),
                             name = obj.str("name").orEmpty(),
                             specs = obj.str("specs").orEmpty(),
-                            ip = obj.str("ip").orEmpty(),
+                            ip = localIp,
                             tailscaleIp = obj.str("tailscale_ip").orEmpty(),
                             role = obj.str("role").orEmpty(),
                             status = obj.str("status").orEmpty().ifBlank { "offline" },
                             ollamaReady = (obj["ollama_ready"] as? JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: false,
                             latencyMs = obj.long("latency_ms") ?: 0L,
                             lastSeen = obj.long("last_seen") ?: 0L,
+                            host = obj.str("host").orEmpty(),
+                            port = obj.long("port")?.toInt() ?: 22,
+                            localIp = localIp,
+                            localPort = obj.long("local_port")?.toInt() ?: 22,
+                            user = obj.str("user").orEmpty(),
+                            models = modelsList,
                         )
                     }
                     VmResult.Success(nodes)
@@ -1034,6 +1060,42 @@ class VmProjectHubClient @Inject constructor(
             }
         }
     }
+
+    suspend fun probeClusterReachability(nodes: List<ClusterNode>): Map<String, NodePhoneReachability> =
+        withContext(ioDispatcher) {
+            nodes.associate { node ->
+                val candidates = buildList {
+                    if (node.localIp.isNotBlank() && !node.id.contains("vps")) {
+                        add("LAN" to (node.localIp to node.localPort.coerceAtLeast(1)))
+                    }
+                    if (node.tailscaleIp.isNotBlank()) {
+                        add("Tailscale" to (node.tailscaleIp to node.localPort.coerceAtLeast(1)))
+                    }
+                    if (node.host.isNotBlank()) {
+                        add("Tunnel" to (node.host to node.port.coerceAtLeast(1)))
+                    } else if (node.localIp.isNotBlank()) {
+                        add("Direct" to (node.localIp to node.localPort.coerceAtLeast(1)))
+                    }
+                }
+                var best: NodePhoneReachability? = null
+                for ((label, target) in candidates) {
+                    val (targetHost, targetPort) = target
+                    val start = System.currentTimeMillis()
+                    val ok = runCatching {
+                        java.net.Socket().use { socket ->
+                            socket.connect(java.net.InetSocketAddress(targetHost, targetPort), 700)
+                        }
+                        true
+                    }.getOrDefault(false)
+                    if (ok) {
+                        val ms = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+                        best = NodePhoneReachability(routeLabel = label, latencyMs = ms, reachable = true)
+                        break
+                    }
+                }
+                node.id to (best ?: NodePhoneReachability(routeLabel = "Unreachable", latencyMs = 0L, reachable = false))
+            }
+        }
 
     suspend fun syncFleetToLocalRepositories(
         cachedNodes: List<ClusterNode>? = null,
@@ -1062,15 +1124,19 @@ class VmProjectHubClient @Inject constructor(
         for (node in effectiveNodes) {
             if (node.id.isBlank() || node.id == "unknown") continue
             val existing = existingServers[node.id]
-            val resolvedHost = node.ip.ifBlank { node.tailscaleIp }
+            val resolvedHost = node.host.ifBlank { node.localIp.ifBlank { node.ip }.ifBlank { node.tailscaleIp } }
             if (resolvedHost.isBlank()) continue
+
+            val resolvedPort = existing?.port?.toString() ?: node.port.takeIf { it > 0 }?.toString() ?: "22"
+            val resolvedUser = existing?.username?.ifBlank { node.user.ifBlank { "tripc" } }
+                ?: node.user.ifBlank { if (node.id.contains("vps")) "root" else "tripc" }
 
             val draft = ServerDraft(
                 id = existing?.id ?: node.id,
                 name = existing?.name ?: node.name,
                 host = resolvedHost,
-                port = existing?.port?.toString() ?: "22",
-                username = existing?.username?.ifBlank { "tripc" } ?: if (node.id.contains("vps")) "root" else "tripc",
+                port = resolvedPort,
+                username = resolvedUser,
                 authMethod = SshAuthMethod.PRIVATE_KEY,
                 retainExistingSecret = existing != null,
             )

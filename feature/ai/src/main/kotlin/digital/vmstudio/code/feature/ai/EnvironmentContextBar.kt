@@ -46,7 +46,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import digital.vmstudio.code.core.common.format.PhoneVpsConfig
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import digital.vmstudio.code.core.project.ClusterNode
+import digital.vmstudio.code.core.project.NodePhoneReachability
 import digital.vmstudio.code.core.sftp.fs.RemoteFileSystem
 import digital.vmstudio.code.core.ui.theme.VmTheme
 
@@ -89,10 +93,15 @@ fun EnvironmentContextBar(
     serverName: String?,
     githubRepoName: String?,
     clusterNodes: List<ClusterNode> = emptyList(),
+    clusterReachability: Map<String, NodePhoneReachability> = emptyMap(),
+    isRefreshingCluster: Boolean = false,
+    activeServerId: String? = null,
+    canSwitchNode: Boolean = true,
     onOpenProjectPicker: () -> Unit,
     onOpenServerPicker: () -> Unit,
     onOpenConnectors: () -> Unit = {},
     onRefreshCluster: () -> Unit = {},
+    onSelectClusterNode: (String) -> Unit = {},
     activeServer: ChatServerOption? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -102,8 +111,16 @@ fun EnvironmentContextBar(
     if (showClusterDialog) {
         ClusterInfoDialog(
             nodes = clusterNodes,
+            reachability = clusterReachability,
+            isRefreshing = isRefreshingCluster,
+            activeServerId = activeServerId,
+            canSwitchNode = canSwitchNode,
             onDismiss = { showClusterDialog = false },
             onRefresh = onRefreshCluster,
+            onSelectNode = { nodeId ->
+                onSelectClusterNode(nodeId)
+                showClusterDialog = false
+            },
         )
     }
 
@@ -158,14 +175,28 @@ fun EnvironmentContextBar(
                 onClick = onOpenProjectPicker,
             )
 
-            // Optional Pill 3: Live Compute Nodes (shown only when real telemetry nodes are online)
-            val onlineNode = clusterNodes.firstOrNull { it.isOnline }
-            if (onlineNode != null) {
+            // Optional Pill 3: Live Compute Nodes
+            if (clusterNodes.isNotEmpty()) {
+                val onlineNodes = clusterNodes.filter { it.isOnline }
+                val standbyCount = clusterNodes.count { it.isStandby }
+                val bestOnline = onlineNodes.firstOrNull()
+                val (nodeLabel, nodeColor) = when {
+                    bestOnline != null -> {
+                        val base = bestOnline.name.substringBefore(" (")
+                        val countPrefix = if (onlineNodes.size > 1) "${onlineNodes.size} Online · " else ""
+                        val reach = clusterReachability[bestOnline.id]
+                        val ms = reach?.takeIf { it.reachable }?.latencyMs ?: bestOnline.latencyMs
+                        val msSuffix = if (ms > 0) " · ${ms}ms" else ""
+                        "$countPrefix$base$msSuffix" to Color(0xFF10B981)
+                    }
+                    standbyCount > 0 -> "$standbyCount Standby" to Color(0xFFF59E0B)
+                    else -> "${clusterNodes.size} Nodes (Offline)" to Color(0xFF94A3B8)
+                }
                 ContextPill(
                     icon = Icons.Default.AutoAwesome,
-                    label = "${onlineNode.name.substringBefore(" (")} · ${onlineNode.latencyMs}ms",
+                    label = nodeLabel,
                     tag = "NODE",
-                    accentColor = Color(0xFF10B981),
+                    accentColor = nodeColor,
                     onClick = { showClusterDialog = true },
                 )
             }
@@ -176,26 +207,49 @@ fun EnvironmentContextBar(
 @Composable
 private fun ClusterInfoDialog(
     nodes: List<ClusterNode>,
+    reachability: Map<String, NodePhoneReachability>,
+    isRefreshing: Boolean,
+    activeServerId: String?,
+    canSwitchNode: Boolean,
     onDismiss: () -> Unit,
     onRefresh: () -> Unit,
+    onSelectNode: (String) -> Unit,
 ) {
+    val onlineCount = nodes.count { it.isOnline }
+    val standbyCount = nodes.count { it.isStandby }
+    val offlineCount = (nodes.size - onlineCount - standbyCount).coerceAtLeast(0)
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Default.AutoAwesome,
-                    contentDescription = null,
-                    tint = Color(0xFF10B981),
-                )
-                Text("Connected Compute Nodes")
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.AutoAwesome,
+                        contentDescription = null,
+                        tint = Color(0xFF10B981),
+                    )
+                    Text("Connected Compute Nodes")
+                }
+                if (nodes.isNotEmpty()) {
+                    Text(
+                        text = "$onlineCount online · $standbyCount standby · $offlineCount offline",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 380.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 if (nodes.isEmpty()) {
                     Text(
                         "No live telemetry nodes detected. Local Phone storage and your configured SSH servers remain ready.",
@@ -205,26 +259,38 @@ private fun ClusterInfoDialog(
                 } else {
                     nodes.forEach { node ->
                         NodeRow(
-                            name = node.name,
-                            specs = "${node.specs} · ${node.ip}${if (node.latencyMs > 0) " (${node.latencyMs}ms)" else ""}",
-                            status = node.status,
-                            statusLabel = if (node.isOnline) "Online" else "Offline",
+                            node = node,
+                            reachability = reachability[node.id],
+                            isActiveTarget = node.id == activeServerId,
+                            canSwitchNode = canSwitchNode,
+                            onSelect = { onSelectNode(node.id) },
                         )
                     }
                 }
             }
         },
         confirmButton = {
-            TextButton(onClick = {
-                onRefresh()
-                onDismiss()
-            }) {
+            TextButton(
+                onClick = onRefresh,
+                enabled = !isRefreshing,
+            ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Icon(imageVector = Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Text("Refresh")
+                    if (isRefreshing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    Text(if (isRefreshing) "Probing..." else "Refresh")
                 }
             }
         },
@@ -238,56 +304,163 @@ private fun ClusterInfoDialog(
 
 @Composable
 private fun NodeRow(
-    name: String,
-    specs: String,
-    status: String,
-    statusLabel: String,
+    node: ClusterNode,
+    reachability: NodePhoneReachability?,
+    isActiveTarget: Boolean,
+    canSwitchNode: Boolean,
+    onSelect: () -> Unit,
 ) {
-    val isOnline = status.equals("online", ignoreCase = true)
-    val dotColor = if (isOnline) Color(0xFF10B981) else Color(0xFF94A3B8)
+    val (dotColor, statusLabel) = when {
+        node.isOnline -> Color(0xFF10B981) to "Online"
+        node.isStandby -> Color(0xFFF59E0B) to "Standby"
+        else -> Color(0xFF94A3B8) to "Offline"
+    }
+
+    val endpointParts = buildList {
+        if (node.specs.isNotBlank()) add(node.specs)
+        val addr = node.primaryAddress
+        if (addr.isNotBlank()) add(addr)
+        if (node.latencyMs > 0 && node.isOnline) add("Hub ${node.latencyMs}ms")
+    }
+    val seenText = formatRelativeLastSeen(node.lastSeen)
 
     Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.6f),
+        shape = RoundedCornerShape(10.dp),
+        color = if (isActiveTarget) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.6f)
+        },
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(dotColor),
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Column(modifier = Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(dotColor),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = name,
+                    text = node.name,
                     style = MaterialTheme.typography.bodySmall,
                     fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
                 )
+                Spacer(modifier = Modifier.width(6.dp))
+                Surface(
+                    shape = RoundedCornerShape(4.dp),
+                    color = dotColor.copy(alpha = 0.15f),
+                ) {
+                    Text(
+                        text = statusLabel,
+                        color = dotColor,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
+
+            if (node.role.isNotBlank()) {
                 Text(
-                    text = specs,
+                    text = node.role,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Spacer(modifier = Modifier.width(6.dp))
-            Surface(
-                shape = RoundedCornerShape(4.dp),
-                color = dotColor.copy(alpha = 0.15f),
-            ) {
+
+            if (endpointParts.isNotEmpty()) {
                 Text(
-                    text = statusLabel,
-                    color = dotColor,
+                    text = endpointParts.joinToString(" · "),
                     style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val phoneLabel = when {
+                        reachability == null -> "Seen $seenText"
+                        reachability.reachable -> "Phone→${reachability.routeLabel} ${reachability.latencyMs}ms"
+                        else -> "Seen $seenText · Phone unreachable"
+                    }
+                    val phoneColor = if (reachability?.reachable == true) {
+                        Color(0xFF10B981)
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    Text(
+                        text = phoneLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = phoneColor,
+                    )
+
+                    if (node.ollamaReady) {
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = Color(0xFF6366F1).copy(alpha = 0.15f),
+                        ) {
+                            Text(
+                                text = if (node.models.isNotEmpty()) "Ollama (${node.models.size})" else "Ollama",
+                                color = Color(0xFF6366F1),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
+                }
+
+                if (isActiveTarget) {
+                    Surface(
+                        shape = RoundedCornerShape(4.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
+                    ) {
+                        Text(
+                            text = "Active",
+                            color = MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                } else if (canSwitchNode && (node.isOnline || reachability?.reachable == true)) {
+                    Text(
+                        text = "Use Target",
+                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .clickable(onClick = onSelect)
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
         }
+    }
+}
+
+private fun formatRelativeLastSeen(lastSeenEpochSec: Long): String {
+    if (lastSeenEpochSec <= 0L) return "never"
+    val diffSec = (System.currentTimeMillis() / 1000L - lastSeenEpochSec).coerceAtLeast(0L)
+    return when {
+        diffSec < 60L -> "just now"
+        diffSec < 3600L -> "${diffSec / 60L}m ago"
+        diffSec < 86400L -> "${diffSec / 3600L}h ago"
+        else -> "${diffSec / 86400L}d ago"
     }
 }
 

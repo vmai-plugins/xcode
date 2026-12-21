@@ -119,6 +119,8 @@ data class AgentChatUiState(
     val availableServers: List<ChatServerOption> = emptyList(),
     val queuedMessages: List<QueuedMessage> = emptyList(),
     val clusterNodes: List<digital.vmstudio.code.core.project.ClusterNode> = emptyList(),
+    val clusterReachability: Map<String, digital.vmstudio.code.core.project.NodePhoneReachability> = emptyMap(),
+    val isRefreshingCluster: Boolean = false,
     val githubFileTree: List<GitHubTreeItem> = emptyList(),
     val isLoadingGithubFileTree: Boolean = false,
     val squadPreset: digital.vmstudio.code.core.ai.model.AgentSquadPreset = digital.vmstudio.code.core.ai.model.AgentSquadPreset.FULL_STACK,
