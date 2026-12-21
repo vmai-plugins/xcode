@@ -704,7 +704,7 @@ object CommandSafety {
         rule(
             id = "output-redirect-truncate",
             risk = CommandRisk.CAUTION,
-            pattern = "(?<![>|])>(?!>)\\s*[^\\s|&>]+",
+            pattern = "(?<![>|])>(?!>)\\s*(?!/dev/null(?:\\s|$|[;&|)]))[^\\s|&>]+",
             explanation = "Redirects output with >, which replaces the target file's contents.",
         ),
     )

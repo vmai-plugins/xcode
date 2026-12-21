@@ -330,4 +330,21 @@ class CommandSafetyTest {
 
         assertEquals(CommandRisk.BLOCKED, result.findings.first().risk)
     }
+
+    @Test
+    fun `redirecting stderr or stdout to dev null is safe while file truncation remains cautious`() {
+        val devNull = assess(
+            "python3 ~/.xcodes/bin/xcodes_agent.py list '/home/site' 2>/dev/null || echo '[]'",
+            CommandContext(environment = ServerEnvironment.PRODUCTION, proposedByAgent = true, bypassConfirmation = true),
+        )
+        assertEquals(CommandRisk.SAFE, devNull.risk)
+        assertFalse(devNull.requiresConfirmation)
+
+        val fileTruncate = assess(
+            "echo hello > /var/www/index.html",
+            CommandContext(environment = ServerEnvironment.DEVELOPMENT, proposedByAgent = true),
+        )
+        assertEquals(CommandRisk.CAUTION, fileTruncate.risk)
+        assertTrue(fileTruncate.findings.any { it.rule == "output-redirect-truncate" })
+    }
 }
