@@ -21,6 +21,7 @@ import digital.vmstudio.code.core.database.entity.ToolExecutionStatus
 import digital.vmstudio.code.core.network.http.VmHttpClient
 import digital.vmstudio.code.core.security.store.HubCredentialManager
 import digital.vmstudio.code.core.security.store.SecureCredentialStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -144,7 +145,17 @@ class ChatHistorySyncService @Inject constructor(
         saveTombstones(tombstones)
     }
 
-    suspend fun backupNow(): VmResult<ChatSyncSummary> = withContext(ioDispatcher) {
+    /** Never throws: a sync failure is reported as [VmResult.Failure], never a crash. */
+    suspend fun backupNow(): VmResult<ChatSyncSummary> = try {
+        backupNowInternal()
+    } catch (c: CancellationException) {
+        throw c
+    } catch (t: Throwable) {
+        VmLog.w(LogCategory.AI, TAG, "Chat backup failed unexpectedly: ${t.message}")
+        VmResult.Failure(VmError.Network(summary = "Chat history backup failed", reason = t.message))
+    }
+
+    private suspend fun backupNowInternal(): VmResult<ChatSyncSummary> = withContext(ioDispatcher) {
         val prefs = preferencesRepository.preferences.first()
 
         // Pull-and-merge first: never overwrite the cloud snapshot with a stale
@@ -240,7 +251,17 @@ class ChatHistorySyncService @Inject constructor(
         )
     }
 
-    suspend fun restoreNow(): VmResult<ChatSyncSummary> = withContext(ioDispatcher) {
+    /** Never throws: a sync failure is reported as [VmResult.Failure], never a crash. */
+    suspend fun restoreNow(): VmResult<ChatSyncSummary> = try {
+        restoreNowInternal()
+    } catch (c: CancellationException) {
+        throw c
+    } catch (t: Throwable) {
+        VmLog.w(LogCategory.AI, TAG, "Chat restore failed unexpectedly: ${t.message}")
+        VmResult.Failure(VmError.Network(summary = "Chat history restore failed", reason = t.message))
+    }
+
+    private suspend fun restoreNowInternal(): VmResult<ChatSyncSummary> = withContext(ioDispatcher) {
         val prefs = preferencesRepository.preferences.first()
         val remote = downloadSnapshot(prefs)
         val snapshot = remote.snapshot ?: return@withContext VmResult.Failure(
@@ -323,6 +344,7 @@ class ChatHistorySyncService @Inject constructor(
     internal suspend fun applySnapshot(snapshot: JSONObject): Pair<Int, Int> {
         var restoredChats = 0
         var restoredMessages = 0
+        var restoredMessagesLocal = 0
 
         // 1) Tombstones: merge, then apply deletions to not-newer local chats.
         val tombstones = loadTombstones().toMutableMap()
@@ -409,20 +431,26 @@ class ChatHistorySyncService @Inject constructor(
             messagesByConv.getOrPut(convId) { mutableListOf() }.add(entity)
         }
         for ((convId, rows) in messagesByConv) {
-            val localById = conversationDao.snapshotMessages(convId).associateBy { it.id }
-            val newRows = rows.filter { it.id !in localById }
-            if (newRows.isNotEmpty()) {
-                conversationDao.insertRestored(newRows)
-                restoredMessages += newRows.size
-            }
-            for (row in rows) {
-                val local = localById[row.id] ?: continue
-                if (local != row) {
-                    messageDao.upsert(row)
-                    restoredMessages++
+            val inserted = runCatching {
+                val localById = conversationDao.snapshotMessages(convId).associateBy { it.id }
+                val newRows = rows.filter { it.id !in localById }
+                if (newRows.isNotEmpty()) {
+                    conversationDao.insertRestored(newRows)
+                    restoredMessagesLocal += newRows.size
+                }
+                for (row in rows) {
+                    val local = localById[row.id] ?: continue
+                    if (local != row) {
+                        messageDao.upsert(row)
+                        restoredMessagesLocal += 1
+                    }
                 }
             }
+            if (inserted.isFailure) {
+                VmLog.w(LogCategory.AI, TAG, "Some messages for $convId could not be restored: ${inserted.exceptionOrNull()?.message}")
+            }
         }
+        restoredMessages += restoredMessagesLocal
 
         // 4) Tool executions, upserted; a run still marked RUNNING on another
         // device can never resume here, so it restores as CANCELLED.

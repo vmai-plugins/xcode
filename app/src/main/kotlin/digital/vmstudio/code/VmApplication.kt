@@ -58,23 +58,34 @@ class VmApplication : Application() {
     /** Wires automatic two-way cloud chat synchronization (X-Brain + Google Drive) off the main startup path. */
     private fun wireCloudChatSync() {
         applicationScope.launch {
-            val cloudSync = chatHistorySyncService.get()
-            cloudSync.startAutoSyncObserver()
-            (conversations.get() as? digital.vmstudio.code.core.ai.repository.DefaultAgentConversationRepository)?.cloudSyncHook = { id, change ->
-                if (change == digital.vmstudio.code.core.ai.repository.ChatChange.DELETE) {
-                    cloudSync.recordTombstone(id)
-                }
-                cloudSync.scheduleAutoBackup()
-            }
-            // Flush a pending debounced backup the moment the app backgrounds,
-            // so closing the app right after a reply never loses the backup.
-            androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle.addObserver(
-                object : androidx.lifecycle.DefaultLifecycleObserver {
-                    override fun onStop(owner: androidx.lifecycle.LifecycleOwner) {
-                        cloudSync.flushPendingBackup()
+            try {
+                val cloudSync = chatHistorySyncService.get()
+                cloudSync.startAutoSyncObserver()
+                (conversations.get() as? digital.vmstudio.code.core.ai.repository.DefaultAgentConversationRepository)?.cloudSyncHook = { id, change ->
+                    if (change == digital.vmstudio.code.core.ai.repository.ChatChange.DELETE) {
+                        cloudSync.recordTombstone(id)
                     }
-                },
-            )
+                    cloudSync.scheduleAutoBackup()
+                }
+                // Flush a pending debounced backup the moment the app backgrounds,
+                // so closing the app right after a reply never loses the backup.
+                // LifecycleRegistry.addObserver must be called on the main thread;
+                // applicationScope runs on Dispatchers.Default, so hop explicitly.
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                    androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle.addObserver(
+                        object : androidx.lifecycle.DefaultLifecycleObserver {
+                            override fun onStop(owner: androidx.lifecycle.LifecycleOwner) {
+                                cloudSync.flushPendingBackup()
+                            }
+                        },
+                    )
+                }
+            } catch (c: kotlinx.coroutines.CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                // Chat sync must never take the app down at startup.
+                VmLog.w(LogCategory.AI, "VmApplication", "Cloud chat sync wiring failed: ${t.message}")
+            }
         }
     }
 
