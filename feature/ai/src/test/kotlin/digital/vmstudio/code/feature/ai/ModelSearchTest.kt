@@ -46,8 +46,8 @@ class ModelSearchTest {
         assertEquals("glm-5.3", modelChipLabel("glm-5.3"))
         assertEquals("Select model", modelChipLabel(""))
         val long = modelChipLabel("cl/google/gemini-4-hydrogen-tiered-high")
-        assertTrue(long.startsWith("cl/…"), long)
-        assertTrue(long.endsWith("tiered-high"), long)
+        assertTrue(long, long.startsWith("cl/…"))
+        assertTrue(long, long.endsWith("tiered-high"))
     }
 
     @Test
