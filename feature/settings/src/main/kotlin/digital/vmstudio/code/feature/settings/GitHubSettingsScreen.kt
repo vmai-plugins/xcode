@@ -84,7 +84,9 @@ import digital.vmstudio.code.core.ui.theme.VmTheme
 @Composable
 fun GitHubSettingsScreen(
     modifier: Modifier = Modifier,
-    onImportRepo: (url: String, branch: String) -> Unit = { _, _ -> },
+    // Retained for NavHost compatibility. VPS-cloning was intentionally removed:
+    // repositories now clone to phone storage only, so the VPS disk stays free.
+    @Suppress("UNUSED_PARAMETER") onImportRepo: (url: String, branch: String) -> Unit = { _, _ -> },
     viewModel: GitHubSettingsViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -93,6 +95,20 @@ fun GitHubSettingsScreen(
     val clipboardManager = LocalClipboardManager.current
     var syncingProject by remember { mutableStateOf<PhoneClonedProject?>(null) }
     var commitMessageInput by remember { mutableStateOf("Update files via X-Codes on phone") }
+    var repoQuery by remember { mutableStateOf("") }
+
+    val filteredRepos = remember(state.repositories, repoQuery) {
+        val q = repoQuery.trim().lowercase()
+        if (q.isEmpty()) {
+            state.repositories
+        } else {
+            state.repositories.filter { repo ->
+                q in repo.fullName.lowercase() ||
+                    q in (repo.description?.lowercase().orEmpty()) ||
+                    q in (repo.language?.lowercase().orEmpty())
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         viewModel.loadPhoneProjects(context)
@@ -1280,24 +1296,58 @@ fun GitHubSettingsScreen(
             }
         }
 
-        // --- 5. Repositories List with Zero-Clone & Codespaces ---
+        // --- 5. Repositories List — phone-first (no VPS clone) ---
         if (state.repositories.isNotEmpty()) {
             item {
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(
-                        "Your Repositories (${state.repositories.size})",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (repoQuery.isBlank()) {
+                                "Your Repositories (${state.repositories.size})"
+                            } else {
+                                "Showing ${filteredRepos.size} of ${state.repositories.size}"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = "Phone-first · 0 VPS space",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    OutlinedTextField(
+                        value = repoQuery,
+                        onValueChange = { repoQuery = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("Search repositories") },
+                        placeholder = { Text("name, description, language…") },
                     )
                 }
             }
 
-            items(state.repositories, key = { it.fullName }) { repo ->
+            if (filteredRepos.isEmpty()) {
+                item {
+                    Text(
+                        text = "No repositories match \"$repoQuery\". Clear the search to see all ${state.repositories.size}.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 12.dp),
+                    )
+                }
+            }
+
+            items(filteredRepos, key = { it.fullName }) { repo ->
                 val isSelected = repo.fullName == state.selectedRepo?.fullName
                 Surface(
                     shape = RoundedCornerShape(14.dp),
@@ -1330,12 +1380,27 @@ fun GitHubSettingsScreen(
                                     fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
+                                val repoDescription = repo.description?.takeIf {
+                                    it.isNotBlank() && !it.equals("null", ignoreCase = true)
+                                }
                                 Text(
-                                    text = repo.description ?: "Default branch: ${repo.defaultBranch}",
+                                    text = repoDescription
+                                        ?: listOfNotNull(repo.language, "branch ${repo.defaultBranch}")
+                                            .joinToString(" · "),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
+                                )
+                                val repoMeta = listOfNotNull(
+                                    repo.language,
+                                    if (repo.isPrivate) "Private" else "Public",
+                                    repo.defaultBranch,
+                                ).joinToString(" · ")
+                                Text(
+                                    text = repoMeta,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                    color = MaterialTheme.colorScheme.outline,
                                 )
                             }
                         }
@@ -1369,6 +1434,7 @@ fun GitHubSettingsScreen(
                             }
 
                             val isCloningThis = state.cloningRepoName == repo.fullName
+                            val isOnPhone = state.phoneProjects.any { it.repoFullName == repo.fullName }
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
                                 color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
@@ -1387,34 +1453,16 @@ fun GitHubSettingsScreen(
                                     modifier = Modifier.padding(vertical = 8.dp),
                                 ) {
                                     Text(
-                                        if (isCloningThis) "Downloading..." else "📱 Clone to Phone",
+                                        when {
+                                            isCloningThis -> "Downloading..."
+                                            isOnPhone -> "✓ On Phone · Update"
+                                            else -> "📱 Clone to Phone"
+                                        },
                                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.primary,
-                                    )
-                                }
-                            }
-
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                modifier = Modifier
-                                    .weight(0.9f)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable {
-                                        onImportRepo(repo.cloneUrl, repo.defaultBranch)
-                                    },
-                            ) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier.padding(vertical = 8.dp),
-                                ) {
-                                    Text(
-                                        "VPS Clone",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                             }

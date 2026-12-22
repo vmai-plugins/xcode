@@ -347,7 +347,7 @@ class GitHubRepositoryClient @Inject constructor(
                 GitHubRepository(
                     id = repo.getLong("id"),
                     fullName = repo.getString("full_name"),
-                    description = repo.optString("description").takeIf(String::isNotBlank),
+                    description = repo.optString("description").takeIf { it.isNotBlank() && it != "null" },
                     cloneUrl = repo.getString("clone_url"),
                     defaultBranch = repo.optString("default_branch").ifBlank { "main" },
                     isPrivate = repo.optBoolean("private"),
