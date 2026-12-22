@@ -1,6 +1,7 @@
 package digital.vmstudio.code.feature.ai
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ModelSearchTest {
