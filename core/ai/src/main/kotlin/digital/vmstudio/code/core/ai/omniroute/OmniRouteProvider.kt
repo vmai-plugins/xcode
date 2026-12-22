@@ -555,7 +555,12 @@ class OmniRouteProvider @Inject constructor(
         fun request(dialect: OmniRouteDialect, after: String?) = Request.Builder()
             .url(
                 "$baseUrl/v1/models?limit=$MODELS_PAGE_SIZE" +
-                    after?.let { "&after_id=" + java.net.URLEncoder.encode(it, "UTF-8") }.orEmpty(),
+                    after?.let { cursor ->
+                        // OmniRoute paginates OpenAI-style lists with `after`;
+                        // `after_id` is silently ignored there (same page forever).
+                        val param = if (dialect == OmniRouteDialect.ANTHROPIC_MESSAGES) "after_id" else "after"
+                        "&$param=" + java.net.URLEncoder.encode(cursor, "UTF-8")
+                    }.orEmpty(),
             )
             .get()
             .applyOmniRouteAuth(key, dialect)

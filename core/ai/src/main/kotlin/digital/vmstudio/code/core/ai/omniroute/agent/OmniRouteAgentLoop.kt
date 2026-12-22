@@ -207,6 +207,8 @@ class OmniRouteAgentLoop @Inject constructor(
                 var failoverAttempts = 0
                 val failoverCandidates = listOfNotNull(
                     fallbackModel,
+                    if (currentModel != "auto/coding:free") "auto/coding:free" else null,
+                    if (currentModel != "auto/best-free") "auto/best-free" else null,
                     if (currentModel != "mistral/codestral-latest") "mistral/codestral-latest" else null,
                     if (currentModel != "auto/pro-coding") "auto/pro-coding" else null,
                     if (currentModel != "deepseek/deepseek-chat") "deepseek/deepseek-chat" else null,
@@ -3073,7 +3075,8 @@ private val FINAL_STATUSES = setOf(401, 403, 404, 413, 429)
 internal fun isFailoverCandidate(error: VmError): Boolean {
     val status = (error as? VmError.Network)?.statusCode
     val text = listOfNotNull(error.summary, error.reason).joinToString(" ").lowercase()
-    return status == 413 || status == 429 || (status != null && status in 500..504) ||
+    return status == 413 || status == 402 || status == 429 || (status != null && status in 500..504) ||
+        text.contains("credits exhausted") ||
         text.contains("capability_mismatch") ||
         text.contains("supports tool calling") ||
         text.contains("capability mismatch") ||

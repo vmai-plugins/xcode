@@ -324,13 +324,17 @@ class VmHttpClient @Inject constructor(
                     request.url.encodedPath.contains("/login/device/code") ||
                         request.url.encodedPath.contains("/login/oauth")
                     )
+                val modelUnavailable = isAiGateway &&
+                    excerpt?.contains("not available in the active live catalog", ignoreCase = true) == true
                 val summary = when {
+                    modelUnavailable -> "Model not available on the gateway"
                     isGithubOAuth -> "GitHub OAuth Client ID is invalid or disabled"
                     isGithub -> "GitHub resource or release not found"
                     isAiGateway -> "Endpoint not found"
                     else -> "Resource not found"
                 }
                 val suggestion = when {
+                    modelUnavailable -> "Gateway ki model list resync karo (Settings) aur full provider-prefixed id wala model chuno (e.g. cl/google/..., agy/...). Bina prefix wala id kuch pools par 404 deta hai."
                     isGithubOAuth -> "Check the GitHub OAuth App Client ID and Device Flow / callback settings."
                     isGithub -> "Verify that the repository and release tag exist."
                     isAiGateway -> "Check the base URL. A gateway that only implements the OpenAI API will not answer Anthropic paths, and the reverse."
