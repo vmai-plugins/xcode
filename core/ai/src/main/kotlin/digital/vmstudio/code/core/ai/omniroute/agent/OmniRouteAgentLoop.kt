@@ -36,6 +36,12 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -105,7 +111,7 @@ class OmniRouteAgentLoop @Inject constructor(
         config: AgentRunConfig,
         autonomyLevel: AgentAutonomyLevel,
         fallbackModel: String? = null,
-    ): Flow<AgentEvent> = flow {
+    ): Flow<AgentEvent> = channelFlow {
         val rawServerId = config.serverId
         val workingDirectory = config.workingDirectory
         val isLinuxPath = workingDirectory.startsWith("/home/") || workingDirectory.startsWith("/var/") || workingDirectory.startsWith("/opt/") || workingDirectory.startsWith("/etc/")
@@ -244,7 +250,7 @@ class OmniRouteAgentLoop @Inject constructor(
                     when (nextTurnResult) {
                         is VmResult.Failure -> {
                             emit(AgentEvent.Failed(nextTurnResult.error))
-                            return@flow
+                            return@channelFlow
                         }
                         is VmResult.Success -> nextTurnResult.value
                     }
@@ -252,7 +258,7 @@ class OmniRouteAgentLoop @Inject constructor(
                 when (turn) {
                     is OmniRouteTurn.ParseFailed, is OmniRouteTurn.GatewayError -> {
                         emit(AgentEvent.Failed(turn.failure()))
-                        return@flow
+                        return@channelFlow
                     }
 
                     is OmniRouteTurn.Text -> {
@@ -273,7 +279,7 @@ class OmniRouteAgentLoop @Inject constructor(
                                     ),
                                 ),
                             )
-                            return@flow
+                            return@channelFlow
                         }
                         // Antigravity action loop guard:
                         // If the model generates text outlining an actionable plan (e.g. "I will start by...")
@@ -383,7 +389,7 @@ class OmniRouteAgentLoop @Inject constructor(
                                 isError = false,
                             ),
                         )
-                        return@flow
+                        return@channelFlow
                     }
 
                     is OmniRouteTurn.ToolCalls -> {
@@ -848,12 +854,25 @@ class OmniRouteAgentLoop @Inject constructor(
             "coder", "developer" ->
                 "Role: Specialist Implementation Dev.\n" +
                 "Write clean, idiomatic, maintainable code to satisfy the prompt requirements."
+            "frontend" ->
+                "Role: Frontend Specialist (UI/Web/Compose).\n" +
+                "Focus on UI structure, styling, accessibility, and client-side behavior. Keep changes scoped to the path given."
+            "backend" ->
+                "Role: Backend Specialist (APIs/Data/Server).\n" +
+                "Focus on API contracts, server logic, data models, and migrations. Keep changes scoped to the path given."
+            "reviewer" ->
+                "Role: Code Reviewer (Diff Audit/QA).\n" +
+                "Review the changed code read-only: correctness, edge cases, style, and missing tests. Report findings with file:line references; do not edit."
             else ->
                 "Role: Autonomous Specialist Agent ($role).\n" +
                 "Execute the given task thoroughly and report back your results."
         }
 
-        val subagentTools = if (role.equals("research", ignoreCase = true) || role.equals("explorer", ignoreCase = true)) {
+        val normalizedRole = role.lowercase()
+        val readOnlyRole = normalizedRole in setOf(
+            "research", "explorer", "researcher", "architect", "design", "auditor", "security", "reviewer",
+        )
+        val subagentTools = if (readOnlyRole) {
             setOf(OmniRouteTool.READ_FILE, OmniRouteTool.LIST_DIRECTORY, OmniRouteTool.GREP_SEARCH, OmniRouteTool.WEB_FETCH)
                 .filter { it in allowedTools }.toSet()
         } else {
@@ -876,12 +895,21 @@ class OmniRouteAgentLoop @Inject constructor(
             OmniRouteMessage.User(prompt),
         )
 
-        val subagentMaxTurns = 6
+        val subagentMaxTurns = when (normalizedRole) {
+            "research", "explorer", "researcher", "architect", "design", "reviewer" -> 4
+            "auditor", "security" -> 5
+            "tester", "qa" -> 8
+            "coder", "developer", "frontend", "backend" -> 10
+            else -> 6
+        }
+        val subagentStartedAt = System.currentTimeMillis()
         var subagentTurn = 0
         var finalResult = ""
         var isError = false
 
-        while (currentCoroutineContext().isActive && subagentTurn < subagentMaxTurns) {
+        while (currentCoroutineContext().isActive && subagentTurn < subagentMaxTurns &&
+            System.currentTimeMillis() - subagentStartedAt < SUBAGENT_TIMEOUT_MS
+        ) {
             subagentTurn++
             val childPrompt = buildString {
                 append("You are a specialized subagent working in $subagentWorkDir.\n")
@@ -947,14 +975,20 @@ class OmniRouteAgentLoop @Inject constructor(
 
         if (finalResult.isBlank()) {
             val lastToolResult = subagentHistory.filterIsInstance<OmniRouteMessage.ToolResult>().lastOrNull()?.content
+            val timedOut = System.currentTimeMillis() - subagentStartedAt >= SUBAGENT_TIMEOUT_MS
             finalResult = if (!lastToolResult.isNullOrBlank()) {
-                "Subagent [$role] reached maximum turns. Latest output:\n" + lastToolResult.take(1000)
+                val prefix = if (timedOut) {
+                    "Subagent [$role] timed out after 5 minutes. Latest output:\n"
+                } else {
+                    "Subagent [$role] reached maximum turns. Latest output:\n"
+                }
+                prefix + lastToolResult.take(1000)
             } else {
                 "Subagent [$role] completed execution."
             }
         }
 
-        emit(AgentEvent.SubagentCompleted(subagentId, role, finalResult.take(300), isError))
+        emit(AgentEvent.SubagentCompleted(subagentId, role, finalResult.take(600), isError))
         return ToolOutcome("### Subagent [$role] Execution Report:\n$finalResult", isError = isError)
     }
 
@@ -3113,6 +3147,7 @@ private fun OmniRouteTurn.failure(): VmError = when (this) {
  * Runs one round of tool calls, or, when the model's output was cut off at its
  * length limit mid-arguments, runs none: acting on half a file would be worse.
  */
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 private suspend fun toolRound(
     truncated: Boolean,
     text: String,
@@ -3123,6 +3158,29 @@ private suspend fun toolRound(
     val round = mutableListOf<OmniRouteMessage>(
         OmniRouteMessage.Assistant(text = text.ifBlank { null }, toolCalls = calls),
     )
+    // Parallel swarm: multiple invoke_subagent calls in one turn run
+    // concurrently (bounded), results restored to call order afterwards.
+    // channelFlow above makes concurrent event emits safe.
+    val swarmIndices = calls.indices.filter { calls[it].name == OmniRouteTool.INVOKE_SUBAGENT.toolName }
+    if (swarmIndices.size > 1) {
+        val results = arrayOfNulls<OmniRouteMessage>(calls.size)
+        coroutineScope {
+            val semaphore = Semaphore(SWARM_MAX_PARALLEL)
+            swarmIndices.map { idx ->
+                async {
+                    semaphore.withPermit {
+                        results[idx] = run(calls[idx])
+                    }
+                }
+            }.awaitAll()
+        }
+        calls.forEachIndexed { idx, call ->
+            currentCoroutineContext().ensureActive()
+            if (results[idx] == null) results[idx] = run(call)
+        }
+        round += results.filterNotNull()
+        return round
+    }
     for (call in calls) {
         currentCoroutineContext().ensureActive()
         round += run(call)
@@ -3131,6 +3189,12 @@ private suspend fun toolRound(
 }
 
 private const val TRUNCATED_NOTE = "\n\n_(Reply cut off at the model's length limit.)_"
+
+/** Max subagents running at once in a parallel swarm batch (gateway + phone CPU guard). */
+private const val SWARM_MAX_PARALLEL = 3
+
+/** Hard deadline for one subagent, regardless of its turn budget. */
+private const val SUBAGENT_TIMEOUT_MS = 300_000L
 
 /**
  * A tool round the model's output limit cut off: the calls keep their ids (with

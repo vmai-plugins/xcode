@@ -386,7 +386,16 @@ class DefaultAgentConversationRepository @Inject constructor(
                 // noise, and keeping them would bloat every stored transcript.
                 is AgentEvent.Diagnostic -> Unit
 
-                is AgentEvent.SubagentSpawned, is AgentEvent.SubagentCompleted -> Unit
+                is AgentEvent.SubagentCompleted -> {
+                    insertMessage(
+                        conversationId,
+                        MessageRole.ASSISTANT,
+                        content = "🤖 Subagent [${event.role}] ${if (event.isError) "failed" else "completed"}: ${event.summary}",
+                    )
+                    notifyCloudSync(conversationId, ChatChange.UPSERT)
+                }
+
+                is AgentEvent.SubagentSpawned -> Unit
             }
             Unit
         }

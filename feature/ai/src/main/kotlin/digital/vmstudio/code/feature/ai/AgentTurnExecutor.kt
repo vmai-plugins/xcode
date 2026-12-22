@@ -268,9 +268,10 @@ class AgentTurnExecutor @Inject constructor(
                 }
                 if (isSwarmRequested) {
                     append("\n\n[Swarm Coordinator Mode]\n")
-                    append("The user requested multi-agent swarm execution across projects. ")
-                    append("Act as the Lead Coordinator: decompose this task into parallel subtasks per project workspace, ")
-                    append("specify execution steps and file modifications for each project separately, and highlight dependencies.\n")
+                    append("The user requested multi-agent swarm execution. Act as Lead Coordinator:\n")
+                    append("1) Decompose the task into independent subtasks; assign each a specialist role and a distinct path/scope so parallel subagents never edit the same files.\n")
+                    append("2) Spawn independent subagents with invoke_subagent as MULTIPLE tool calls in the SAME turn — they run in parallel (max 3 at a time). Read-only roles (research/architect/auditor/reviewer) are always safe to parallelize.\n")
+                    append("3) After reports return, synthesize them, resolve conflicts, and finish with a verification pass (relevant tests/build) before your final answer.\n")
                 }
                 if (requestedRoles.isNotEmpty()) {
                     append("\n\n[Active Specialist Roles]\n")
