@@ -207,6 +207,14 @@ class UserPreferencesRepository @Inject constructor(
         }
     }
 
+    suspend fun setAiModelContexts(raw: String?) = edit {
+        if (raw.isNullOrBlank()) {
+            it.remove(Keys.AI_MODEL_CONTEXTS)
+        } else {
+            it[Keys.AI_MODEL_CONTEXTS] = raw
+        }
+    }
+
     /** Forgets the synced model list, e.g. when the gateway it came from changes. */
     suspend fun clearAiModels() = edit {
         it.remove(Keys.AI_MODELS)
@@ -269,6 +277,7 @@ class UserPreferencesRepository @Inject constructor(
             aiAvailableModelIds = parseModelIds(this[Keys.AI_MODELS]).ifEmpty { defaults.aiAvailableModelIds },
             aiFreeModelIds = parseModelIds(this[Keys.AI_FREE_MODELS]).toSet(),
             aiModelsSyncedAtMillis = this[Keys.AI_MODELS_SYNCED_AT] ?: defaults.aiModelsSyncedAtMillis,
+            aiModelContexts = this[Keys.AI_MODEL_CONTEXTS],
             aiModelPreset = this[Keys.AI_MODEL_PRESET] ?: defaults.aiModelPreset,
             aiToolsEnabled = this[Keys.AI_TOOLS_ENABLED] ?: defaults.aiToolsEnabled,
             aiWebAccessEnabled = this[Keys.AI_WEB_ACCESS_ENABLED] ?: defaults.aiWebAccessEnabled,
@@ -387,6 +396,7 @@ class UserPreferencesRepository @Inject constructor(
         val AI_MODELS = stringPreferencesKey("ai_models")
         val AI_FREE_MODELS = stringPreferencesKey("ai_free_models")
         val AI_MODELS_SYNCED_AT = longPreferencesKey("ai_models_synced_at")
+        val AI_MODEL_CONTEXTS = stringPreferencesKey("ai_model_contexts")
         val AI_MODEL_PRESET = stringPreferencesKey("ai_model_preset")
         val AI_TOOLS_ENABLED = booleanPreferencesKey("ai_tools_enabled")
         val AI_WEB_ACCESS_ENABLED = booleanPreferencesKey("ai_web_access_enabled")

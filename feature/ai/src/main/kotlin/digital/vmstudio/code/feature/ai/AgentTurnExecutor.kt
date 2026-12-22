@@ -75,6 +75,7 @@ class AgentTurnExecutor @Inject constructor(
     private val credentialStore: SecureCredentialStore,
     private val antigravityRemoteBridge: AntigravityRemoteBridge,
     private val projectHubClient: VmProjectHubClient,
+    private val modelCatalog: digital.vmstudio.code.core.ai.omniroute.OmniRouteModelCatalog,
 ) {
     fun enqueueOrStart(
         queueItemId: String,
@@ -375,6 +376,7 @@ class AgentTurnExecutor @Inject constructor(
                 autoCompactTokens = allPrefs.agentMaxContextTokens,
                 contextChars = UserPreferences.contextChars(allPrefs.aiContextSize),
                 squadPreset = request.squadPreset,
+                modelContextLimits = modelCatalog.models.first().contextLimits,
                 webAccessEnabled = isWebSearchRequested || allPrefs.aiWebAccessEnabled,
                 maxIterations = allPrefs.agentMaxIterations,
                 maxCommandsPerRun = allPrefs.agentMaxCommandsPerRun,

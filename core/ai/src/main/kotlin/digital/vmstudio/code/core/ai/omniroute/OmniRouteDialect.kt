@@ -172,6 +172,26 @@ object ChatStreamDecoder {
         }
     }
 
+    /** Per-model context windows (tokens) from a `GET /v1/models` body. */
+    fun parseContextLimits(body: String): Map<String, Int> {
+        val root = runCatching { json.parseToJsonElement(body) }.getOrNull() ?: return emptyMap()
+        val array = when (root) {
+            is JsonObject -> root["data"] as? JsonArray ?: root["models"] as? JsonArray
+            is JsonArray -> root
+            else -> null
+        } ?: return emptyMap()
+        val result = mutableMapOf<String, Int>()
+        for (element in array) {
+            val obj = element as? JsonObject ?: continue
+            val id = obj.jsonString("id") ?: obj.jsonString("name") ?: continue
+            val limit = (obj["context_length"] as? JsonPrimitive)?.content?.toIntOrNull()
+                ?: (obj["max_input_tokens"] as? JsonPrimitive)?.content?.toIntOrNull()
+                ?: (obj["max_model_len"] as? JsonPrimitive)?.content?.toIntOrNull()
+            if (limit != null && limit > 0) result[id] = limit
+        }
+        return result
+    }
+
     /**
      * Embedding, speech, image, rerank and moderation models cannot answer a chat;
      * listed alongside chat models they filled the picker and could become the

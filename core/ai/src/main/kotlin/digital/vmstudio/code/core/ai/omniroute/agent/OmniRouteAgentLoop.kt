@@ -112,6 +112,16 @@ class OmniRouteAgentLoop @Inject constructor(
         autonomyLevel: AgentAutonomyLevel,
         fallbackModel: String? = null,
     ): Flow<AgentEvent> = channelFlow {
+        // ProducerScope is not a FlowCollector in coroutines 1.10, and the
+        // loop body (nextTurn/runToolCall/emit) is written against
+        // FlowCollector. This adapter forwards emit() into the channel,
+        // which also makes concurrent emits from parallel subagents safe.
+        val collector = object : FlowCollector<AgentEvent> {
+            override suspend fun emit(value: AgentEvent) {
+                send(value)
+            }
+        }
+        with(collector) {
         val rawServerId = config.serverId
         val workingDirectory = config.workingDirectory
         val isLinuxPath = workingDirectory.startsWith("/home/") || workingDirectory.startsWith("/var/") || workingDirectory.startsWith("/opt/") || workingDirectory.startsWith("/etc/")
@@ -179,7 +189,7 @@ class OmniRouteAgentLoop @Inject constructor(
                 currentIteration++
                 currentCoroutineContext().ensureActive()
 
-                val budget = effectiveContextBudget(currentModel, config.contextChars)
+                val budget = effectiveContextBudget(currentModel, config.contextChars, config.modelContextLimits)
                 var target = GatewayTarget(baseUrl, key, dialect, currentModel, budget)
                 val effectivePrompt = buildString {
                     config.systemPrompt?.let { append(it) }
@@ -448,8 +458,9 @@ class OmniRouteAgentLoop @Inject constructor(
             // Images are sent once; later turns keep only the text.
             // Kept trimmed: up to 16 sessions of untrimmed tool output could hold tens
             // of MB for the life of the process. Twice the send budget keeps headroom.
-            val budget = effectiveContextBudget(currentModel, config.contextChars)
+            val budget = effectiveContextBudget(currentModel, config.contextChars, config.modelContextLimits)
             sessions.put(sessionId, trimHistory(history.closedForResume(), budget * 2))
+        }
         }
     }
 
@@ -3049,8 +3060,14 @@ internal const val MAX_HISTORY_CHARS = 100_000
 /** Older tool results are shortened to this once the history is over budget. */
 internal const val TRIMMED_TOOL_OUTPUT_CHARS = 1_500
 
-internal fun effectiveContextBudget(model: String, userConfiguredChars: Int?): Int {
+internal fun effectiveContextBudget(
+    model: String,
+    userConfiguredChars: Int?,
+    contextLimits: Map<String, Int> = emptyMap(),
+): Int {
     if (userConfiguredChars != null && userConfiguredChars > 0) return userConfiguredChars
+    // Gateway-reported window wins over name heuristics (~3 chars/token, conservative).
+    contextLimits[model]?.takeIf { it > 0 }?.let { return (it * 3).coerceAtLeast(10_000) }
     val lower = model.lowercase()
     return when {
         lower.contains(":free") || lower.contains("groq") || lower.contains("qwen") || lower.contains("gpt-oss") || lower.contains("kimi") -> 55_000

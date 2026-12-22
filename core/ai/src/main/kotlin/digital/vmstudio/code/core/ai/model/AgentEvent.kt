@@ -194,6 +194,8 @@ data class AgentRunConfig(
     val maxCommandsPerRun: Int? = null,
     /** Pre-configured squad preset defining specialized system instructions. */
     val squadPreset: AgentSquadPreset = AgentSquadPreset.FULL_STACK,
+    /** Gateway-reported context windows (tokens) per model id, for budget sizing. */
+    val modelContextLimits: Map<String, Int> = emptyMap(),
     val googleDriveToken: String? = null,
     val googleSheetsToken: String? = null,
 ) {

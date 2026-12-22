@@ -73,6 +73,11 @@ class OmniRouteProvider @Inject constructor(
      */
     private val dialectCache = java.util.concurrent.ConcurrentHashMap<String, OmniRouteDialect>()
 
+    private data class CachedModels(val atMillis: Long, val result: VmResult<GatewayModelList>)
+
+    /** Short-lived model-list cache so repeated health checks don't re-download thousands of ids. */
+    private val modelsCache = java.util.concurrent.ConcurrentHashMap<String, CachedModels>()
+
     private suspend fun dialectFor(
         baseUrl: String,
         key: Secret,
@@ -545,6 +550,9 @@ class OmniRouteProvider @Inject constructor(
     private suspend fun fetchModels(baseUrl: String, key: Secret): VmResult<GatewayModelList> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { fetchModelsInternal(baseUrl, key) }
 
     private suspend fun fetchModelsInternal(baseUrl: String, key: Secret): VmResult<GatewayModelList> {
+        modelsCache[baseUrl]?.let { cached ->
+            if (System.currentTimeMillis() - cached.atMillis < MODELS_CACHE_TTL_MS) return cached.result
+        }
         // Try the OpenAI-style bearer header first, then the Anthropic-style
         // x-api-key only if that is rejected. Sending both at once would hand the
         // key, in two forms, to an endpoint whose identity is not yet confirmed —
@@ -580,7 +588,12 @@ class OmniRouteProvider @Inject constructor(
         }
         val ids = mutableListOf<String>()
         val free = mutableSetOf<String>()
-        fun collected() = VmResult.Success(GatewayModelList(ids.distinct(), free))
+        val contextLimits = mutableMapOf<String, Int>()
+        fun collected(): VmResult<GatewayModelList> {
+            val result = VmResult.Success(GatewayModelList(ids.distinct(), free, contextLimits.toMap()))
+            modelsCache[baseUrl] = CachedModels(System.currentTimeMillis(), result)
+            return result
+        }
         repeat(MAX_MODEL_PAGES) {
             val body = when (val current = page) {
                 is VmResult.Failure -> return if (ids.isEmpty()) current else collected()
@@ -588,6 +601,7 @@ class OmniRouteProvider @Inject constructor(
             }
             ids += ChatStreamDecoder.parseModels(body)
             free += GatewayModelPricing.parseFreeModels(body)
+            contextLimits.putAll(ChatStreamDecoder.parseContextLimits(body))
             val cursor = ChatStreamDecoder.nextModelsCursor(body) ?: return collected()
             page = httpClient.execute(request(dialect, cursor), retry)
         }
@@ -752,6 +766,7 @@ class OmniRouteProvider @Inject constructor(
         const val DEFAULT_MAX_TOKENS = 8192
         const val MODELS_PAGE_SIZE = 1000
         const val MAX_MODEL_PAGES = 20
+        const val MODELS_CACHE_TTL_MS = 120_000L
         const val DEFAULT_ASSISTANT_SYSTEM_PROMPT =
             "You are Antigravity / X-Codes, an expert AI software architect, senior full-stack engineer, and Linux systems administrator. " +
             "You assist the developer with their VPS servers, Linux configuration, web applications, background services, codebases, and digital businesses. " +
@@ -875,8 +890,12 @@ fun normalizeBaseUrl(raw: String): String {
     return withScheme.takeIf { it.toHttpUrlOrNull() != null }.orEmpty()
 }
 
-/** The gateway's chat models, and which of them it marks as free. */
-data class GatewayModelList(val ids: List<String>, val freeIds: Set<String>)
+/** The gateway's chat models, which of them it marks as free, and their context windows (tokens). */
+data class GatewayModelList(
+    val ids: List<String>,
+    val freeIds: Set<String>,
+    val contextLimits: Map<String, Int> = emptyMap(),
+)
 
 /** Gateway connection details handed to a server-side run. */
 class GatewayAccess(val baseUrl: String, val dialect: OmniRouteDialect, val key: Secret)

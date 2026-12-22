@@ -17,6 +17,8 @@ data class OmniRouteModels(
     val ids: List<String> = emptyList(),
     /** Ids the gateway marks as free, plus those named that way (`…:free`). */
     val freeIds: Set<String> = emptySet(),
+    /** Gateway-reported context windows in tokens, keyed by model id. */
+    val contextLimits: Map<String, Int> = emptyMap(),
     val syncedAtMillis: Long = 0L,
     /** A URL and a key are both stored, so a sync can be attempted. */
     val isConfigured: Boolean = false,
@@ -42,9 +44,16 @@ class OmniRouteModelCatalog @Inject constructor(
             val effectiveFreeIds = prefs.aiFreeModelIds +
                 digital.vmstudio.code.core.common.preferences.UserPreferences.DEFAULT_FREE_AI_MODELS +
                 effectiveIds.filter(GatewayModelPricing::isFreeModelId)
+            val parsedContexts = prefs.aiModelContexts?.let { raw ->
+                raw.lineSequence().mapNotNull { line ->
+                    val parts = line.split('\t')
+                    if (parts.size == 2) parts[1].toIntOrNull()?.let { parts[0] to it } else null
+                }.toMap()
+            }.orEmpty()
             OmniRouteModels(
                 ids = prioritizeSmartModels(effectiveIds),
                 freeIds = effectiveFreeIds,
+                contextLimits = parsedContexts,
                 syncedAtMillis = prefs.aiModelsSyncedAtMillis,
                 isConfigured = prefs.aiBaseUrl.isNotBlank(),
             )
@@ -61,9 +70,16 @@ class OmniRouteModelCatalog @Inject constructor(
             val ids = prioritizeSmartModels(result.value.ids)
             val freeIds = result.value.freeIds + ids.filter(GatewayModelPricing::isFreeModelId)
             preferences.setAiModels(ids, freeIds)
+            if (result.value.contextLimits.isNotEmpty()) {
+                preferences.setAiModelContexts(
+                    result.value.contextLimits.entries.joinToString("\n") { "${it.key}\t${it.value}" },
+                )
+            }
             val currentPrefs = preferences.preferences.first()
             if (currentPrefs.aiSelectedModelId.isNullOrBlank() || currentPrefs.aiSelectedModelId !in ids) {
-                val preferred = PREFERRED_DEFAULT_MODELS.firstOrNull { it in ids } ?: ids.first()
+                val preferred = listOf("auto/coding:free", "auto/best-free")
+                    .firstOrNull { it in freeIds && it in ids }
+                    ?: PREFERRED_DEFAULT_MODELS.firstOrNull { it in ids } ?: ids.first()
                 preferences.setAiModel(preferred, currentPrefs.aiModelPreset)
             }
         }

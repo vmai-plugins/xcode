@@ -84,6 +84,8 @@ data class UserPreferences(
     val aiFreeModelIds: Set<String> = DEFAULT_FREE_AI_MODELS,
     /** When [aiAvailableModelIds] was last refreshed from the gateway; 0 if never. */
     val aiModelsSyncedAtMillis: Long = 0L,
+    /** Per-model context windows (tokens), `id<TAB>limit` lines as reported by the gateway. */
+    val aiModelContexts: String? = null,
     val aiModelPreset: String = "balanced",
     /** Whether OmniRoute may call tools instead of only chatting. Disabled until explicitly enabled. */
     val aiToolsEnabled: Boolean = false,
