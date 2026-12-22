@@ -20,6 +20,8 @@ import digital.vmstudio.code.core.ai.omniroute.OmniRouteModels
 import digital.vmstudio.code.core.ai.provider.AiProviderHealth
 import digital.vmstudio.code.core.ai.policy.PolicyManager
 import digital.vmstudio.code.core.ai.omniroute.agent.ToolApprovalGate
+import digital.vmstudio.code.core.ai.computeruse.XServerComputerUseClient
+import digital.vmstudio.code.core.security.store.XServerCredentialManager
 
 import digital.vmstudio.code.core.ai.provider.AiProviderRegistry
 import digital.vmstudio.code.core.ai.repository.AgentConversationRepository
@@ -87,6 +89,8 @@ class AgentChatViewModel @Inject constructor(
     private val turnExecutor: AgentTurnExecutor,
     private val apkInstaller: digital.vmstudio.code.core.update.ApkInstaller,
     private val antigravityRemoteBridge: digital.vmstudio.code.core.ai.antigravity.AntigravityRemoteBridge,
+    private val xServerClient: XServerComputerUseClient,
+    private val xServerCredentialManager: XServerCredentialManager,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
@@ -1299,7 +1303,12 @@ class AgentChatViewModel @Inject constructor(
 
     fun refreshClusterNodes(liveProbe: Boolean = false) {
         viewModelScope.launch {
-            _uiState.update { it.copy(isRefreshingCluster = true) }
+            _uiState.update {
+                it.copy(
+                    isRefreshingCluster = true,
+                    hasXServerToken = xServerCredentialManager.hasToken(),
+                )
+            }
             try {
                 when (val res = projectHubClient.fetchClusterNodes(liveProbe = liveProbe)) {
                     is digital.vmstudio.code.core.common.result.VmResult.Success -> {
@@ -1317,6 +1326,94 @@ class AgentChatViewModel @Inject constructor(
                 _uiState.update { it.copy(isRefreshingCluster = false) }
             }
         }
+    }
+
+    fun saveXServerPairingToken(token: String) {
+        viewModelScope.launch {
+            when (val res = xServerCredentialManager.storeToken(token)) {
+                is VmResult.Success -> _uiState.update { it.copy(hasXServerToken = true) }
+                is VmResult.Failure -> VmLog.d(LogCategory.AI, TAG, "X-Server token save failed: ${res.error.summary}")
+            }
+        }
+    }
+
+    fun checkXServerNode(node: digital.vmstudio.code.core.project.ClusterNode) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(xServerBusyNodeId = node.id) }
+            try {
+                val token = xServerTokenOrNull()
+                if (token.isNullOrBlank()) {
+                    setXServerInfo(node.id, "Pairing token pehle save karo (upar wala field)")
+                    return@launch
+                }
+                val host = xServerHostFor(node)
+                val port = node.xserverPort.takeIf { it > 0 } ?: XServerComputerUseClient.DEFAULT_PORT
+                when (val res = xServerClient.health(host = host, port = port, token = token)) {
+                    is VmResult.Success -> setXServerInfo(node.id, summarizeXServerHealth(res.value))
+                    is VmResult.Failure -> setXServerInfo(node.id, "X-Server unreachable: ${res.error.summary}")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                _uiState.update { it.copy(xServerBusyNodeId = null) }
+            }
+        }
+    }
+
+    fun setXServerRuntime(node: digital.vmstudio.code.core.project.ClusterNode, start: Boolean) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(xServerBusyNodeId = node.id) }
+            try {
+                val token = xServerTokenOrNull()
+                if (token.isNullOrBlank()) {
+                    setXServerInfo(node.id, "Pairing token pehle save karo (upar wala field)")
+                    return@launch
+                }
+                val host = xServerHostFor(node)
+                val port = node.xserverPort.takeIf { it > 0 } ?: XServerComputerUseClient.DEFAULT_PORT
+                val res = if (start) {
+                    xServerClient.runtimeStart(host = host, port = port, token = token)
+                } else {
+                    xServerClient.runtimeStop(host = host, port = port, token = token)
+                }
+                when (res) {
+                    is VmResult.Success -> setXServerInfo(
+                        node.id,
+                        if (start) "Runtime start bhej diya" else "Runtime stop bhej diya — node offline hoga",
+                    )
+                    is VmResult.Failure -> setXServerInfo(node.id, "Runtime ${if (start) "start" else "stop"} failed: ${res.error.summary}")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                _uiState.update { it.copy(xServerBusyNodeId = null) }
+            }
+        }
+    }
+
+    private suspend fun xServerTokenOrNull(): String? =
+        when (val res = xServerCredentialManager.readToken()) {
+            is VmResult.Success -> res.value
+            is VmResult.Failure -> null
+        }
+
+    private fun xServerHostFor(node: digital.vmstudio.code.core.project.ClusterNode): String =
+        node.tailscaleIp.ifBlank { node.localIp }.ifBlank { node.ip }.ifBlank { node.host }
+
+    private fun setXServerInfo(nodeId: String, message: String) {
+        _uiState.update { it.copy(xServerInfoByNode = it.xServerInfoByNode + (nodeId to message)) }
+    }
+
+    private fun summarizeXServerHealth(json: String): String {
+        val battery = Regex(""""batteryPercent":\s*(-?\d+)""").find(json)?.groupValues?.getOrNull(1)
+        val role = Regex(""""role":\s*"([^"]*)"""").find(json)?.groupValues?.getOrNull(1)
+        val charging = Regex(""""batteryCharging":\s*(true|false)""").find(json)?.groupValues?.getOrNull(1)
+        val parts = listOfNotNull(
+            role?.takeIf { it.isNotBlank() }?.let { "Role $it" },
+            battery?.takeIf { it != "-1" }?.let { "Battery $it%${if (charging == "true") " charging" else ""}" },
+            "X-Server online",
+        )
+        return parts.joinToString(" · ")
     }
 
     fun installApk(rawPath: String) {

@@ -16,6 +16,7 @@ enum class SecretType {
     OAUTH_REFRESH_TOKEN,
     GIT_HTTP_TOKEN,
     HUB_API_KEY,
+    XSERVER_PAIRING_TOKEN,
     GENERIC,
 }
 

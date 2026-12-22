@@ -157,6 +157,8 @@ data class ClusterNode(
     val localPort: Int = 22,
     val user: String = "",
     val models: List<String> = emptyList(),
+    /** X-Server TLS Computer Use port advertised by phone workers (19091); 0 for plain SSH nodes. */
+    val xserverPort: Int = 0,
 ) {
     val isOnline: Boolean get() = status.equals("online", ignoreCase = true)
     val isStandby: Boolean get() = status.equals("standby", ignoreCase = true)
@@ -1053,6 +1055,7 @@ class VmProjectHubClient @Inject constructor(
                             localPort = obj.long("local_port")?.toInt() ?: 22,
                             user = obj.str("user").orEmpty(),
                             models = modelsList,
+                            xserverPort = obj.long("xserver_port")?.toInt() ?: 0,
                         )
                     }
                     VmResult.Success(nodes)

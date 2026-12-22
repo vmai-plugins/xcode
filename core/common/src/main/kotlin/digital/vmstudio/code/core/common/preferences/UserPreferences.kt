@@ -52,6 +52,8 @@ data class UserPreferences(
     /** Legacy plaintext value, read only so it can be migrated into secure storage. */
     val legacyHubApiKey: String? = null,
     val hubUserTokenCredentialId: String? = null,
+    /** Credential reference for the worker phone's X-Server pairing token. */
+    val xServerPairingCredentialId: String? = null,
     val hubBaseUrl: String = DEFAULT_HUB_BASE_URL,
     val biometricLockEnabled: Boolean = false,
     /**

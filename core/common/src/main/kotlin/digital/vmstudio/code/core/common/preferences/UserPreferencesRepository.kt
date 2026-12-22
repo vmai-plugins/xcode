@@ -118,6 +118,14 @@ class UserPreferencesRepository @Inject constructor(
         }
     }
 
+    suspend fun setXServerPairingCredentialId(credentialId: String?) = edit {
+        if (credentialId.isNullOrBlank()) {
+            it.remove(Keys.XSERVER_PAIRING_CREDENTIAL)
+        } else {
+            it[Keys.XSERVER_PAIRING_CREDENTIAL] = credentialId
+        }
+    }
+
     suspend fun setHubBaseUrl(url: String) = edit {
         val trimmed = url.trim().removeSuffix("/")
         if (trimmed.isNotBlank()) {
@@ -282,6 +290,7 @@ class UserPreferencesRepository @Inject constructor(
             hubApiKeyCredentialId = this[Keys.HUB_API_KEY_CREDENTIAL],
             legacyHubApiKey = this[Keys.HUB_API_KEY],
             hubUserTokenCredentialId = this[Keys.HUB_USER_TOKEN_CREDENTIAL],
+            xServerPairingCredentialId = this[Keys.XSERVER_PAIRING_CREDENTIAL],
             hubBaseUrl = this[Keys.HUB_BASE_URL] ?: defaults.hubBaseUrl,
             biometricLockEnabled = this[Keys.BIOMETRIC_LOCK_ENABLED] ?: defaults.biometricLockEnabled,
             autoConnectServerId = this[Keys.AUTO_CONNECT_SERVER_ID],
@@ -395,6 +404,7 @@ class UserPreferencesRepository @Inject constructor(
         val HUB_API_KEY = stringPreferencesKey("hub_api_key")
         val HUB_API_KEY_CREDENTIAL = stringPreferencesKey("hub_api_key_credential")
         val HUB_USER_TOKEN_CREDENTIAL = stringPreferencesKey("hub_user_token_credential")
+        val XSERVER_PAIRING_CREDENTIAL = stringPreferencesKey("xserver_pairing_credential")
         val HUB_BASE_URL = stringPreferencesKey("hub_base_url")
         val BIOMETRIC_LOCK_ENABLED = booleanPreferencesKey("biometric_lock_enabled")
         val GOOGLE_DRIVE_TOKEN_CREDENTIAL = stringPreferencesKey("google_drive_token_credential")

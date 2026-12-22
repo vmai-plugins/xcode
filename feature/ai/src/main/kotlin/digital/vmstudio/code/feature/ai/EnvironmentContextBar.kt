@@ -28,9 +28,11 @@ import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -95,6 +97,12 @@ fun EnvironmentContextBar(
     clusterNodes: List<ClusterNode> = emptyList(),
     clusterReachability: Map<String, NodePhoneReachability> = emptyMap(),
     isRefreshingCluster: Boolean = false,
+    xServerInfoByNode: Map<String, String> = emptyMap(),
+    xServerBusyNodeId: String? = null,
+    hasXServerToken: Boolean = false,
+    onCheckXServerNode: (ClusterNode) -> Unit = {},
+    onSetXServerRuntime: (ClusterNode, Boolean) -> Unit = { _, _ -> },
+    onSaveXServerToken: (String) -> Unit = {},
     activeServerId: String? = null,
     canSwitchNode: Boolean = true,
     onOpenProjectPicker: () -> Unit,
@@ -113,6 +121,12 @@ fun EnvironmentContextBar(
             nodes = clusterNodes,
             reachability = clusterReachability,
             isRefreshing = isRefreshingCluster,
+            xServerInfoByNode = xServerInfoByNode,
+            xServerBusyNodeId = xServerBusyNodeId,
+            hasXServerToken = hasXServerToken,
+            onCheckXServerNode = onCheckXServerNode,
+            onSetXServerRuntime = onSetXServerRuntime,
+            onSaveXServerToken = onSaveXServerToken,
             activeServerId = activeServerId,
             canSwitchNode = canSwitchNode,
             onDismiss = { showClusterDialog = false },
@@ -209,6 +223,12 @@ private fun ClusterInfoDialog(
     nodes: List<ClusterNode>,
     reachability: Map<String, NodePhoneReachability>,
     isRefreshing: Boolean,
+    xServerInfoByNode: Map<String, String>,
+    xServerBusyNodeId: String?,
+    hasXServerToken: Boolean,
+    onCheckXServerNode: (ClusterNode) -> Unit,
+    onSetXServerRuntime: (ClusterNode, Boolean) -> Unit,
+    onSaveXServerToken: (String) -> Unit,
     activeServerId: String?,
     canSwitchNode: Boolean,
     onDismiss: () -> Unit,
@@ -218,6 +238,7 @@ private fun ClusterInfoDialog(
     val onlineCount = nodes.count { it.isOnline }
     val standbyCount = nodes.count { it.isStandby }
     val offlineCount = (nodes.size - onlineCount - standbyCount).coerceAtLeast(0)
+    var xServerTokenInput by remember { mutableStateOf("") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -250,6 +271,28 @@ private fun ClusterInfoDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                if (!hasXServerToken) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        OutlinedTextField(
+                            value = xServerTokenInput,
+                            onValueChange = { xServerTokenInput = it },
+                            label = { Text("X-Server pairing token") },
+                            placeholder = { Text("Realme par X-Server app se copy karo") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        TextButton(
+                            onClick = {
+                                onSaveXServerToken(xServerTokenInput)
+                                xServerTokenInput = ""
+                            },
+                            enabled = xServerTokenInput.isNotBlank(),
+                        ) {
+                            Text("Save worker token")
+                        }
+                    }
+                }
                 if (nodes.isEmpty()) {
                     Text(
                         "No live telemetry nodes detected. Local Phone storage and your configured SSH servers remain ready.",
@@ -263,6 +306,11 @@ private fun ClusterInfoDialog(
                             reachability = reachability[node.id],
                             isActiveTarget = node.id == activeServerId,
                             canSwitchNode = canSwitchNode,
+                            xServerInfo = xServerInfoByNode[node.id],
+                            xServerBusy = xServerBusyNodeId == node.id,
+                            onCheckXServer = { onCheckXServerNode(node) },
+                            onRuntimeStart = { onSetXServerRuntime(node, true) },
+                            onRuntimeStop = { onSetXServerRuntime(node, false) },
                             onSelect = { onSelectNode(node.id) },
                         )
                     }
@@ -308,6 +356,11 @@ private fun NodeRow(
     reachability: NodePhoneReachability?,
     isActiveTarget: Boolean,
     canSwitchNode: Boolean,
+    xServerInfo: String?,
+    xServerBusy: Boolean,
+    onCheckXServer: () -> Unit,
+    onRuntimeStart: () -> Unit,
+    onRuntimeStop: () -> Unit,
     onSelect: () -> Unit,
 ) {
     val (dotColor, statusLabel) = when {
@@ -447,6 +500,44 @@ private fun NodeRow(
                             .clickable(onClick = onSelect)
                             .padding(horizontal = 6.dp, vertical = 2.dp),
                     )
+                }
+            }
+
+            val isPhoneWorker = node.xserverPort > 0 ||
+                node.id.contains("xserver", ignoreCase = true) ||
+                node.id.contains("realme", ignoreCase = true) ||
+                node.id.contains("phone", ignoreCase = true)
+            if (isPhoneWorker) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = xServerInfo ?: "X-Server · port ${node.xserverPort.takeIf { it > 0 } ?: 19091}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (xServerBusy) {
+                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                    } else {
+                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            TextButton(onClick = onCheckXServer) {
+                                Text("Health", style = MaterialTheme.typography.labelSmall)
+                            }
+                            TextButton(onClick = onRuntimeStart) {
+                                Text("Start", style = MaterialTheme.typography.labelSmall)
+                            }
+                            TextButton(onClick = onRuntimeStop) {
+                                Text(
+                                    "Stop",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

@@ -32,6 +32,34 @@ class XServerComputerUseClient @Inject constructor() {
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
     }
 
+    suspend fun health(
+        host: String = DEFAULT_HOST,
+        port: Int = DEFAULT_PORT,
+        token: String,
+        tlsFingerprint: String? = null,
+    ): VmResult<String> = get(host, port, "/health", token, tlsFingerprint)
+
+    suspend fun info(
+        host: String = DEFAULT_HOST,
+        port: Int = DEFAULT_PORT,
+        token: String,
+        tlsFingerprint: String? = null,
+    ): VmResult<String> = get(host, port, "/info", token, tlsFingerprint)
+
+    suspend fun runtimeStart(
+        host: String = DEFAULT_HOST,
+        port: Int = DEFAULT_PORT,
+        token: String,
+        tlsFingerprint: String? = null,
+    ): VmResult<String> = post(host, port, "/runtime/start", "{}", token, tlsFingerprint)
+
+    suspend fun runtimeStop(
+        host: String = DEFAULT_HOST,
+        port: Int = DEFAULT_PORT,
+        token: String,
+        tlsFingerprint: String? = null,
+    ): VmResult<String> = post(host, port, "/runtime/stop", "{}", token, tlsFingerprint)
+
     suspend fun screenInfo(
         host: String = DEFAULT_HOST,
         port: Int = DEFAULT_PORT,
