@@ -58,6 +58,13 @@ class AgentWakeLockManager @Inject constructor(
                 }.onFailure {
                     VmLog.w(LogCategory.AI, TAG, "Failed to acquire wake lock: ${it.message}")
                 }
+            } else {
+                // Refresh the deadline: launching the next/queued run while
+                // this one holds the lock pushes the 15-minute expiry out.
+                runCatching {
+                    if (wakeLock?.isHeld == true) wakeLock?.release()
+                    wakeLock?.acquire(MAX_WAKE_LOCK_TIMEOUT_MILLIS)
+                }
             }
         }
     }

@@ -50,9 +50,30 @@ import digital.vmstudio.code.core.ui.theme.VmTheme
 
 private val WHITESPACE_REGEX = Regex("\\s+")
 
-/** The chip's text: a gateway id's last part, so `auto/best-coding` reads `best-coding`. */
-internal fun modelChipLabel(selectedModel: String): String =
-    selectedModel.substringAfterLast('/').ifBlank { "Select model" }
+/**
+ * The chip's text. The provider prefix stays visible (`cl/…` vs `agy/…`
+ * matters — stripped ids are rejected with 404 by some pools), and long
+ * ids middle-elide so both ends remain readable.
+ */
+internal fun modelChipLabel(selectedModel: String): String {
+    val id = selectedModel.trim()
+    if (id.isEmpty()) return "Select model"
+    if (id.length <= 20) return id
+    val prefix = id.substringBefore('/', "")
+    val tail = id.substringAfterLast('/').ifBlank { id }
+    val head = if (prefix.isNotEmpty() && tail != id) "$prefix/" else ""
+    val budget = (20 - head.length - 1).coerceAtLeast(6)
+    val shownTail = if (tail.length > budget) tail.takeLast(budget) else tail
+    return "$head…$shownTail"
+}
+
+/** Compact context-window suffix for the chip, e.g. `1M ctx`, `128K ctx`. */
+internal fun contextChipSuffix(tokens: Int): String = when {
+    tokens >= 1_000_000 -> "${tokens / 1_000_000}M ctx"
+    tokens >= 1_000 -> "${tokens / 1_000}K ctx"
+    tokens > 0 -> "$tokens ctx"
+    else -> ""
+}
 
 /**
  * Models whose id contains every word of [query], in any order and any case.
@@ -86,7 +107,18 @@ internal fun ModelPicker(
     onSync: () -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
-    ComposerChip(label = modelChipLabel(selectedModel), enabled = enabled, onClick = { open = true })
+    val chipSuffix = buildList {
+        if (selectedModel in omniModels.freeIds) add("FREE")
+        omniModels.contextLimits[selectedModel]
+            ?.let { contextChipSuffix(it) }
+            ?.takeIf(String::isNotEmpty)
+            ?.let { add(it) }
+    }.joinToString(" · ")
+    ComposerChip(
+        label = if (chipSuffix.isBlank()) modelChipLabel(selectedModel) else "${modelChipLabel(selectedModel)} · $chipSuffix",
+        enabled = enabled,
+        onClick = { open = true },
+    )
     if (open) {
         ModelPickerSheet(
             selectedModel = selectedModel,

@@ -113,6 +113,21 @@ internal class ComposerTextState(initialText: String = "") {
     var text by mutableStateOf(initialText)
 }
 
+/**
+ * Per-conversation composer drafts, held process-wide so switching chats
+ * (and backgrounding) never loses typed-but-unsent text. Cleared on send.
+ */
+internal object ChatDraftStore {
+    private val drafts = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    fun get(conversationId: String?): String? = conversationId?.let { drafts[it] }
+
+    fun put(conversationId: String?, text: String) {
+        if (conversationId.isNullOrBlank()) return
+        if (text.isBlank()) drafts.remove(conversationId) else drafts[conversationId] = text
+    }
+}
+
 /** Flat, rounded input like Claude's: text on top, small pickers and send below. */
 @Composable
 internal fun ModernComposer(

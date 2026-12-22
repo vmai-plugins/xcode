@@ -40,9 +40,13 @@ class ModelSearchTest {
     }
 
     @Test
-    fun `chip shows the last part of a gateway id`() {
-        assertEquals("best-coding", modelChipLabel("auto/best-coding"))
+    fun `chip shows the full gateway id, middle-elided when long`() {
+        assertEquals("auto/best-coding", modelChipLabel("auto/best-coding"))
         assertEquals("glm-5.3", modelChipLabel("glm-5.3"))
+        assertEquals("Select model", modelChipLabel(""))
+        val long = modelChipLabel("cl/google/gemini-4-hydrogen-tiered-high")
+        assertTrue(long.startsWith("cl/…"), long)
+        assertTrue(long.endsWith("tiered-high"), long)
     }
 
     @Test

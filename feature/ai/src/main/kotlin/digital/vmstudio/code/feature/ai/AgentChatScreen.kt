@@ -115,7 +115,14 @@ fun AgentChatScreen(
     val spacing = VmTheme.spacing
     val listState = rememberLazyListState()
     val composerFocusRequester = remember { FocusRequester() }
-    val composerTextState = remember { ComposerTextState(state.initialPrompt.orEmpty()) }
+    val composerConversationId = state.conversationId
+    val composerTextState = remember(composerConversationId) {
+        ComposerTextState(ChatDraftStore.get(composerConversationId) ?: state.initialPrompt.orEmpty())
+    }
+    androidx.compose.runtime.LaunchedEffect(composerConversationId) {
+        androidx.compose.runtime.snapshotFlow { composerTextState.text }
+            .collect { draft -> ChatDraftStore.put(composerConversationId, draft) }
+    }
     val lastUserPrompt = remember(state.transcript) {
         state.transcript.filterIsInstance<TranscriptItem.UserPrompt>().lastOrNull()?.text
     }
