@@ -27,6 +27,27 @@ object PhoneVpsConfig {
         val clean = host.trim()
         return clean == HOST || clean.equals("localhost", ignoreCase = true)
     }
+
+    const val TERMUX_PACKAGE = "com.termux"
+
+    fun isTermuxInstalled(context: Context): Boolean =
+        runCatching {
+            context.packageManager.getPackageInfo(TERMUX_PACKAGE, 0)
+            true
+        }.getOrDefault(false)
+
+    /**
+     * Termux runs under its own Android appId, and its Unix username is
+     * `u<userId>_a<appId-10000>` (e.g. uid 10291 -> u0_a291). That uid is
+     * public via ApplicationInfo, so the username can be auto-detected
+     * instead of asking the user to run `whoami` and type it.
+     */
+    fun detectTermuxUsername(context: Context): String? = runCatching {
+        val uid = context.packageManager.getApplicationInfo(TERMUX_PACKAGE, 0).uid
+        val userId = uid / 100_000
+        val suffix = (uid % 100_000) - 10_000
+        if (suffix < 0) null else "u${userId}_a$suffix"
+    }.getOrNull()
 }
 
 /** Single-quotes a value for POSIX shells, escaping embedded single quotes safely. */

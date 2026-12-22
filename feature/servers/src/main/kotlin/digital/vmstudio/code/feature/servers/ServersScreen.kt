@@ -1,5 +1,6 @@
 package digital.vmstudio.code.feature.servers
 
+import android.content.Intent
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -54,6 +55,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -82,6 +84,10 @@ import digital.vmstudio.code.core.ui.component.VmEmptyState
 import digital.vmstudio.code.core.ui.component.VmErrorPanel
 import digital.vmstudio.code.core.ui.component.VmSectionHeader
 import digital.vmstudio.code.core.ui.theme.VmTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.net.InetSocketAddress
+import java.net.Socket
 
 @Composable
 fun ServersScreen(
@@ -137,6 +143,9 @@ internal fun ServersContent(
     var pendingDeletion by remember { mutableStateOf<Server?>(null) }
     var showRadarDialog by remember { mutableStateOf(false) }
     var quickConnectTarget by remember { mutableStateOf<QuickConnectTarget?>(null) }
+    val context = LocalContext.current
+    val termuxInstalled = remember { digital.vmstudio.code.core.common.format.PhoneVpsConfig.isTermuxInstalled(context) }
+    val detectedTermuxUsername = remember { digital.vmstudio.code.core.common.format.PhoneVpsConfig.detectTermuxUsername(context) }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -175,6 +184,20 @@ internal fun ServersContent(
             item(key = "phone_vps_banner") {
                 PhoneVpsBanner(
                     isListening = state.isPhoneVpsListening,
+                    termuxInstalled = termuxInstalled,
+                    detectedUsername = detectedTermuxUsername,
+                    onOpenTermux = {
+                        val launch = context.packageManager.getLaunchIntentForPackage(
+                            digital.vmstudio.code.core.common.format.PhoneVpsConfig.TERMUX_PACKAGE,
+                        )
+                        if (launch != null) {
+                            context.startActivity(launch)
+                        } else {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://f-droid.org/packages/com.termux/")),
+                            )
+                        }
+                    },
                     onRefreshStatus = onRefreshPhoneVpsStatus,
                     onConnectPhoneVps = {
                         val existing = state.servers.firstOrNull {
@@ -189,7 +212,7 @@ internal fun ServersContent(
                                 name = cfg.DEFAULT_NAME,
                                 host = cfg.HOST,
                                 port = cfg.PORT,
-                                username = "",
+                                username = detectedTermuxUsername ?: "",
                                 preferredShell = cfg.DEFAULT_SHELL,
                                 defaultDirectory = cfg.DEFAULT_HOME,
                             )
@@ -277,6 +300,7 @@ internal fun ServersContent(
     quickConnectTarget?.let { target ->
         QuickConnectPasswordDialog(
             target = target,
+            detectedUsername = detectedTermuxUsername,
             onDismiss = { quickConnectTarget = null },
             onConnect = { username, password ->
                 onQuickAddServer(
@@ -322,6 +346,9 @@ internal fun ServersContent(
 @Composable
 private fun PhoneVpsBanner(
     isListening: Boolean,
+    termuxInstalled: Boolean = true,
+    detectedUsername: String? = null,
+    onOpenTermux: () -> Unit = {},
     onRefreshStatus: () -> Unit,
     onConnectPhoneVps: () -> Unit,
     onOpenRadar: () -> Unit,
@@ -358,7 +385,11 @@ private fun PhoneVpsBanner(
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = if (isListening) "Listening" else "Not Running",
+                        text = when {
+                            isListening -> "Listening"
+                            !termuxInstalled -> "Termux not found"
+                            else -> "sshd not running"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = if (isListening) Color(0xFF22C55E) else Color(0xFFF59E0B),
                         fontWeight = FontWeight.SemiBold,
@@ -378,6 +409,14 @@ private fun PhoneVpsBanner(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (detectedUsername != null) {
+                Text(
+                    text = "Detected Termux user: $detectedUsername ✓",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -397,13 +436,21 @@ private fun PhoneVpsBanner(
                 }
 
                 Button(
-                    onClick = onConnectPhoneVps,
+                    onClick = if (isListening) onConnectPhoneVps else onOpenTermux,
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(8.dp),
                 ) {
                     Icon(Icons.Default.PhoneAndroid, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Connect Phone", fontSize = 12.sp, maxLines = 1)
+                    Text(
+                        text = when {
+                            !termuxInstalled -> "Get Termux"
+                            isListening -> "Connect Phone"
+                            else -> "Open Termux"
+                        },
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                    )
                 }
             }
 
@@ -678,12 +725,27 @@ private fun ServerCard(
 @Composable
 private fun QuickConnectPasswordDialog(
     target: QuickConnectTarget,
+    detectedUsername: String? = null,
     onDismiss: () -> Unit,
     onConnect: (username: String, password: String) -> Unit,
     onOpenManual: () -> Unit,
 ) {
     var username by remember(target) { mutableStateOf(target.username) }
     var password by remember { mutableStateOf("") }
+    val isLocalTermux = digital.vmstudio.code.core.common.format.PhoneVpsConfig.isPhoneVpsHost(target.host)
+    var sshdRunning by remember(target) { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(target) {
+        if (isLocalTermux) {
+            sshdRunning = withContext(Dispatchers.IO) {
+                runCatching {
+                    Socket().use { socket ->
+                        socket.connect(InetSocketAddress(target.host, target.port), 600)
+                    }
+                    true
+                }.getOrDefault(false)
+            }
+        }
+    }
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -739,14 +801,28 @@ private fun QuickConnectPasswordDialog(
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 ) {
                     Text(
-                        text = if (target.host == "127.0.0.1") {
-                            "Enter the Termux username printed by `whoami` (e.g. u0_a291) and the password you set with `passwd`."
-                        } else {
-                            "Enter SSH credentials to connect securely."
+                        text = when {
+                            isLocalTermux && detectedUsername != null ->
+                                "Username auto-detected from Termux: $detectedUsername ✓ — just enter the password and tap Connect."
+                            target.host == "127.0.0.1" ->
+                                "Enter the Termux username printed by `whoami` (e.g. u0_a291) and the password you set with `passwd`."
+                            else -> "Enter SSH credentials to connect securely."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(10.dp),
+                    )
+                }
+
+                if (isLocalTermux) {
+                    Text(
+                        text = when (sshdRunning) {
+                            true -> "● sshd is running (8022 listening)"
+                            false -> "● sshd is not running — open Termux, run `sshd`, then connect"
+                            null -> "● Checking sshd…"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (sshdRunning == true) Color(0xFF22C55E) else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
 
@@ -771,6 +847,13 @@ private fun QuickConnectPasswordDialog(
                     ),
                 )
 
+                Button(
+                    onClick = { onConnect(username, password) },
+                    enabled = username.isNotBlank() && password.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth().height(52.dp),
+                ) {
+                    Text("Connect", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -779,16 +862,8 @@ private fun QuickConnectPasswordDialog(
                     TextButton(onClick = onOpenManual) {
                         Text("Manual Setup", fontSize = 12.sp)
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = onDismiss) {
-                            Text("Cancel")
-                        }
-                        Button(
-                            onClick = { onConnect(username, password) },
-                            enabled = username.isNotBlank() && password.isNotBlank(),
-                        ) {
-                            Text("Connect")
-                        }
+                    TextButton(onClick = onDismiss) {
+                        Text("Cancel")
                     }
                 }
             }

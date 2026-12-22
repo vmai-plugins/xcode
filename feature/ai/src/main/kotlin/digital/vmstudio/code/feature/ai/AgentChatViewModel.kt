@@ -1316,6 +1316,7 @@ class AgentChatViewModel @Inject constructor(
                         val reachability = projectHubClient.probeClusterReachability(res.value)
                         _uiState.update { it.copy(clusterReachability = reachability) }
                         projectHubClient.syncFleetToLocalRepositories(cachedNodes = res.value)
+                        autoCheckPhoneWorkers(res.value)
                     }
                     is digital.vmstudio.code.core.common.result.VmResult.Failure -> {
                         VmLog.d(LogCategory.AI, TAG, "Cluster nodes fetch failed: ${res.error.summary}")
@@ -1402,6 +1403,29 @@ class AgentChatViewModel @Inject constructor(
 
     private fun setXServerInfo(nodeId: String, message: String) {
         _uiState.update { it.copy(xServerInfoByNode = it.xServerInfoByNode + (nodeId to message)) }
+    }
+
+    /** Silently refreshes phone-worker health (battery/role) whenever the
+     * cluster list loads, so the dashboard is informative with zero taps. */
+    private suspend fun autoCheckPhoneWorkers(
+        nodes: List<digital.vmstudio.code.core.project.ClusterNode>,
+    ) {
+        val workers = nodes.filter { node ->
+            node.xserverPort > 0 ||
+                node.id.contains("xserver", ignoreCase = true) ||
+                node.id.contains("realme", ignoreCase = true) ||
+                node.id.contains("phone", ignoreCase = true)
+        }
+        if (workers.isEmpty()) return
+        val token = xServerTokenOrNull().takeIf { !it.isNullOrBlank() } ?: return
+        workers.forEach { node ->
+            val host = xServerHostFor(node)
+            val port = node.xserverPort.takeIf { it > 0 } ?: XServerComputerUseClient.DEFAULT_PORT
+            when (val res = xServerClient.health(host = host, port = port, token = token)) {
+                is VmResult.Success -> setXServerInfo(node.id, summarizeXServerHealth(res.value))
+                is VmResult.Failure -> setXServerInfo(node.id, "X-Server unreachable: ${res.error.summary}")
+            }
+        }
     }
 
     private fun summarizeXServerHealth(json: String): String {
