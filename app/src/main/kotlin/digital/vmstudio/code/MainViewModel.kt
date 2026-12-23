@@ -47,6 +47,10 @@ class MainViewModel @Inject constructor(
     private val serverSelectionResolver: ServerSelectionResolver,
 ) : ViewModel() {
 
+    private var lastAutoConnectAttemptAt = 0L
+    private var lastAutoConnectTargetId: String? = null
+    private val autoConnectCooldownMillis = 5 * 60_000L
+
     init {
         ensureAutoConnect()
         viewModelScope.launch {
@@ -70,6 +74,14 @@ class MainViewModel @Inject constructor(
                     ).server?.id ?: return@launch
 
                     val currentState = connectionManager.states.value[targetServerId]
+                    val now = System.currentTimeMillis()
+                    if (targetServerId == lastAutoConnectTargetId &&
+                        now - lastAutoConnectAttemptAt < autoConnectCooldownMillis
+                    ) {
+                        return@launch
+                    }
+                    lastAutoConnectTargetId = targetServerId
+                    lastAutoConnectAttemptAt = now
                     if (currentState !is SshConnectionState.Connected && currentState !is SshConnectionState.Connecting) {
                         connectionManager.session(targetServerId)
                     }

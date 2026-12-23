@@ -133,7 +133,7 @@ class ServerEditViewModel @Inject constructor(
                 draft.copy(
                     name = if (draft.name.isBlank() || draft.name.startsWith("Cloud") || draft.name.startsWith("Personal") || draft.name.startsWith("Linux") || draft.name.startsWith("Server")) cfg.DEFAULT_NAME else draft.name,
                     host = if (draft.host.isBlank()) cfg.HOST else draft.host,
-                    port = cfg.PORT.toString(),
+                port = if (draft.host.isBlank() || cfg.isPhoneVpsHost(draft.host)) cfg.PORT.toString() else draft.port.ifBlank { "22" },
                     preferredShell = cfg.DEFAULT_SHELL,
                     defaultDirectory = if (draft.defaultDirectory.isBlank() || draft.defaultDirectory == "/root" || draft.defaultDirectory.contains(":")) cfg.DEFAULT_HOME else draft.defaultDirectory,
                     environment = ServerEnvironment.DEVELOPMENT,

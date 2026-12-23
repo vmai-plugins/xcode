@@ -1114,11 +1114,12 @@ class VmProjectHubClient @Inject constructor(
         }
 
         var count = 0
-        val existingServers = try {
-            serverRepository.servers.first().associateBy { it.id }
+        val existingList = try {
+            serverRepository.servers.first()
         } catch (_: Exception) {
-            emptyMap()
+            emptyList()
         }
+        val existingServers = existingList.associateBy { it.id }
 
         // Never invent reachable infrastructure after discovery failure.
         // An empty result is truthful; callers may retry discovery explicitly.
@@ -1126,11 +1127,15 @@ class VmProjectHubClient @Inject constructor(
 
         for (node in effectiveNodes) {
             if (node.id.isBlank() || node.id == "unknown") continue
-            val existing = existingServers[node.id]
             val resolvedHost = node.host.ifBlank { node.localIp.ifBlank { node.ip }.ifBlank { node.tailscaleIp } }
             if (resolvedHost.isBlank()) continue
-
-            val resolvedPort = existing?.port?.toString() ?: node.port.takeIf { it > 0 }?.toString() ?: "22"
+            // Gateway is authoritative for fleet ports (self-heals stale wrong
+            // ports), and existing entries match by id OR by host+port so a
+            // manually created duplicate merges instead of multiplying.
+            val nodePort = node.port.takeIf { it > 0 }?.toString() ?: "22"
+            val existing = existingServers[node.id]
+                ?: existingList.firstOrNull { it.host == resolvedHost && it.port.toString() == nodePort }
+            val resolvedPort = nodePort
             val resolvedUser = existing?.username?.ifBlank { node.user.ifBlank { "tripc" } }
                 ?: node.user.ifBlank { if (node.id.contains("vps")) "root" else "tripc" }
 

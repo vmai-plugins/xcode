@@ -22,6 +22,23 @@ import java.util.concurrent.TimeoutException
  */
 internal object SshErrorMapper {
 
+    /** 8022 is Termux-on-a-phone; pointing it at a public VPS is a common setup mistake. */
+    private fun portMismatchHint(server: Server): String =
+        if (server.port == 8022 && !isLocalOrPrivateHost(server.host)) {
+            "Port 8022 is usually Termux on a phone — for a VPS, SSH is usually port 22. "
+        } else ""
+
+    private fun isLocalOrPrivateHost(host: String): Boolean {
+        val h = host.trim().lowercase()
+        if (h == "localhost" || h.endsWith(".local")) return true
+        if (h.startsWith("127.") || h.startsWith("192.168.") || h.startsWith("10.") || h.startsWith("100.")) return true
+        if (h.startsWith("172.")) {
+            val second = h.split('.').getOrNull(1)?.toIntOrNull()
+            if (second != null && second in 16..31) return true
+        }
+        return false
+    }
+
     fun map(server: Server, throwable: Throwable, verdict: HostKeyVerdict? = null): VmError {
         // A host-key rejection surfaces from sshj as a generic transport failure, so
         // the verifier's recorded verdict is the only reliable signal.
@@ -85,7 +102,7 @@ internal object SshErrorMapper {
                 summary = "Connection refused",
                 reason = "Nothing is accepting connections on port ${server.port}.",
                 suggestedAction = "Check that sshd is running and that the port is correct. " +
-                    "Some hosts run SSH on a non-standard port.",
+                    "Some hosts run SSH on a non-standard port. " + portMismatchHint(server),
                 retryable = true,
                 host = server.host,
                 port = server.port,
@@ -108,7 +125,8 @@ internal object SshErrorMapper {
                 reason = "${server.host}:${server.port} did not respond within " +
                     "${server.connectTimeoutMillis / 1000} seconds.",
                 suggestedAction = "The host may be down, or a firewall may be dropping the " +
-                    "connection. Increase the timeout in the server settings if the host is slow.",
+                    "connection. " + portMismatchHint(server) +
+                    "Increase the timeout in the server settings if the host is slow.",
                 retryable = true,
                 host = server.host,
                 port = server.port,

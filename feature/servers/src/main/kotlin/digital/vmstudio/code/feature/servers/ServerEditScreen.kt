@@ -402,6 +402,16 @@ fun ServerEditScreen(
                 }
             }
 
+            if (state.draft.port == "8022" &&
+                !digital.vmstudio.code.core.common.format.PhoneVpsConfig.isPhoneVpsHost(state.draft.host)
+            ) {
+                Text(
+                    text = "⚠️ Port 8022 usually Termux on a phone ke liye hota hai. Agar ye VPS hai to port 22 rakho.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+
             // --- 3. Authentication Section ---
             CardSection(title = "Authentication") {
                 AuthMethodSelector(
