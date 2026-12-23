@@ -90,6 +90,24 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
+/** Per-conversation scroll memory so switching chats returns to the same spot. */
+internal object ChatScrollStore {
+    private val indices = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private val followingByChat = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
+    fun indexFor(conversationId: String?): Int = conversationId?.let { indices[it] } ?: 0
+
+    fun putIndex(conversationId: String?, index: Int) {
+        if (!conversationId.isNullOrBlank() && index > 0) indices[conversationId] = index
+    }
+
+    fun wasFollowing(conversationId: String?): Boolean = conversationId?.let { followingByChat[it] } ?: true
+
+    fun putFollowing(conversationId: String?, value: Boolean) {
+        if (!conversationId.isNullOrBlank()) followingByChat[conversationId] = value
+    }
+}
+
 @Composable
 fun AgentChatScreen(
     onNavigateBack: () -> Unit,
@@ -113,7 +131,15 @@ fun AgentChatScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val spacing = VmTheme.spacing
-    val listState = rememberLazyListState()
+    val scrollConversationId = state.conversationId
+    val listState = remember(scrollConversationId) {
+        androidx.compose.foundation.lazy.LazyListState(
+            firstVisibleItemIndex = ChatScrollStore.indexFor(scrollConversationId),
+        )
+    }
+    androidx.compose.runtime.DisposableEffect(scrollConversationId, listState) {
+        onDispose { ChatScrollStore.putIndex(scrollConversationId, listState.firstVisibleItemIndex) }
+    }
     val composerFocusRequester = remember { FocusRequester() }
     val composerConversationId = state.conversationId
     val composerTextState = remember(composerConversationId) {
@@ -229,7 +255,12 @@ fun AgentChatScreen(
         }
     }
 
-    FollowTail(listState, state.transcript)
+    FollowTail(
+        listState = listState,
+        transcript = state.transcript,
+        initialFollowing = ChatScrollStore.wasFollowing(scrollConversationId),
+        onFollowingChanged = { ChatScrollStore.putFollowing(scrollConversationId, it) },
+    )
 
     HostKeyPrompt(serverId = state.serverId)
 

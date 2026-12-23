@@ -1352,12 +1352,23 @@ private fun stripMarkdownForSpeech(text: String): String {
  * to read something earlier.
  */
 @Composable
-internal fun FollowTail(listState: LazyListState, transcript: List<TranscriptItem>) {
-    var following by remember { mutableStateOf(true) }
+internal fun FollowTail(
+    listState: LazyListState,
+    transcript: List<TranscriptItem>,
+    initialFollowing: Boolean = true,
+    onFollowingChanged: (Boolean) -> Unit = {},
+) {
+    var following by remember { mutableStateOf(initialFollowing) }
     LaunchedEffect(listState) {
         snapshotFlow { listState.isScrollInProgress to listState.canScrollForward }
             .collect { (scrolling, canScrollForward) ->
-                if (scrolling) following = !canScrollForward
+                if (scrolling) {
+                    val nowFollowing = !canScrollForward
+                    if (nowFollowing != following) {
+                        following = nowFollowing
+                        onFollowingChanged(nowFollowing)
+                    }
+                }
             }
     }
     val tailLength = (transcript.lastOrNull() as? TranscriptItem.StreamingText)?.text?.length ?: 0
