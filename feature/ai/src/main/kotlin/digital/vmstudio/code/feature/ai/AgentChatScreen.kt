@@ -89,7 +89,6 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
 /** Per-conversation scroll memory so switching chats returns to the same spot. */
 internal object ChatScrollStore {
     private val indices = java.util.concurrent.ConcurrentHashMap<String, Int>()
@@ -108,6 +107,7 @@ internal object ChatScrollStore {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AgentChatScreen(
     onNavigateBack: () -> Unit,
