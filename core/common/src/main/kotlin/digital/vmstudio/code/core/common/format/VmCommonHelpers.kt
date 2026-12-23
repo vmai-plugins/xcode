@@ -36,6 +36,16 @@ object PhoneVpsConfig {
             true
         }.getOrDefault(false)
 
+    /** This device's own IPv4 addresses (LAN/Tailscale Wi-Fi), for recognizing itself in scans. */
+    fun localIpv4Addresses(context: Context): Set<String> = runCatching {
+        java.net.NetworkInterface.getNetworkInterfaces().toList()
+            .flatMap { network -> network.inetAddresses.toList() }
+            .filterIsInstance<java.net.Inet4Address>()
+            .mapNotNull { it.hostAddress }
+            .filterNot { it.startsWith("127.") }
+            .toSet()
+    }.getOrDefault(emptySet())
+
     /**
      * Termux runs under its own Android appId, and its Unix username is
      * `u<userId>_a<appId-10000>` (e.g. uid 10291 -> u0_a291). That uid is

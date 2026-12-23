@@ -146,6 +146,7 @@ internal fun ServersContent(
     val context = LocalContext.current
     val termuxInstalled = remember { digital.vmstudio.code.core.common.format.PhoneVpsConfig.isTermuxInstalled(context) }
     val detectedTermuxUsername = remember { digital.vmstudio.code.core.common.format.PhoneVpsConfig.detectTermuxUsername(context) }
+    val localIpv4Addresses = remember { digital.vmstudio.code.core.common.format.PhoneVpsConfig.localIpv4Addresses(context) }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -289,7 +290,7 @@ internal fun ServersContent(
                         name = host.hostname ?: "Node ${host.ip}",
                         host = host.ip,
                         port = port.port,
-                        username = "tripc",
+                        username = if (host.ip in localIpv4Addresses) detectedTermuxUsername ?: "" else "tripc",
                     )
                 }
             },

@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
@@ -363,6 +364,14 @@ class AgentExecutionCoordinator @Inject constructor(
         wakeLockManager.acquire()
         notifyServiceStart()
         job.start()
+        // Keep the CPU/Wi-Fi locks alive for very long runs (their deadlines
+        // are finite); stop refreshing as soon as this run ends.
+        scope.launch {
+            while (job.isActive) {
+                delay(WAKE_LOCK_REFRESH_MILLIS)
+                if (job.isActive) wakeLockManager.refresh()
+            }
+        }
         return activeRun
     }
 
@@ -449,5 +458,6 @@ class AgentExecutionCoordinator @Inject constructor(
         private const val TAG = "AgentExecutionCoordinator"
         const val ACTION_START_EXECUTION = "digital.vmstudio.code.action.START_EXECUTION"
         const val ACTION_STOP_EXECUTION = "digital.vmstudio.code.action.STOP_EXECUTION"
+        private const val WAKE_LOCK_REFRESH_MILLIS = 10 * 60_000L
     }
 }

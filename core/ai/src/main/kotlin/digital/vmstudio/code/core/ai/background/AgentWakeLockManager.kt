@@ -69,6 +69,19 @@ class AgentWakeLockManager @Inject constructor(
         }
     }
 
+    /** Extends the current hold's deadline without changing the holder count. */
+    fun refresh() {
+        synchronized(lock) {
+            if (activeHolders <= 0) return
+            runCatching {
+                if (wakeLock?.isHeld == true) wakeLock?.release()
+                wakeLock?.acquire(MAX_WAKE_LOCK_TIMEOUT_MILLIS)
+            }.onFailure {
+                VmLog.w(LogCategory.AI, TAG, "Failed to refresh wake lock: ${it.message}")
+            }
+        }
+    }
+
     fun release() {
         synchronized(lock) {
             if (activeHolders > 0) {

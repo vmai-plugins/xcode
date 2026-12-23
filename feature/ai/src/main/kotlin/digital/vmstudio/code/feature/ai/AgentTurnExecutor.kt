@@ -363,6 +363,14 @@ class AgentTurnExecutor @Inject constructor(
             val gdriveToken = readCredentialSecret(currentPrefs.googleDriveTokenCredentialId)
             val gsheetsToken = readCredentialSecret(currentPrefs.googleSheetsTokenCredentialId) ?: gdriveToken
             val allPrefs = preferences.preferences.first()
+            val catalogSnapshot = modelCatalog.models.first()
+            // Self-heal stale stripped ids persisted by older catalogs: a bare
+            // `gemini-4-hydrogen` 404s on pools that require the full prefixed id.
+            val resolvedModelId = if (request.selectedModel in catalogSnapshot.ids || catalogSnapshot.ids.isEmpty()) {
+                request.selectedModel
+            } else {
+                catalogSnapshot.ids.firstOrNull { it.endsWith("/${request.selectedModel}") } ?: request.selectedModel
+            }
 
             val config = AgentRunConfig(
                 serverId = server,
@@ -371,12 +379,12 @@ class AgentTurnExecutor @Inject constructor(
                 images = staged.images,
                 resumeSessionId = priorConversation?.providerSessionId?.takeIf { it.startsWith(GATEWAY_SESSION_PREFIX) },
                 permissionMode = request.permissionMode,
-                model = request.selectedModel,
+                model = resolvedModelId,
                 history = priorHistory,
                 autoCompactTokens = allPrefs.agentMaxContextTokens,
                 contextChars = UserPreferences.contextChars(allPrefs.aiContextSize),
                 squadPreset = request.squadPreset,
-                modelContextLimits = modelCatalog.models.first().contextLimits,
+                modelContextLimits = catalogSnapshot.contextLimits,
                 webAccessEnabled = isWebSearchRequested || allPrefs.aiWebAccessEnabled,
                 maxIterations = allPrefs.agentMaxIterations,
                 maxCommandsPerRun = allPrefs.agentMaxCommandsPerRun,
