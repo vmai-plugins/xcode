@@ -21,7 +21,7 @@ import javax.net.ssl.X509TrustManager
 
 /**
  * Authenticated HTTPS client for X-Server's Computer Use & Device Automation API (port 19091).
- * Supports optional SHA-256 certificate fingerprint pinning for X-Server's self-signed TLS identity.
+ * Requires SHA-256 certificate fingerprint pinning for X-Server's self-signed TLS identity.
  */
 @Singleton
 class XServerComputerUseClient @Inject constructor() {
@@ -237,19 +237,20 @@ class XServerComputerUseClient @Inject constructor() {
         }
     }
 
-    private fun buildClient(expectedFingerprint: String?): OkHttpClient {
-        val normalizedPin = expectedFingerprint?.trim()?.lowercase()?.replace(":", "")?.takeIf { it.isNotEmpty() }
+    internal fun buildClient(expectedFingerprint: String?): OkHttpClient {
+        val pin = requireNotNull(normalizeWorkerFingerprint(expectedFingerprint)) {
+            "A verified X-Server SHA-256 fingerprint is required"
+        }.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
         val trustManager = object : X509TrustManager {
-            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
+            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+                throw java.security.cert.CertificateException("Client certificates not supported")
+            }
             override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
                 val leaf = chain?.firstOrNull()
                     ?: throw java.security.cert.CertificateException("Empty server certificate chain")
-                if (normalizedPin != null) {
-                    val digest = MessageDigest.getInstance("SHA-256").digest(leaf.encoded)
-                    val actual = digest.joinToString("") { "%02x".format(it) }
-                    if (actual != normalizedPin) {
-                        throw java.security.cert.CertificateException("X-Server TLS fingerprint mismatch")
-                    }
+                leaf.checkValidity()
+                if (!matchesWorkerCertificate(pin, leaf.encoded)) {
+                    throw java.security.cert.CertificateException("X-Server TLS fingerprint mismatch")
                 }
             }
             override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
@@ -259,10 +260,19 @@ class XServerComputerUseClient @Inject constructor() {
         }
         return OkHttpClient.Builder()
             .sslSocketFactory(sslContext.socketFactory, trustManager)
-            .hostnameVerifier { _, _ -> true }
+            .followRedirects(false)
+            .followSslRedirects(false)
             .connectTimeout(4, TimeUnit.SECONDS)
             .readTimeout(12, TimeUnit.SECONDS)
             .writeTimeout(6, TimeUnit.SECONDS)
             .build()
     }
 }
+
+private val workerFingerprint = Regex("[0-9a-fA-F]{64}|(?:[0-9a-fA-F]{2}:){31}[0-9a-fA-F]{2}")
+
+fun normalizeWorkerFingerprint(value: String?): String? = value?.trim()
+    ?.takeIf { workerFingerprint.matches(it) }?.replace(":", "")?.lowercase()
+
+internal fun matchesWorkerCertificate(pin: ByteArray, der: ByteArray): Boolean =
+    MessageDigest.isEqual(pin, MessageDigest.getInstance("SHA-256").digest(der))

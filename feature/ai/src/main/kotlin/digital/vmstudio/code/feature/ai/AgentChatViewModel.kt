@@ -20,6 +20,7 @@ import digital.vmstudio.code.core.ai.omniroute.OmniRouteModels
 import digital.vmstudio.code.core.ai.provider.AiProviderHealth
 import digital.vmstudio.code.core.ai.policy.PolicyManager
 import digital.vmstudio.code.core.ai.omniroute.agent.ToolApprovalGate
+import digital.vmstudio.code.core.ai.computeruse.normalizeWorkerFingerprint
 import digital.vmstudio.code.core.ai.computeruse.XServerComputerUseClient
 import digital.vmstudio.code.core.security.store.XServerCredentialManager
 
@@ -1306,7 +1307,7 @@ class AgentChatViewModel @Inject constructor(
             _uiState.update {
                 it.copy(
                     isRefreshingCluster = true,
-                    hasXServerToken = xServerCredentialManager.hasToken(),
+                    hasXServerToken = xServerPairingOrNull() != null,
                 )
             }
             try {
@@ -1329,9 +1330,11 @@ class AgentChatViewModel @Inject constructor(
         }
     }
 
-    fun saveXServerPairingToken(token: String) {
+    fun saveXServerPairingToken(token: String, fingerprint: String) {
+        val pin = normalizeWorkerFingerprint(fingerprint) ?: return
+        if (token.isBlank()) return
         viewModelScope.launch {
-            when (val res = xServerCredentialManager.storeToken(token)) {
+            when (val res = xServerCredentialManager.storeToken("paired-v1:$pin:${token.trim()}")) {
                 is VmResult.Success -> _uiState.update { it.copy(hasXServerToken = true) }
                 is VmResult.Failure -> VmLog.d(LogCategory.AI, TAG, "X-Server token save failed: ${res.error.summary}")
             }
@@ -1342,14 +1345,14 @@ class AgentChatViewModel @Inject constructor(
         viewModelScope.launch {
             _uiState.update { it.copy(xServerBusyNodeId = node.id) }
             try {
-                val token = xServerTokenOrNull()
-                if (token.isNullOrBlank()) {
-                    setXServerInfo(node.id, "Pairing token pehle save karo (upar wala field)")
+                val pairing = xServerPairingOrNull()
+                if (pairing == null) {
+                    setXServerInfo(node.id, "Save the token and verified certificate fingerprint first")
                     return@launch
                 }
                 val host = xServerHostFor(node)
                 val port = node.xserverPort.takeIf { it > 0 } ?: XServerComputerUseClient.DEFAULT_PORT
-                when (val res = xServerClient.health(host = host, port = port, token = token)) {
+                when (val res = xServerClient.health(host = host, port = port, token = pairing.second, tlsFingerprint = pairing.first)) {
                     is VmResult.Success -> setXServerInfo(node.id, summarizeXServerHealth(res.value))
                     is VmResult.Failure -> setXServerInfo(node.id, "X-Server unreachable: ${res.error.summary}")
                 }
@@ -1365,17 +1368,17 @@ class AgentChatViewModel @Inject constructor(
         viewModelScope.launch {
             _uiState.update { it.copy(xServerBusyNodeId = node.id) }
             try {
-                val token = xServerTokenOrNull()
-                if (token.isNullOrBlank()) {
-                    setXServerInfo(node.id, "Pairing token pehle save karo (upar wala field)")
+                val pairing = xServerPairingOrNull()
+                if (pairing == null) {
+                    setXServerInfo(node.id, "Save the token and verified certificate fingerprint first")
                     return@launch
                 }
                 val host = xServerHostFor(node)
                 val port = node.xserverPort.takeIf { it > 0 } ?: XServerComputerUseClient.DEFAULT_PORT
                 val res = if (start) {
-                    xServerClient.runtimeStart(host = host, port = port, token = token)
+                    xServerClient.runtimeStart(host = host, port = port, token = pairing.second, tlsFingerprint = pairing.first)
                 } else {
-                    xServerClient.runtimeStop(host = host, port = port, token = token)
+                    xServerClient.runtimeStop(host = host, port = port, token = pairing.second, tlsFingerprint = pairing.first)
                 }
                 when (res) {
                     is VmResult.Success -> setXServerInfo(
@@ -1392,11 +1395,17 @@ class AgentChatViewModel @Inject constructor(
         }
     }
 
-    private suspend fun xServerTokenOrNull(): String? =
-        when (val res = xServerCredentialManager.readToken()) {
-            is VmResult.Success -> res.value
-            is VmResult.Failure -> null
+    // Keep the verified pin and token together in one encrypted credential. Legacy tokens require re-pairing.
+    private suspend fun xServerPairingOrNull(): Pair<String, String>? {
+        val saved = when (val res = xServerCredentialManager.readToken()) {
+            is VmResult.Success -> res.value ?: return null
+            is VmResult.Failure -> return null
         }
+        val parts = saved.split(':', limit = 3)
+        if (parts.size != 3 || parts[0] != "paired-v1" || parts[2].isBlank()) return null
+        val pin = normalizeWorkerFingerprint(parts[1]) ?: return null
+        return pin to parts[2]
+    }
 
     private fun xServerHostFor(node: digital.vmstudio.code.core.project.ClusterNode): String =
         node.tailscaleIp.ifBlank { node.localIp }.ifBlank { node.ip }.ifBlank { node.host }
@@ -1417,11 +1426,11 @@ class AgentChatViewModel @Inject constructor(
                 node.id.contains("phone", ignoreCase = true)
         }
         if (workers.isEmpty()) return
-        val token = xServerTokenOrNull().takeIf { !it.isNullOrBlank() } ?: return
+        val pairing = xServerPairingOrNull() ?: return
         workers.forEach { node ->
             val host = xServerHostFor(node)
             val port = node.xserverPort.takeIf { it > 0 } ?: XServerComputerUseClient.DEFAULT_PORT
-            when (val res = xServerClient.health(host = host, port = port, token = token)) {
+            when (val res = xServerClient.health(host = host, port = port, token = pairing.second, tlsFingerprint = pairing.first)) {
                 is VmResult.Success -> setXServerInfo(node.id, summarizeXServerHealth(res.value))
                 is VmResult.Failure -> setXServerInfo(node.id, "X-Server unreachable: ${res.error.summary}")
             }

@@ -1,5 +1,6 @@
 package digital.vmstudio.code.feature.ai
 
+import digital.vmstudio.code.core.ai.computeruse.normalizeWorkerFingerprint
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -102,7 +103,7 @@ fun EnvironmentContextBar(
     hasXServerToken: Boolean = false,
     onCheckXServerNode: (ClusterNode) -> Unit = {},
     onSetXServerRuntime: (ClusterNode, Boolean) -> Unit = { _, _ -> },
-    onSaveXServerToken: (String) -> Unit = {},
+    onSaveXServerToken: (String, String) -> Unit = { _, _ -> },
     activeServerId: String? = null,
     canSwitchNode: Boolean = true,
     onOpenProjectPicker: () -> Unit,
@@ -228,7 +229,7 @@ private fun ClusterInfoDialog(
     hasXServerToken: Boolean,
     onCheckXServerNode: (ClusterNode) -> Unit,
     onSetXServerRuntime: (ClusterNode, Boolean) -> Unit,
-    onSaveXServerToken: (String) -> Unit,
+    onSaveXServerToken: (String, String) -> Unit,
     activeServerId: String?,
     canSwitchNode: Boolean,
     onDismiss: () -> Unit,
@@ -238,6 +239,8 @@ private fun ClusterInfoDialog(
     val onlineCount = nodes.count { it.isOnline }
     val standbyCount = nodes.count { it.isStandby }
     val offlineCount = (nodes.size - onlineCount - standbyCount).coerceAtLeast(0)
+    var fingerprint by remember { mutableStateOf("") }
+    var replacePairing by remember(hasXServerToken) { mutableStateOf(false) }
     var xServerTokenInput by remember { mutableStateOf("") }
 
     AlertDialog(
@@ -271,7 +274,9 @@ private fun ClusterInfoDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                if (!hasXServerToken) {
+                if (hasXServerToken && !replacePairing) {
+                    TextButton(onClick = { replacePairing = true }) { Text("Replace worker pairing") }
+                } else {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         OutlinedTextField(
                             value = xServerTokenInput,
@@ -282,14 +287,25 @@ private fun ClusterInfoDialog(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
+                        Text("Verify the SHA-256 certificate fingerprint directly on the worker before saving.")
+                        OutlinedTextField(
+                            value = fingerprint,
+                            onValueChange = { fingerprint = it },
+                            label = { Text("SHA-256 fingerprint (64 hex digits)") },
+                            isError = fingerprint.isNotEmpty() && normalizeWorkerFingerprint(fingerprint) == null,
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                         TextButton(
                             onClick = {
-                                onSaveXServerToken(xServerTokenInput)
+                                onSaveXServerToken(xServerTokenInput, fingerprint)
+                                fingerprint = ""
+                                replacePairing = false
                                 xServerTokenInput = ""
                             },
-                            enabled = xServerTokenInput.isNotBlank(),
+                            enabled = xServerTokenInput.isNotBlank() && normalizeWorkerFingerprint(fingerprint) != null,
                         ) {
-                            Text("Save worker token")
+                            Text("Save worker pairing")
                         }
                     }
                 }
