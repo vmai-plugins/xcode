@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -214,7 +215,7 @@ class XServerComputerUseClient @Inject constructor() {
         request: Request,
     ): VmResult<String> = withContext(Dispatchers.IO) {
         runCatching {
-            val client = buildClient(tlsFingerprint)
+            val client = buildClient(tlsFingerprint, host, port)
             client.newCall(request).execute().use { response ->
                 val body = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
@@ -237,7 +238,8 @@ class XServerComputerUseClient @Inject constructor() {
         }
     }
 
-    internal fun buildClient(expectedFingerprint: String?): OkHttpClient {
+    internal fun buildClient(expectedFingerprint: String?, host: String, port: Int): OkHttpClient {
+        val endpoint = HttpUrl.Builder().scheme("https").host(host).port(port).build()
         val pin = requireNotNull(normalizeWorkerFingerprint(expectedFingerprint)) {
             "A verified X-Server SHA-256 fingerprint is required"
         }.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
@@ -258,7 +260,24 @@ class XServerComputerUseClient @Inject constructor() {
         val sslContext = SSLContext.getInstance("TLS").apply {
             init(null, arrayOf<TrustManager>(trustManager), java.security.SecureRandom())
         }
-        return OkHttpClient.Builder()
+        val builder = OkHttpClient.Builder()
+        val standardVerifier = builder.build().hostnameVerifier
+        return builder
+            .addInterceptor { chain ->
+                val url = chain.request().url
+                if (!url.isHttps || url.host != endpoint.host || url.port != endpoint.port ||
+                    url.username.isNotEmpty() || url.password.isNotEmpty()
+                ) {
+                    throw javax.net.ssl.SSLPeerUnverifiedException("Unexpected X-Server endpoint")
+                }
+                chain.proceed(chain.request())
+            }
+            .hostnameVerifier { hostname, session ->
+                val leaf = session.peerCertificates.firstOrNull() as? X509Certificate
+                leaf != null && verifyWorkerIdentity(endpoint.host, hostname, pin, leaf) {
+                    standardVerifier.verify(hostname, session)
+                }
+            }
             .sslSocketFactory(sslContext.socketFactory, trustManager)
             .followRedirects(false)
             .followSslRedirects(false)
@@ -276,3 +295,24 @@ fun normalizeWorkerFingerprint(value: String?): String? = value?.trim()
 
 internal fun matchesWorkerCertificate(pin: ByteArray, der: ByteArray): Boolean =
     MessageDigest.isEqual(pin, MessageDigest.getInstance("SHA-256").digest(der))
+
+internal fun verifyWorkerIdentity(
+    expectedHost: String,
+    hostname: String,
+    pin: ByteArray,
+    leaf: X509Certificate,
+    standardHostnameCheck: () -> Boolean,
+): Boolean {
+    if (hostname != expectedHost) return false
+    return try {
+        leaf.checkValidity()
+        when {
+            !matchesWorkerCertificate(pin, leaf.encoded) -> false
+            // Check extension presence, not parsed DNS names: never downgrade a SAN certificate.
+            leaf.getExtensionValue("2.5.29.17") != null -> standardHostnameCheck()
+            else -> leaf.subjectX500Principal.name == "CN=X-Server"
+        }
+    } catch (_: java.security.cert.CertificateException) {
+        false
+    }
+}
