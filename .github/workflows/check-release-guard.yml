@@ -1,0 +1,29 @@
+name: Test App Hub release checks
+on:
+  push:
+    branches: [ci/release-guard-0261]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-xcodes
+          run-id: 51903786138
+          github-token: ${{ github.token }}
+          path: candidate
+      - name: Accept signed upgrade and reject same-version reinstall and wrong application
+        run: |
+          set -euo pipefail
+          script=scripts/verify-apphub-release.sh
+          bash "$script" candidate/xcodes-latest.apk x-codes
+          curl -fsSL https://apps.vmstudio.digital/x-codes/xcodes-latest.apk -o current.apk
+          if bash "$script" current.apk x-codes > same.log 2>&1; then exit 1; fi
+          grep -q 'versionCode must exceed' same.log
+          if bash "$script" candidate/xcodes-latest.apk x-server; then exit 1; fi
