@@ -7,4 +7,5 @@ data class UpdateInfo(
     val htmlUrl: String,
     val apkDownloadUrl: String,
     val apkAssetName: String,
+    val versionCode: Long? = null,
 )

@@ -172,14 +172,20 @@ private fun UpdateCard(state: SettingsUiState, viewModel: SettingsViewModel) {
                 )
             }
 
-            is UpdateState.Downloading -> VmProgress(
+            is UpdateState.Downloading -> if (update.verifying) {
+                Text("Verifying downloaded update…")
+            } else VmProgress(
                 progress = update.progress,
                 label = "Downloading update...",
                 trailingLabel = "${(update.progress * 100).toInt()}%",
             )
 
             is UpdateState.ReadyToInstall -> VmButton(
-                text = "Install version ${update.info.versionName}",
+                text = if (update.needsPermission) {
+                    "Allow installs in Android settings, then tap to retry"
+                } else {
+                    "Install version ${update.info.versionName}"
+                },
                 onClick = viewModel::retryInstall,
             )
 
