@@ -1,0 +1,53 @@
+name: Sign tested X-Codes 217
+on:
+  push:
+    branches: [ci/release-guard-0261]
+    paths: [.github/workflows/sign-217.yml]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  sign:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ae2f5d6b384d51359e4bf68e97a9c4607818f92c
+          persist-credentials: false
+      - uses: actions/download-artifact@v5
+        with:
+          name: app-release
+          path: candidate
+          run-id: 51918983457
+          github-token: ${{ github.token }}
+      - name: Check package before signing
+        run: |
+          set -euo pipefail
+          tools=$(dirname "$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)")
+          echo "TOOLS=$tools" >> "$GITHUB_ENV"
+          cp candidate/*.apk unsigned.apk
+          "$tools/aapt" dump badging unsigned.apk > info
+          grep -F "package: name='digital.vmstudio.code' versionCode='217' versionName='0.26.1'" info
+      - name: Sign APK
+        env:
+          KEY: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          trap 'rm -f "$RUNNER_TEMP/sign.jks"' EXIT
+          printf %s "$KEY" | base64 -d > "$RUNNER_TEMP/sign.jks"
+          "$TOOLS/apksigner" sign --ks "$RUNNER_TEMP/sign.jks" --ks-key-alias "$ALIAS" --ks-pass env:STORE_PASS --key-pass env:KEY_PASS --out xcodes-0.26.1-217.apk unsigned.apk
+      - name: Verify both published baselines
+        run: |
+          set -euo pipefail
+          bash scripts/verify-apphub-release.sh xcodes-0.26.1-217.apk x-codes
+          sed 's|/$2/$alias|/x-codes-latest.apk|' scripts/verify-apphub-release.sh > "$RUNNER_TEMP/root-check.sh"
+          bash "$RUNNER_TEMP/root-check.sh" xcodes-0.26.1-217.apk x-codes
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-xcodes-217
+          path: xcodes-0.26.1-217.apk
+          if-no-files-found: error
