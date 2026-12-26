@@ -34,11 +34,16 @@ class XServerComputerUseClient @Inject constructor() {
     }
 
     suspend fun health(
+        expectedNodeId: String,
         host: String = DEFAULT_HOST,
         port: Int = DEFAULT_PORT,
         token: String,
         tlsFingerprint: String? = null,
-    ): VmResult<String> = get(host, port, "/health", token, tlsFingerprint)
+    ): VmResult<XServerHealth> = when (val result = get(host, port, "/health", token, tlsFingerprint)) {
+        is VmResult.Failure -> result
+        is VmResult.Success -> parseWorkerHealth(result.value, expectedNodeId)?.let { VmResult.Success(it) }
+            ?: VmResult.Failure(VmError.Validation("Invalid X-Server health or mismatched node ID"))
+    }
 
     suspend fun info(
         host: String = DEFAULT_HOST,
@@ -180,12 +185,12 @@ class XServerComputerUseClient @Inject constructor() {
         host = host,
         port = port,
         tlsFingerprint = tlsFingerprint,
-        request = Request.Builder()
-            .url("https://$host:$port$path")
+        request = { Request.Builder()
+            .url(workerUrl(host, port, path))
             .header("Authorization", "Bearer $token")
             .header("Accept", "application/json")
             .get()
-            .build(),
+            .build() },
     )
 
     private suspend fun post(
@@ -199,24 +204,25 @@ class XServerComputerUseClient @Inject constructor() {
         host = host,
         port = port,
         tlsFingerprint = tlsFingerprint,
-        request = Request.Builder()
-            .url("https://$host:$port$path")
+        request = { Request.Builder()
+            .url(workerUrl(host, port, path))
             .header("Authorization", "Bearer $token")
             .header("Accept", "application/json")
             .header("Content-Type", "application/json")
             .post(jsonBody.toRequestBody(JSON_MEDIA))
-            .build(),
+            .build() },
     )
 
     private suspend fun execute(
         host: String,
         port: Int,
         tlsFingerprint: String?,
-        request: Request,
+        request: () -> Request,
     ): VmResult<String> = withContext(Dispatchers.IO) {
         runCatching {
+            val builtRequest = request()
             val client = buildClient(tlsFingerprint, host, port)
-            client.newCall(request).execute().use { response ->
+            client.newCall(builtRequest).execute().use { response ->
                 val body = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     return@runCatching VmResult.Failure(

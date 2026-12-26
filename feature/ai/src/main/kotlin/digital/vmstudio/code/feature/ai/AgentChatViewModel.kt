@@ -1343,6 +1343,7 @@ class AgentChatViewModel @Inject constructor(
 
     fun checkXServerNode(node: digital.vmstudio.code.core.project.ClusterNode) {
         viewModelScope.launch {
+            if (_uiState.value.xServerBusyNodeId != null) return@launch
             _uiState.update { it.copy(xServerBusyNodeId = node.id) }
             try {
                 val pairing = xServerPairingOrNull()
@@ -1351,8 +1352,8 @@ class AgentChatViewModel @Inject constructor(
                     return@launch
                 }
                 val host = xServerHostFor(node)
-                val port = node.xserverPort.takeIf { it > 0 } ?: XServerComputerUseClient.DEFAULT_PORT
-                when (val res = xServerClient.health(host = host, port = port, token = pairing.second, tlsFingerprint = pairing.first)) {
+                val port = node.xserverPort
+                when (val res = xServerClient.health(expectedNodeId = node.id, host = host, port = port, token = pairing.second, tlsFingerprint = pairing.first)) {
                     is VmResult.Success -> setXServerInfo(node.id, summarizeXServerHealth(res.value))
                     is VmResult.Failure -> setXServerInfo(node.id, "X-Server unreachable: ${res.error.summary}")
                 }
@@ -1366,6 +1367,7 @@ class AgentChatViewModel @Inject constructor(
 
     fun setXServerRuntime(node: digital.vmstudio.code.core.project.ClusterNode, start: Boolean) {
         viewModelScope.launch {
+            if (_uiState.value.xServerBusyNodeId != null) return@launch
             _uiState.update { it.copy(xServerBusyNodeId = node.id) }
             try {
                 val pairing = xServerPairingOrNull()
@@ -1374,7 +1376,7 @@ class AgentChatViewModel @Inject constructor(
                     return@launch
                 }
                 val host = xServerHostFor(node)
-                val port = node.xserverPort.takeIf { it > 0 } ?: XServerComputerUseClient.DEFAULT_PORT
+                val port = node.xserverPort
                 val res = if (start) {
                     xServerClient.runtimeStart(host = host, port = port, token = pairing.second, tlsFingerprint = pairing.first)
                 } else {
@@ -1408,7 +1410,7 @@ class AgentChatViewModel @Inject constructor(
     }
 
     private fun xServerHostFor(node: digital.vmstudio.code.core.project.ClusterNode): String =
-        node.tailscaleIp.ifBlank { node.localIp }.ifBlank { node.ip }.ifBlank { node.host }
+        listOf(node.tailscaleIp, node.localIp, node.ip, node.host).firstOrNull { it.isNotBlank() }?.trim().orEmpty()
 
     private fun setXServerInfo(nodeId: String, message: String) {
         _uiState.update { it.copy(xServerInfoByNode = it.xServerInfoByNode + (nodeId to message)) }
@@ -1429,24 +1431,21 @@ class AgentChatViewModel @Inject constructor(
         val pairing = xServerPairingOrNull() ?: return
         workers.forEach { node ->
             val host = xServerHostFor(node)
-            val port = node.xserverPort.takeIf { it > 0 } ?: XServerComputerUseClient.DEFAULT_PORT
-            when (val res = xServerClient.health(host = host, port = port, token = pairing.second, tlsFingerprint = pairing.first)) {
+            val port = node.xserverPort
+            when (val res = xServerClient.health(expectedNodeId = node.id, host = host, port = port, token = pairing.second, tlsFingerprint = pairing.first)) {
                 is VmResult.Success -> setXServerInfo(node.id, summarizeXServerHealth(res.value))
                 is VmResult.Failure -> setXServerInfo(node.id, "X-Server unreachable: ${res.error.summary}")
             }
         }
     }
 
-    private fun summarizeXServerHealth(json: String): String {
-        val battery = Regex(""""batteryPercent":\s*(-?\d+)""").find(json)?.groupValues?.getOrNull(1)
-        val role = Regex(""""role":\s*"([^"]*)"""").find(json)?.groupValues?.getOrNull(1)
-        val charging = Regex(""""batteryCharging":\s*(true|false)""").find(json)?.groupValues?.getOrNull(1)
-        val parts = listOfNotNull(
-            role?.takeIf { it.isNotBlank() }?.let { "Role $it" },
-            battery?.takeIf { it != "-1" }?.let { "Battery $it%${if (charging == "true") " charging" else ""}" },
+    private fun summarizeXServerHealth(health: digital.vmstudio.code.core.ai.computeruse.XServerHealth): String {
+        val charging = if (health.batteryCharging) " charging" else ""
+        return listOfNotNull(
+            "Role ${health.role}",
+            health.batteryPercent.takeIf { it >= 0 }?.let { "Battery $it%$charging" },
             "X-Server online",
-        )
-        return parts.joinToString(" · ")
+        ).joinToString(" · ")
     }
 
     fun installApk(rawPath: String) {
