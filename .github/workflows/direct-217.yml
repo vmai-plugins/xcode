@@ -1,0 +1,23 @@
+name: Direct APK 217
+on:
+  push:
+    branches: [ci/release-guard-0261]
+    paths: [.github/workflows/direct-217.yml]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: verified-xcodes-217
+          github-token: ${{ github.token }}
+          run-id: 51921039387
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo '1ff4f2c982664190557ba9c86526ac7542457af7c3c6580425d7913c688f053a  xcodes-0.26.1-217.apk' | sha256sum -c -
+          gh release create android-0.26.1-217 xcodes-0.26.1-217.apk -R "$GITHUB_REPOSITORY" --target ae2f5d6b384d51359e4bf68e97a9c4607818f92c --prerelease --title 'X-Codes 0.26.1 (217) — signed candidate' --notes 'Signed installation candidate for device testing. SHA-256: 1ff4f2c982664190557ba9c86526ac7542457af7c3c6580425d7913c688f053a'
