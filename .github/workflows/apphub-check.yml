@@ -1,0 +1,56 @@
+name: App Hub signing check
+on:
+  push:
+    branches: [ci/signed-xcodes-026-216]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Check published APKs
+        run: |
+          set -euo pipefail
+          tool=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          echo "TOOL=$tool" >> "$GITHUB_ENV"
+          for path in x-server/xserver-v0.23.0-release.apk x-codes/xcodes-v0.25.1-83d9ae29-release.apk; do
+            echo "$path"
+            curl -fsSL --retry 2 "https://apps.vmstudio.digital/$path" -o "$RUNNER_TEMP/old.apk"
+            "$tool" verify --print-certs "$RUNNER_TEMP/old.apk" | awk '/certificate SHA-256 digest:/{print $NF}' | tee "$RUNNER_TEMP/${path%%/*}.cert"
+          done
+      - name: Compare signing key
+        env:
+          KEY: ${{ secrets.KEYSTORE_BASE64 }}
+          PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          printf %s "$KEY" | base64 -d > "$RUNNER_TEMP/release.jks"
+          keytool -exportcert -keystore "$RUNNER_TEMP/release.jks" -storepass:env PASS -alias "$ALIAS" | sha256sum | cut -d' ' -f1 | tee "$RUNNER_TEMP/expected"
+          diff "$RUNNER_TEMP/expected" "$RUNNER_TEMP/x-server.cert" || echo 'Server key differs'
+          diff "$RUNNER_TEMP/expected" "$RUNNER_TEMP/x-codes.cert"
+          echo "VMSTUDIO_KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+      - name: Build signed X-Codes
+        env:
+          VMSTUDIO_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          VMSTUDIO_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          VMSTUDIO_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: bash gradlew :app:assembleRelease
+      - name: Verify APK
+        run: |
+          set -euo pipefail
+          cp app/build/outputs/apk/release/*.apk xcodes-latest.apk
+          "$TOOL" verify --print-certs xcodes-latest.apk | awk '/certificate SHA-256 digest:/{print $NF}' | diff "$RUNNER_TEMP/expected" -
+          sha256sum xcodes-latest.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-xcodes
+          path: xcodes-latest.apk
