@@ -1,0 +1,24 @@
+name: Validate root update APK
+on:
+  push:
+    branches: [ci/check-live-apks-026]
+permissions: {}
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify root download
+        run: |
+          set -euo pipefail
+          tools=$(dirname "$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)")
+          curl -fsS https://apps.vmstudio.digital/x-codes-version.json -o metadata.json
+          curl -fsS https://apps.vmstudio.digital/x-codes-latest.apk -o root.apk
+          sha256sum root.apk
+          unzip -tq root.apk
+          "$tools/aapt" dump badging root.apk > info
+          head -1 info
+          "$tools/apksigner" verify --print-certs root.apk | tee cert
+          grep -q 'certificate SHA-256 digest: 4939d12c955c64205dcd33aa725728081490a7a50cb033bb684c6b980335ce3c' cert
+          version=$(jq -er '.versionName // .version' metadata.json)
+          code=$(jq -er .versionCode metadata.json)
+          grep -Fq "package: name='digital.vmstudio.code' versionCode='$code' versionName='$version'" info
