@@ -1335,7 +1335,7 @@ class AgentChatViewModel @Inject constructor(
         if (token.isBlank()) return
         viewModelScope.launch {
             when (val res = xServerCredentialManager.storeToken("paired-v1:$pin:${token.trim()}")) {
-                is VmResult.Success -> _uiState.update { it.copy(hasXServerToken = true) }
+                is VmResult.Success -> _uiState.update { it.copy(hasXServerToken = true, xServerInfoByNode = emptyMap()) }
                 is VmResult.Failure -> VmLog.d(LogCategory.AI, TAG, "X-Server token save failed: ${res.error.summary}")
             }
         }

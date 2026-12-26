@@ -27,6 +27,10 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material3.AlertDialog
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -256,11 +260,11 @@ private fun ClusterInfoDialog(
                         contentDescription = null,
                         tint = Color(0xFF10B981),
                     )
-                    Text("Connected Compute Nodes")
+                    Text("Connections")
                 }
                 if (nodes.isNotEmpty()) {
                     Text(
-                        text = "$onlineCount online · $standbyCount standby · $offlineCount offline",
+                        text = "Hub: $onlineCount online · $standbyCount standby · $offlineCount offline",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -274,6 +278,16 @@ private fun ClusterInfoDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                Text("Direct worker pairing", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
+                Text(
+                    when {
+                        replacePairing -> "The current pairing stays in use until you save a replacement."
+                        hasXServerToken -> "Pairing saved. Check the worker below to test the direct connection."
+                        else -> "Not paired. Copy the token and certificate fingerprint from X-Server on the worker."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
                 if (hasXServerToken && !replacePairing) {
                     TextButton(onClick = { replacePairing = true }) { Text("Replace worker pairing") }
                 } else {
@@ -282,21 +296,26 @@ private fun ClusterInfoDialog(
                             value = xServerTokenInput,
                             onValueChange = { xServerTokenInput = it },
                             label = { Text("X-Server pairing token") },
-                            placeholder = { Text("Realme par X-Server app se copy karo") },
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Password),
                             visualTransformation = PasswordVisualTransformation(),
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        Text("Verify the SHA-256 certificate fingerprint directly on the worker before saving.")
+                        Text("Compare all 64 hex digits with the certificate shown on the worker. If they differ, do not save.", style = MaterialTheme.typography.bodySmall)
                         OutlinedTextField(
                             value = fingerprint,
                             onValueChange = { fingerprint = it },
-                            label = { Text("SHA-256 fingerprint (64 hex digits)") },
+                            label = { Text("SHA-256 fingerprint") },
+                            supportingText = {
+                                if (fingerprint.isNotEmpty() && normalizeWorkerFingerprint(fingerprint) == null) {
+                                    Text("Enter a complete fingerprint with 64 hex digits.")
+                                }
+                            },
                             isError = fingerprint.isNotEmpty() && normalizeWorkerFingerprint(fingerprint) == null,
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        TextButton(
+                        androidx.compose.material3.Button(
                             onClick = {
                                 onSaveXServerToken(xServerTokenInput, fingerprint)
                                 fingerprint = ""
@@ -307,8 +326,18 @@ private fun ClusterInfoDialog(
                         ) {
                             Text("Save worker pairing")
                         }
+                        if (replacePairing) {
+                            TextButton(onClick = {
+                                fingerprint = ""
+                                xServerTokenInput = ""
+                                replacePairing = false
+                            }) { Text("Cancel replacement") }
+                        }
                     }
                 }
+                androidx.compose.material3.HorizontalDivider()
+                Text("Hub nodes", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
+                Text("Hub presence does not confirm a direct worker connection.", style = MaterialTheme.typography.bodySmall)
                 if (nodes.isEmpty()) {
                     Text(
                         "No live telemetry nodes detected. Local Phone storage and your configured SSH servers remain ready.",
@@ -426,8 +455,8 @@ private fun NodeRow(
                     color = dotColor.copy(alpha = 0.15f),
                 ) {
                     Text(
-                        text = statusLabel,
-                        color = dotColor,
+                        text = "Hub: $statusLabel",
+                        color = MaterialTheme.colorScheme.onSurface,
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
@@ -524,35 +553,29 @@ private fun NodeRow(
                 node.id.contains("realme", ignoreCase = true) ||
                 node.id.contains("phone", ignoreCase = true)
             if (isPhoneWorker) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = xServerInfo ?: "X-Server · port ${node.xserverPort.takeIf { it > 0 } ?: 19091}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (xServerBusy) {
-                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                    } else {
-                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                            TextButton(onClick = onCheckXServer) {
-                                Text("Health", style = MaterialTheme.typography.labelSmall)
-                            }
-                            TextButton(onClick = onRuntimeStart) {
-                                Text("Start", style = MaterialTheme.typography.labelSmall)
-                            }
-                            TextButton(onClick = onRuntimeStop) {
-                                Text(
-                                    "Stop",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.error,
-                                )
-                            }
-                        }
+                androidx.compose.material3.HorizontalDivider()
+                Text(
+                    "Direct worker · port ${node.xserverPort.takeIf { it > 0 } ?: 19091}",
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                Text(
+                    when {
+                        xServerBusy -> "Contacting ${node.name}…"
+                        xServerInfo != null -> "Last result: $xServerInfo"
+                        else -> "Not checked. Save a pairing, then check the connection."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+                if (xServerBusy) {
+                    androidx.compose.material3.LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                } else {
+                    androidx.compose.material3.OutlinedButton(onClick = onCheckXServer) {
+                        Text("Check ${node.name} connection")
+                    }
+                    TextButton(onClick = onRuntimeStart) { Text("Start runtime on ${node.name}") }
+                    TextButton(onClick = onRuntimeStop) {
+                        Text("Stop runtime on ${node.name}", color = MaterialTheme.colorScheme.error)
                     }
                 }
             }
