@@ -94,6 +94,7 @@ jobs:
           fi
           BUILD_TOOLS="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n1)"
           "$BUILD_TOOLS/apksigner" verify --print-certs "$APK"
+          bash scripts/verify-apphub-release.sh "$APK" x-codes
           cp "$APK" "xcodes-${VERSION}.apk"
 
       - name: Publish release to GitHub Releases
@@ -117,7 +118,8 @@ jobs:
           set -e
           if [ -z "$DEPLOY_SSH_KEY" ]; then
             echo "::notice::DEPLOY_SSH_KEY is not configured; skipping VPS deployment."
-            exit 0
+            echo "::error::App Hub deployment blocked: missing deployment credential"
+            exit 1
           fi
           mkdir -p ~/.ssh && echo "$DEPLOY_SSH_KEY" > ~/.ssh/id_rsa && chmod 600 ~/.ssh/id_rsa
           ssh -o StrictHostKeyChecking=accept-new "$DEPLOY_HOST" "mkdir -p $TARGET_DIR $META_DIR /home/vmstudio/htdocs/vmstudio.digital/apps /home/vmstudio/htdocs/vmstudio.digital/apps/x-codes"

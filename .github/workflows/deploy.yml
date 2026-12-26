@@ -58,7 +58,8 @@ jobs:
           if [ -z "$DEPLOY_SSH_KEY" ]; then
             echo "::notice::App Hub publishing was skipped because DEPLOY_SSH_KEY is not configured. The verified APK remains available as the app-debug build artifact."
             echo "App Hub publishing skipped. Configure DEPLOY_SSH_KEY to enable automatic test APK uploads." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
+            echo "::error::App Hub deployment blocked: missing deployment credential"
+            exit 1
           fi
           mkdir -p ~/.ssh
           printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_rsa
