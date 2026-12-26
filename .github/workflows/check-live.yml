@@ -1,0 +1,31 @@
+name: Inspect live Android downloads
+on:
+  push:
+    branches: [ci/check-live-apks-026]
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - folder: x-codes
+            alias: xcodes-latest.apk
+            release: xcodes-v0.25.1-83d9ae29-release.apk
+          - folder: x-server
+            alias: xserver-latest.apk
+            release: xserver-v0.23.0-release.apk
+    steps:
+      - name: Verify actual direct download and compare to known release
+        run: |
+          set -euo pipefail
+          tools=$(dirname "$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)")
+          base=https://apps.vmstudio.digital/${{ matrix.folder }}
+          curl -fsSL --retry 2 "$base/${{ matrix.alias }}" -o latest.apk
+          sha256sum latest.apk
+          unzip -tq latest.apk
+          "$tools/aapt" dump badging latest.apk | grep -E '^(package:|sdkVersion:|targetSdkVersion:|native-code:|uses-split:)'
+          "$tools/apksigner" verify --verbose --print-certs latest.apk
+          curl -fsSL --retry 2 "$base/${{ matrix.release }}" -o previous.apk
+          cmp latest.apk previous.apk && echo 'Identical to prior release' || exit 1
