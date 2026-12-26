@@ -57,7 +57,7 @@ class ApkDownloader @Inject constructor(
                 try {
                     val response = client.newCall(Request.Builder().url(url).build()).execute()
                     response.use {
-                        if (!it.isSuccessful) throw IOException("Download failed: HTTP ${it.code}")
+                        if (!it.request.url.isHttps || it.code != 200) throw IOException("Download failed: HTTP ${it.code}")
                         val body = it.body ?: throw IOException("Empty download response")
                         val total = body.contentLength()
                         if (total > MAX_APK_BYTES) throw IOException("Update APK exceeds size limit")
@@ -84,20 +84,15 @@ class ApkDownloader @Inject constructor(
                                         }
                                     }
                                 }
-                                if (total > 0) onProgress(1f)
+                                if (downloaded == 0L || (total >= 0 && downloaded != total)) {
+                                    throw IOException("Empty or incomplete update APK")
+                                }
+                                onProgress(1f)
                             }
                         }
                     }
 
-                    val moved = runCatching {
-                        Files.move(partFile.toPath(), destFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
-                        true
-                    }.getOrDefault(false)
-
-                    if (!moved) {
-                        partFile.copyTo(destFile, overwrite = true)
-                        partFile.delete()
-                    }
+                    Files.move(partFile.toPath(), destFile.toPath(), StandardCopyOption.ATOMIC_MOVE)
                     destFile
                 } catch (t: Throwable) {
                     if (partFile.exists()) partFile.delete()

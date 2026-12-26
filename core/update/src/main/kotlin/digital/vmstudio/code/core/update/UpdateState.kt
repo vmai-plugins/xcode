@@ -10,7 +10,7 @@ sealed interface UpdateState {
     data object Checking : UpdateState
     data object UpToDate : UpdateState
     data class Available(val info: UpdateInfo) : UpdateState
-    data class Downloading(val info: UpdateInfo, val progress: Float) : UpdateState
-    data class ReadyToInstall(val info: UpdateInfo, val apkFile: File) : UpdateState
+    data class Downloading(val info: UpdateInfo, val progress: Float, val verifying: Boolean = false) : UpdateState
+    data class ReadyToInstall(val info: UpdateInfo, val apkFile: File, val needsPermission: Boolean = false) : UpdateState
     data class Failed(val error: VmError) : UpdateState
 }

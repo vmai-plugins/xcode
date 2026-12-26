@@ -3,7 +3,8 @@ package digital.vmstudio.code.core.update
 import digital.vmstudio.code.core.common.dispatcher.ApplicationScope
 import digital.vmstudio.code.core.common.error.VmError
 import digital.vmstudio.code.core.common.result.VmResult
-import digital.vmstudio.code.core.update.model.UpdateInfo
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,17 +34,15 @@ class UpdateManager @Inject constructor(
     private val _state = MutableStateFlow<UpdateState>(UpdateState.Idle)
     val state: StateFlow<UpdateState> = _state.asStateFlow()
 
-    private val checkMutex = Mutex()
-    private var lastAvailableInfo: UpdateInfo? = null
+    private val operation = Mutex()
 
     fun checkForUpdate() {
-        if (!checkMutex.tryLock()) return
+        if (!operation.tryLock()) return
         _state.value = UpdateState.Checking
         scope.launch {
             try {
                 _state.value = when (val result = checker.checkForUpdate()) {
                     is VmResult.Success -> result.value?.let { info ->
-                        lastAvailableInfo = info
                         UpdateState.Available(info)
                     } ?: UpdateState.UpToDate
                     is VmResult.Failure -> UpdateState.Failed(result.error)
@@ -62,17 +61,15 @@ class UpdateManager @Inject constructor(
                     ),
                 )
             } finally {
-                checkMutex.unlock()
+                operation.unlock()
             }
         }
     }
 
     /** Downloads the update found by the last [checkForUpdate] and installs it. */
     fun downloadAndInstall() {
-        if (_state.value is UpdateState.Downloading) return
-        val info = (_state.value as? UpdateState.Available)?.info ?: lastAvailableInfo ?: return
-        // Set before launching, so a second tap sees Downloading and does nothing;
-        // two downloads into one file produced a corrupt APK.
+        if (!operation.tryLock()) return
+        val info = (_state.value as? UpdateState.Available)?.info ?: return operation.unlock()
         _state.value = UpdateState.Downloading(info, progress = 0f)
         scope.launch {
             try {
@@ -82,25 +79,7 @@ class UpdateManager @Inject constructor(
                     }
                 ) {
                     is VmResult.Success -> {
-                        val apkFile = result.value
-                        // A signature mismatch means a tampered or substituted release
-                        // asset - refusing here gives a clear reason instead of letting
-                        // the system installer fail silently after the user has already
-                        // been prompted to install.
-                        if (!installer.signatureMatchesInstalledApp(apkFile)) {
-                            apkFile.delete()
-                            _state.value = UpdateState.Failed(
-                                VmError.Security(
-                                    summary = "Update could not be verified",
-                                    reason = "The downloaded update's signature does not match this app's.",
-                                    suggestedAction = "Do not install it. Try again later, or download " +
-                                        "the release directly from the project's GitHub page.",
-                                ),
-                            )
-                            return@launch
-                        }
-                        _state.value = UpdateState.ReadyToInstall(info, apkFile)
-                        launchInstaller(apkFile)
+                        verifyAndLaunch(UpdateState.ReadyToInstall(info, result.value))
                     }
                     is VmResult.Failure -> _state.value = UpdateState.Failed(result.error)
                 }
@@ -117,25 +96,55 @@ class UpdateManager @Inject constructor(
                         cause = exception,
                     ),
                 )
+            } finally {
+                operation.unlock()
             }
         }
     }
 
-    /** Re-launches the installer for an APK already downloaded this session. */
     fun retryInstall() {
-        val ready = _state.value as? UpdateState.ReadyToInstall ?: return
-        launchInstaller(ready.apkFile)
+        if (!operation.tryLock()) return
+        val ready = _state.value as? UpdateState.ReadyToInstall ?: return operation.unlock()
+        scope.launch {
+            try {
+                verifyAndLaunch(ready)
+            } catch (cancelled: CancellationException) {
+                _state.value = ready
+                throw cancelled
+            } finally {
+                operation.unlock()
+            }
+        }
     }
 
-    /** The system installer can refuse to start; that is reported, never a crash. */
-    private fun launchInstaller(apkFile: java.io.File) {
-        when (val result = installer.install(apkFile)) {
-            is VmResult.Failure -> _state.value = UpdateState.Failed(result.error)
-            is VmResult.Success -> Unit
+    private suspend fun verifyAndLaunch(ready: UpdateState.ReadyToInstall) {
+        _state.value = UpdateState.Downloading(ready.info, 1f, verifying = true)
+        val verified = withContext(Dispatchers.IO) {
+            installer.verify(ready.apkFile, ready.info.versionCode)
+        }
+        if (!verified) {
+            runCatching { ready.apkFile.delete() }
+            _state.value = UpdateState.Failed(
+                VmError.Security(
+                    summary = "Update could not be verified",
+                    reason = "The APK is missing, invalid, not newer, or has a different package or signing certificate.",
+                    suggestedAction = "Check for updates again. Do not install an unverified file.",
+                ),
+            )
+            return
+        }
+        _state.value = when (val result = installer.install(ready.apkFile)) {
+            is VmResult.Failure -> UpdateState.Failed(result.error)
+            is VmResult.Success -> ready.copy(needsPermission = result.value == ApkInstaller.Launch.PERMISSION_SETTINGS)
         }
     }
 
     fun dismiss() {
-        _state.value = UpdateState.Idle
+        if (!operation.tryLock()) return
+        try {
+            _state.value = UpdateState.Idle
+        } finally {
+            operation.unlock()
+        }
     }
 }

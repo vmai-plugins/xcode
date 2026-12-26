@@ -1,12 +1,16 @@
 package digital.vmstudio.code.core.update
 
 import android.os.Build
+import android.content.Context
+import androidx.core.content.pm.PackageInfoCompat
+import dagger.hilt.android.qualifiers.ApplicationContext
+import digital.vmstudio.code.core.update.model.GitHubReleaseAsset
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import digital.vmstudio.code.core.common.error.VmError
 import digital.vmstudio.code.core.common.preferences.ReleaseChannel
 import digital.vmstudio.code.core.common.preferences.UserPreferencesSource
 import digital.vmstudio.code.core.common.result.VmResult
 import digital.vmstudio.code.core.common.result.flatMap
-import digital.vmstudio.code.core.common.result.map
 import digital.vmstudio.code.core.common.result.vmCatching
 import digital.vmstudio.code.core.common.version.AppVersionProvider
 import digital.vmstudio.code.core.network.http.RetryPolicy
@@ -25,12 +29,13 @@ import javax.inject.Singleton
 /**
  * Checks GitHub's Releases API for a release newer than the installed version.
  *
- * Supports both STABLE (full releases via latest) and PRE_RELEASE (Nightlies/Betas),
+ * Supports both STABLE (full releases via latest) and PRE_RELEASE (compatible beta releases),
  * and automatically attaches the configured GitHub Personal Access Token if present
  * to avoid unauthenticated API rate limits.
  */
 @Singleton
 class GitHubUpdateChecker @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val httpClient: VmHttpClient,
     private val json: Json,
     private val appVersionProvider: AppVersionProvider,
@@ -69,73 +74,32 @@ class GitHubUpdateChecker @Inject constructor(
 
         val githubResult = httpClient.execute(request, RetryPolicy.NONE)
             .flatMap { body ->
-                if (isPreRelease) {
-                    parseReleases(body).map { releases ->
-                        releases.firstNotNullOfOrNull { it.toUpdateInfoOrNull(allowPreRelease = true) }
-                    }
-                } else {
-                    parseRelease(body).map { release ->
-                        release.toUpdateInfoOrNull(allowPreRelease = false)
-                    }
+                vmCatching {
+                    val releases = if (isPreRelease) json.decodeFromString<List<GitHubRelease>>(body)
+                    else listOf(json.decodeFromString<GitHubRelease>(body))
+                    releases.firstNotNullOfOrNull { it.toUpdateInfoOrNull(isPreRelease) }
                 }
             }
-
-        return when (githubResult) {
-            is VmResult.Success -> {
-                if (githubResult.value != null) githubResult
-                else checkVpsAppHub()
-            }
-            is VmResult.Failure -> checkVpsAppHub()
+        if (githubResult is VmResult.Success && githubResult.value != null) return githubResult
+        val hub = checkVpsAppHub()
+        return when {
+            hub is VmResult.Success && hub.value != null -> hub
+            githubResult is VmResult.Failure -> githubResult
+            else -> hub
         }
     }
 
+    @Suppress("DEPRECATION")
     private suspend fun checkVpsAppHub(): VmResult<UpdateInfo?> {
-        val request = Request.Builder()
-            .url("https://apps.vmstudio.digital/x-codes-version.json")
-            .build()
-        return httpClient.execute(request, RetryPolicy.NONE).map { body ->
-            try {
-                val element = json.parseToJsonElement(body).jsonObject
-                val remoteVersion = element["versionName"]?.jsonPrimitive?.content ?: return@map null
-                val apkUrl = element["apkUrl"]?.jsonPrimitive?.content ?: return@map null
-                val notes = element["releaseNotes"]?.jsonPrimitive?.content
-                if (remoteVersion.isNewerThan(appVersionProvider.versionName)) {
-                    UpdateInfo(
-                        versionName = remoteVersion,
-                        releaseNotes = notes,
-                        htmlUrl = "https://apps.vmstudio.digital",
-                        apkDownloadUrl = apkUrl,
-                        apkAssetName = "x-codes-v$remoteVersion.apk",
-                    )
-                } else null
-            } catch (_: Exception) {
-                null
+        val request = Request.Builder().url("https://apps.vmstudio.digital/x-codes-version.json").build()
+        return httpClient.execute(request, RetryPolicy.NONE).flatMap { body ->
+            vmCatching(mapper = {
+                VmError.Unexpected(summary = "Invalid App Hub update", reason = it.message, cause = it)
+            }) {
+                val installed = context.packageManager.getPackageInfo(context.packageName, 0)
+                parseHub(json, body, context.packageName, PackageInfoCompat.getLongVersionCode(installed))
             }
         }
-    }
-
-    private fun parseRelease(body: String): VmResult<GitHubRelease> = vmCatching(
-        mapper = {
-            VmError.Unexpected(
-                summary = "Could not read the latest release",
-                reason = it.message,
-                cause = it,
-            )
-        },
-    ) {
-        json.decodeFromString<GitHubRelease>(body)
-    }
-
-    private fun parseReleases(body: String): VmResult<List<GitHubRelease>> = vmCatching(
-        mapper = {
-            VmError.Unexpected(
-                summary = "Could not read releases list",
-                reason = it.message,
-                cause = it,
-            )
-        },
-    ) {
-        json.decodeFromString<List<GitHubRelease>>(body)
     }
 
     private fun GitHubRelease.toUpdateInfoOrNull(allowPreRelease: Boolean): UpdateInfo? {
@@ -143,27 +107,13 @@ class GitHubUpdateChecker @Inject constructor(
         if (!allowPreRelease && prerelease) return null
         val remoteVersion = tagName.removePrefix("v")
 
-        // For stable channel, ensure remoteVersion is newer than current.
-        // For nightly channel, allow if tag is nightly and user is not already on that nightly build.
-        val currentVersion = appVersionProvider.versionName
-        val isNewer = if (remoteVersion.equals("nightly", ignoreCase = true)) {
-            allowPreRelease && !currentVersion.contains("nightly", ignoreCase = true)
-        } else {
-            remoteVersion.isNewerThan(currentVersion)
-        }
-        if (!isNewer) return null
-
-        val apkAssets = assets.filter { it.name.endsWith(".apk", ignoreCase = true) }
-        if (apkAssets.isEmpty()) return null
-
-        val deviceAbis = Build.SUPPORTED_ABIS.map { it.lowercase() }
-        val apk = apkAssets.firstOrNull { asset ->
-            val name = asset.name.lowercase()
-            deviceAbis.any { abi -> name.contains(abi) }
-        } ?: apkAssets.firstOrNull { asset ->
-            val name = asset.name.lowercase()
-            name.contains("universal") || (!name.contains("arm") && !name.contains("x86"))
-        } ?: apkAssets.first()
+        // The nightly workflow publishes a separate debug application, not an upgrade.
+        if (remoteVersion.equals("nightly", true)) return null
+        if (context.packageName != "digital.vmstudio.code") return null
+        if (!allowPreRelease && '-' in remoteVersion) return null
+        if (!remoteVersion.isNewerThan(appVersionProvider.versionName)) return null
+        val apk = selectApk(assets, Build.SUPPORTED_ABIS.toList())
+            ?: error("No compatible APK for this device")
         return UpdateInfo(
             versionName = remoteVersion,
             releaseNotes = body?.takeIf { it.isNotBlank() },
@@ -179,12 +129,44 @@ class GitHubUpdateChecker @Inject constructor(
     }
 }
 
-/**
- * Plain numeric semver compare ("1.2.10" > "1.2.9"). A non-numeric suffix on a
- * segment (a "-beta" tag) is ignored rather than rejected, so a malformed tag fails
- * open to "not newer" instead of crashing the check.
- */
+internal fun parseHub(json: Json, body: String, packageName: String, installedCode: Long): UpdateInfo? {
+    val data = json.parseToJsonElement(body).jsonObject
+    fun field(key: String) = data[key]?.jsonPrimitive?.content
+    val version = requireNotNull(field("version")).removePrefix("v")
+    require(Regex("[0-9]+([.][0-9]+)+").matches(version)) { "Invalid App Hub version" }
+    val code = requireNotNull(field("versionCode")?.toLongOrNull()).also { require(it > 0) }
+    for (key in listOf("packageName", "applicationId")) {
+        field(key)?.let { require(it == packageName) { "Wrong application package" } }
+    }
+    field("appId")?.let { require(it in setOf(packageName, "x-codes", "xcodes")) { "Wrong App Hub identity" } }
+    val url = requireNotNull(field("apkUrl")).toHttpUrl()
+    require(url.isHttps && url.host in setOf("apps.vmstudio.digital", "vmstudio.digital", "github.com") &&
+        url.encodedPath.endsWith(".apk", true)) { "Invalid App Hub APK URL" }
+    if (packageName != "digital.vmstudio.code" && field("packageName") != packageName &&
+        field("applicationId") != packageName && field("appId") != packageName) return null
+    if (code <= installedCode) return null
+    return UpdateInfo(version, field("releaseNotes"), "https://apps.vmstudio.digital", url.toString(), "xcodes-$code.apk", code)
+}
+
+private val abiPattern = Regex("(?<![a-z0-9])(arm64-v8a|armeabi-v7a|x86_64|x86|riscv64)(?![a-z0-9])")
+
+internal fun selectApk(assets: List<GitHubReleaseAsset>, abis: List<String>): GitHubReleaseAsset? {
+    val candidates = assets.filter {
+        it.name.endsWith(".apk", true) && it.browserDownloadUrl.startsWith("https://") &&
+            !it.name.contains("debug", true) && !it.name.contains("unsigned", true)
+    }
+    for (abi in abis) {
+        candidates.firstOrNull { abiPattern.find(it.name.lowercase())?.value == abi }?.let { return it }
+    }
+    return candidates.firstOrNull {
+        val name = it.name.lowercase()
+        !Regex("arm|x86|riscv|mips|aarch|i686").containsMatchIn(name) &&
+            ("universal" in name || Regex("(x-?codes|app)(-release|-v?[0-9.]+)?[.]apk").matches(name))
+    }
+}
+
 private fun String.isNewerThan(other: String): Boolean {
+    require(Regex("[0-9]+([.][0-9]+)+(-[a-zA-Z0-9.-]+)?").matches(this)) { "Invalid release version" }
     val theseParts = versionParts()
     val otherParts = other.versionParts()
     for (i in 0 until maxOf(theseParts.size, otherParts.size)) {
@@ -196,4 +178,4 @@ private fun String.isNewerThan(other: String): Boolean {
 }
 
 private fun String.versionParts(): List<Int> =
-    removePrefix("v").split(".").map { it.takeWhile(Char::isDigit).toIntOrNull() ?: 0 }
+    removePrefix("v").substringBefore("-").split(".").map { it.toInt() }
