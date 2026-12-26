@@ -32,4 +32,15 @@ class XServerHealthTest {
         }
         assertEquals("::1", workerUrl("::1", 19091, "/health").host)
     }
+    @Test fun registryIdRequiresExplicitConsistentLabel() {
+        val uuid = "12345678-abcd-4321-9876-0123456789ab"
+        val label = "xserver-12345678-abcd-4321-9876-"
+        val raw = valid.replace("phone", uuid)
+        val paired = raw.replaceFirst("{", """{"clusterId":"$label",""")
+        assertEquals(uuid, parseWorkerHealth(paired, label)?.nodeId)
+        assertEquals(uuid, parseWorkerHealth(raw, uuid)?.nodeId)
+        assertNull(parseWorkerHealth(raw, label))
+        assertNull(parseWorkerHealth(paired, label.dropLast(1)))
+        assertNull(parseWorkerHealth(paired.replace(uuid, "0" + uuid.drop(1)), label))
+    }
 }

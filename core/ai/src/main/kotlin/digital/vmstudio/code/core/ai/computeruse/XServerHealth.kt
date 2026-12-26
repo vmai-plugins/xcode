@@ -31,7 +31,14 @@ internal fun parseWorkerHealth(body: String, expectedNodeId: String): XServerHea
     fun text(value: JsonPrimitive) = value.also { require(it.isString && it.content.isNotBlank()) }.content
     fun scalar(key: String) = fields.getValue(key).jsonPrimitive.also { require(!it.isString) }
     val id = text(fields.getValue("nodeId").jsonPrimitive)
-    require(id == expectedNodeId)
+    // A pinned worker can report its Hub routing label separately from its full UUID.
+    // Never accept a prefix by itself, or use a registry label in place of TLS verification.
+    if (id != expectedNodeId) {
+        val canonical = java.util.UUID.fromString(id).toString()
+        require(id == canonical)
+        val label = text(fields.getValue("clusterId").jsonPrimitive)
+        require(label == expectedNodeId && label == "xserver-" + canonical.take(24))
+    }
     val role = text(fields.getValue("role").jsonPrimitive)
     text(fields.getValue("deviceName").jsonPrimitive)
     text(fields.getValue("androidVersion").jsonPrimitive)
