@@ -1363,9 +1363,9 @@ class OmniRouteAgentLoop @Inject constructor(
         if (to.isEmpty() || subject.isEmpty() || body.isEmpty()) {
             return ToolOutcome("Missing required argument to, subject or body.", isError = true)
         }
-        val cc = argument(call.argumentsJson, "cc")?.trim().takeIf { it.isNotEmpty() }
-        val bcc = argument(call.argumentsJson, "bcc")?.trim().takeIf { it.isNotEmpty() }
-        val threadId = argument(call.argumentsJson, "thread_id")?.trim().takeIf { it.isNotEmpty() }
+        val cc = argument(call.argumentsJson, "cc")?.trim()?.takeIf { it.isNotEmpty() }
+        val bcc = argument(call.argumentsJson, "bcc")?.trim()?.takeIf { it.isNotEmpty() }
+        val threadId = argument(call.argumentsJson, "thread_id")?.trim()?.takeIf { it.isNotEmpty() }
         return when (val result = gmailClient.sendMessage(token, to, subject, body, cc, bcc, threadId)) {
             is VmResult.Success -> ToolOutcome("Email sent. Gmail response:\n" + result.value, isError = false)
             is VmResult.Failure -> ToolOutcome("Gmail send failed: ${result.error.summaryWithReason()}", isError = true)

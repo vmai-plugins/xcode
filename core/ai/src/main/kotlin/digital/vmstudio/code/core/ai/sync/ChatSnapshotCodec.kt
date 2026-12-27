@@ -109,8 +109,8 @@ internal fun parseChatSnapshot(root: JsonObject): ParsedChatSnapshot {
 
     val malformedConversationIds = malformed.mapNotNull { label -> label.substringBefore(" (").takeIf { it.isNotBlank() } }.toSet()
     val badConversations = malformedConversationIds.toMutableSet()
-    val messagesByConversation = parseMessages(root, conversations, badConversations, malformed)
-    val toolsByConversation = parseTools(root, conversations, badConversations, malformed)
+    val messagesByConversation = parseMessages(root, conversations, badConversations, malformed).toMutableMap()
+    val toolsByConversation = parseTools(root, conversations, badConversations, malformed).toMutableMap()
 
     for (badId in badConversations) {
         conversations.remove(badId)
@@ -194,7 +194,7 @@ private fun parseMessages(
     conversations: Map<String, ConversationEntity>,
     badConversations: MutableSet<String>,
     malformed: MutableList<String>,
-): MutableMap<String, List<MessageEntity>> {
+): Map<String, List<MessageEntity>> {
     val grouped = linkedMapOf<String, MutableList<MessageEntity>>()
     val seenIdsByConversation = mutableMapOf<String, MutableSet<String>>()
     val seenSequencesByConversation = mutableMapOf<String, MutableSet<Long>>()
@@ -286,7 +286,7 @@ private fun parseTools(
     conversations: Map<String, ConversationEntity>,
     badConversations: MutableSet<String>,
     malformed: MutableList<String>,
-): MutableMap<String, List<ToolExecutionEntity>> {
+): Map<String, List<ToolExecutionEntity>> {
     val grouped = linkedMapOf<String, MutableList<ToolExecutionEntity>>()
     val seenIds = mutableSetOf<String>()
     root.arrayOrEmpty("toolExecutions").forEachIndexed { index, obj ->

@@ -838,8 +838,8 @@ class ChatHistorySyncService @Inject constructor(
 
     // --- merge into Room -------------------------------------------------------
 
-    @Suppress("LongMethod")
-    internal suspend fun applyParsedSnapshot(
+    @Suppress("LongMethod", "ComplexMethod")
+    private suspend fun applyParsedSnapshot(
         snapshot: ParsedChatSnapshot,
         accountEmail: String?,
     ): ApplyOutcome {
