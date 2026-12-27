@@ -194,7 +194,7 @@ private fun parseMessages(
     conversations: Map<String, ConversationEntity>,
     badConversations: MutableSet<String>,
     malformed: MutableList<String>,
-): Map<String, List<MessageEntity>> {
+): MutableMap<String, List<MessageEntity>> {
     val grouped = linkedMapOf<String, MutableList<MessageEntity>>()
     val seenIdsByConversation = mutableMapOf<String, MutableSet<String>>()
     val seenSequencesByConversation = mutableMapOf<String, MutableSet<Long>>()
@@ -286,7 +286,7 @@ private fun parseTools(
     conversations: Map<String, ConversationEntity>,
     badConversations: MutableSet<String>,
     malformed: MutableList<String>,
-): Map<String, List<ToolExecutionEntity>> {
+): MutableMap<String, List<ToolExecutionEntity>> {
     val grouped = linkedMapOf<String, MutableList<ToolExecutionEntity>>()
     val seenIds = mutableSetOf<String>()
     root.arrayOrEmpty("toolExecutions").forEachIndexed { index, obj ->

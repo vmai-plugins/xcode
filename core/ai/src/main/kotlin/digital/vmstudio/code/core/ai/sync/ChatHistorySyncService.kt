@@ -978,6 +978,9 @@ class ChatHistorySyncService @Inject constructor(
 
     // --- tombstone store (account-scoped local deletion memory) ----------------
 
+    private fun tombstoneBucketKey(email: String?): String =
+        "tombstones-${normalizeAccountEmail(email) ?: "unknown"}"
+
     private fun loadTombstonesForAccount(accountEmail: String?): Map<String, Long> {
         val buckets = loadTombstoneBuckets()
         val bucket = buckets[tombstoneBucketKey(accountEmail)] ?: return emptyMap()
