@@ -131,7 +131,7 @@ class ChatHistorySyncService @Inject constructor(
     private val syncMutex = Mutex()
     private val statusLock = Any()
     private var pendingBackupJob: Job? = null
-    @Volatile private var hasAutoRestoredThisSession = false
+    private var foregroundJob: Job? = null
 
     private val tombstonePrefs by lazy { context.getSharedPreferences(TOMBSTONE_PREFS, Context.MODE_PRIVATE) }
     private val syncStatePrefs by lazy { context.getSharedPreferences(SYNC_STATE_PREFS, Context.MODE_PRIVATE) }
@@ -146,7 +146,7 @@ class ChatHistorySyncService @Inject constructor(
 
     /**
      * Starts automatic cloud sync: schedules periodic WorkManager syncing, watches
-     * credential/account changes and reconnects, and restores once per session.
+     * credential/account changes and reconnects, and merges on sign-in.
      */
     fun startAutoSyncObserver() {
         syncScope.launch {
@@ -183,13 +183,7 @@ class ChatHistorySyncService @Inject constructor(
                     return@collect
                 }
                 if (networkMonitor.isOnlineNow() == false) return@collect
-                if (!hasAutoRestoredThisSession) {
-                    val restored = restoreNow()
-                    if (restored is VmResult.Success) hasAutoRestoredThisSession = true
-                }
-                if (_status.value.pendingChanges || _status.value.lastSyncedAtMillis == 0L) {
-                    runCatching { syncLocked(manual = false, allowAccountSwitch = false) }
-                }
+                backupNow()
             }
     }
 
@@ -198,32 +192,27 @@ class ChatHistorySyncService @Inject constructor(
             if (!online) return@collect
             val prefs = preferencesRepository.preferences.first()
             if (!isConfigured(prefs)) return@collect
-            val now = System.currentTimeMillis()
-            val lastAttempt = _status.value.lastAttemptAtMillis
-            if (now - lastAttempt < RECONNECT_SYNC_MIN_INTERVAL_MILLIS &&
-                !_status.value.pendingChanges
-            ) {
-                return@collect
-            }
-            runCatching { syncLocked(manual = false, allowAccountSwitch = false) }
+            backupNow()
         }
     }
 
-    /** Called when the app comes to the foreground; syncs if stale or dirty. */
+    /** Merge on resume, then pull remote edits without repeatedly uploading local history. */
     fun onAppForeground() {
-        syncScope.launch {
-            runCatching {
+        if (foregroundJob?.isActive == true) return
+        foregroundJob = syncScope.launch {
+            var resumed = true
+            while (true) {
                 val prefs = preferencesRepository.preferences.first()
-                if (!isConfigured(prefs) || networkMonitor.isOnlineNow() == false) return@launch
-                val now = System.currentTimeMillis()
-                val status = _status.value
-                if (!status.pendingChanges &&
-                    now - status.lastAttemptAtMillis < FOREGROUND_SYNC_STALE_MILLIS
-                ) {
-                    return@launch
+                if (isConfigured(prefs) && networkMonitor.isOnlineNow() != false) {
+                    if (resumed || _status.value.pendingChanges) {
+                        backupNow()
+                    } else {
+                        restoreNow()
+                    }
+                    resumed = false
                 }
-                syncLocked(manual = false, allowAccountSwitch = false)
-            }.onFailure { VmLog.w(LogCategory.AI, TAG, "Foreground chat sync failed: ${it.message}") }
+                delay(FOREGROUND_PULL_MILLIS)
+            }
         }
     }
 
@@ -241,6 +230,8 @@ class ChatHistorySyncService @Inject constructor(
 
     /** Runs any pending debounced backup immediately (e.g. when the app backgrounds). */
     fun flushPendingBackup() {
+        foregroundJob?.cancel()
+        foregroundJob = null
         if (pendingBackupJob?.isActive != true) return
         pendingBackupJob?.cancel()
         pendingBackupJob = syncScope.launch { runCatching { backupNow() } }
@@ -309,6 +300,12 @@ class ChatHistorySyncService @Inject constructor(
         val hubKey = readHubKey()
         val drive = resolveDriveToken()
         val accountEmail = resolveAccountEmail(prefs, drive.token)
+        val previous = lastSyncedAccountEmail()
+        if (previous != null && previous != accountEmail) {
+            return@withContext VmResult.Failure(
+                VmError.PermissionDenied(summary = "Confirm your Google account before restoring chats"),
+            )
+        }
         markAttempt(accountEmail)
         if (hubKey.isNullOrBlank() && drive.token.isNullOrBlank()) {
             return@withContext notConfiguredFailure(drive.error)
@@ -1301,8 +1298,8 @@ class ChatHistorySyncService @Inject constructor(
                 .setRequiredNetworkType(NetworkType.CONNECTED)
                 .build()
             val request = PeriodicWorkRequestBuilder<ChatHistorySyncWorker>(
-                PERIODIC_SYNC_HOURS,
-                TimeUnit.HOURS,
+                PERIODIC_SYNC_MINUTES,
+                TimeUnit.MINUTES,
             )
                 .setConstraints(constraints)
                 .build()
@@ -1321,10 +1318,9 @@ class ChatHistorySyncService @Inject constructor(
     private companion object {
         const val TAG = "ChatHistorySyncService"
         const val BACKUP_DEBOUNCE_MILLIS = 2_500L
-        const val PERIODIC_SYNC_HOURS = 6L
+        const val PERIODIC_SYNC_MINUTES = 15L
         const val PERIODIC_WORK_NAME = "xcodes-chat-history-periodic-sync"
-        const val FOREGROUND_SYNC_STALE_MILLIS = 2L * 60L * 1_000L
-        const val RECONNECT_SYNC_MIN_INTERVAL_MILLIS = 15L * 1_000L
+        const val FOREGROUND_PULL_MILLIS = 60_000L
         const val TOMBSTONE_PREFS = "chat_sync_tombstones"
         const val TOMBSTONE_KEY_V2 = "deleted_conversations_v2"
         const val TOMBSTONE_KEY_LEGACY = "deleted_conversations"
