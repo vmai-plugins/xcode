@@ -34,6 +34,8 @@ data class GoogleWorkspaceSession(
     val profile: GoogleUserProfile,
     val refreshToken: String? = null,
     val accessToken: String,
+    /** Epoch millis when [accessToken] expires; 0 when Google omitted expires_in. */
+    val accessTokenExpiresAtMillis: Long = 0L,
 )
 
 @Serializable
@@ -176,11 +178,16 @@ class GoogleAuthClient @Inject constructor(
                 is VmResult.Failure ->
                     GoogleUserProfile(email = "google-user@vmstudio.digital", accessToken = accessToken)
             }
+            val expiresAtMillis = tokenData.expires_in
+                ?.takeIf { it > 0 }
+                ?.let { System.currentTimeMillis() + it * 1_000L }
+                ?: 0L
             VmResult.Success(
                 GoogleWorkspaceSession(
                     profile = profile,
                     refreshToken = tokenData.refresh_token,
                     accessToken = accessToken,
+                    accessTokenExpiresAtMillis = expiresAtMillis,
                 ),
             )
         }

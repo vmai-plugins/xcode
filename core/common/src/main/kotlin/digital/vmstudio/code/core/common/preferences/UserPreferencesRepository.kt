@@ -294,6 +294,8 @@ class UserPreferencesRepository @Inject constructor(
             googleIdToken = this[Keys.GOOGLE_ID_TOKEN],
             googleDriveTokenCredentialId = this[Keys.GOOGLE_DRIVE_TOKEN_CREDENTIAL],
             googleDriveRefreshTokenCredentialId = this[Keys.GOOGLE_DRIVE_REFRESH_TOKEN_CREDENTIAL],
+            googleWorkspaceAccountEmail = this[Keys.GOOGLE_WORKSPACE_ACCOUNT_EMAIL],
+            googleDriveTokenExpiresAtMillis = this[Keys.GOOGLE_DRIVE_TOKEN_EXPIRES_AT] ?: 0L,
             googleSheetsTokenCredentialId = this[Keys.GOOGLE_SHEETS_TOKEN_CREDENTIAL],
             googleSheetsSpreadsheetId = this[Keys.GOOGLE_SHEETS_SPREADSHEET_ID],
             hubApiKeyCredentialId = this[Keys.HUB_API_KEY_CREDENTIAL],
@@ -346,6 +348,24 @@ class UserPreferencesRepository @Inject constructor(
             it[Keys.GOOGLE_DRIVE_REFRESH_TOKEN_CREDENTIAL] = id
         } else {
             it.remove(Keys.GOOGLE_DRIVE_REFRESH_TOKEN_CREDENTIAL)
+        }
+    }
+
+    suspend fun setGoogleWorkspaceAccountEmail(email: String?) = edit {
+        val normalized = email?.trim()?.lowercase()
+            ?.takeIf { it.isNotBlank() && '@' in it && it != UserPreferences.GOOGLE_PLACEHOLDER_EMAIL }
+        if (normalized != null) {
+            it[Keys.GOOGLE_WORKSPACE_ACCOUNT_EMAIL] = normalized
+        } else {
+            it.remove(Keys.GOOGLE_WORKSPACE_ACCOUNT_EMAIL)
+        }
+    }
+
+    suspend fun setGoogleDriveTokenExpiresAtMillis(expiresAtMillis: Long) = edit {
+        if (expiresAtMillis > 0L) {
+            it[Keys.GOOGLE_DRIVE_TOKEN_EXPIRES_AT] = expiresAtMillis
+        } else {
+            it.remove(Keys.GOOGLE_DRIVE_TOKEN_EXPIRES_AT)
         }
     }
 
@@ -419,6 +439,8 @@ class UserPreferencesRepository @Inject constructor(
         val BIOMETRIC_LOCK_ENABLED = booleanPreferencesKey("biometric_lock_enabled")
         val GOOGLE_DRIVE_TOKEN_CREDENTIAL = stringPreferencesKey("google_drive_token_credential")
         val GOOGLE_DRIVE_REFRESH_TOKEN_CREDENTIAL = stringPreferencesKey("google_drive_refresh_token_credential")
+        val GOOGLE_WORKSPACE_ACCOUNT_EMAIL = stringPreferencesKey("google_workspace_account_email")
+        val GOOGLE_DRIVE_TOKEN_EXPIRES_AT = longPreferencesKey("google_drive_token_expires_at")
         val GOOGLE_SHEETS_TOKEN_CREDENTIAL = stringPreferencesKey("google_sheets_token_credential")
         val GOOGLE_SHEETS_SPREADSHEET_ID = stringPreferencesKey("google_sheets_spreadsheet_id")
         val AUTO_CONNECT_SERVER_ID = stringPreferencesKey("auto_connect_server_id")

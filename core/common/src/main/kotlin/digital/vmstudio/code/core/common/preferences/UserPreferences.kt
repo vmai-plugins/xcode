@@ -116,6 +116,10 @@ data class UserPreferences(
     val googleIdToken: String? = null,
     val googleDriveTokenCredentialId: String? = null,
     val googleDriveRefreshTokenCredentialId: String? = null,
+    /** Normalized Google Workspace account email bound to the Drive/Sheets/Gmail credentials. */
+    val googleWorkspaceAccountEmail: String? = null,
+    /** Epoch millis when the cached Google access token expires; 0 when unknown. */
+    val googleDriveTokenExpiresAtMillis: Long = 0L,
     val googleSheetsTokenCredentialId: String? = null,
     val googleSheetsSpreadsheetId: String? = null,
     val autoConnectServerId: String? = null,
@@ -143,6 +147,7 @@ data class UserPreferences(
         /** Default OmniRoute AI gateway endpoint (synced/overrideable via X-Brain plugin or Settings). */
         const val DEFAULT_AI_BASE_URL = "https://ai.vmstudio.digital"
         const val DEFAULT_AI_MODEL_ID = "auto/pro-coding"
+        const val GOOGLE_PLACEHOLDER_EMAIL = "google-user@vmstudio.digital"
         val DEFAULT_FREE_AI_MODELS = setOf(
             "auto/coding:free",
             "auto/best-free",

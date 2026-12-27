@@ -581,16 +581,27 @@ class VmProjectHubClient @Inject constructor(
             }
         }
 
-        // 4. Auto-save Google Drive Token (webxprodigital@gmail.com)
+        // 4. Auto-save Hub Google Drive token only when no on-device Workspace OAuth
+        // refresh grant exists. Overwriting a refresh-backed connection with a
+        // short-lived Hub access token silently broke Drive/Gmail/chat sync later
+        // when that access token expired; the refresh grant is the durable source.
+        val hubTokenPrefs = preferencesRepository.preferences.first()
         val gdriveToken = creds.googleDriveToken?.trim()?.takeIf { it.isNotBlank() }
-        if (gdriveToken != null) {
+        val hasWorkspaceRefresh = !hubTokenPrefs.googleDriveRefreshTokenCredentialId.isNullOrBlank()
+        if (gdriveToken != null && !hasWorkspaceRefresh) {
+            val hubEmail = creds.googleDriveEmail?.trim()?.lowercase()
+                ?.takeIf { it.isNotBlank() && '@' in it && it != UserPreferences.GOOGLE_PLACEHOLDER_EMAIL }
             val secret = Secret.of(gdriveToken)
             try {
-                val previous = preferencesRepository.preferences.first().googleDriveTokenCredentialId
+                val previous = hubTokenPrefs.googleDriveTokenCredentialId
                 when (val putRes = credentialStore.put(SecretType.OAUTH_ACCESS_TOKEN, "Hub Google Drive Token", secret)) {
                     is VmResult.Success -> {
                         preferencesRepository.setGoogleDriveTokenCredential(putRes.value.id)
-                        if (previous != null) {
+                        preferencesRepository.setGoogleDriveTokenExpiresAtMillis(0L)
+                        if (hubEmail != null) {
+                            preferencesRepository.setGoogleWorkspaceAccountEmail(hubEmail)
+                        }
+                        if (previous != null && previous != putRes.value.id) {
                             credentialStore.delete(previous)
                         }
                     }

@@ -5,8 +5,11 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import digital.vmstudio.code.core.common.preferences.UserPreferences
 import digital.vmstudio.code.core.common.preferences.UserPreferencesRepository
+import digital.vmstudio.code.core.common.result.VmResult
 import digital.vmstudio.code.core.connectors.google.GoogleDriveOAuthState
+import digital.vmstudio.code.core.connectors.google.GoogleWorkspaceSession
 import digital.vmstudio.code.core.git.GitHubAuthCoordinator
 import digital.vmstudio.code.core.git.GitHubAuthState
 import digital.vmstudio.code.core.security.model.Secret
@@ -200,62 +203,18 @@ class AuthViewModel @Inject constructor(
             driveOAuthState.updateStatus("Completing Google Workspace authorization…")
             try {
                 when (val result = googleAuthClient.exchangeCodeForWorkspaceSession(code, state)) {
-                    is digital.vmstudio.code.core.common.result.VmResult.Success -> {
-                        val session = result.value
-                        val secretValue = session.refreshToken ?: session.accessToken
-                        val tokenSecret = Secret.of(secretValue)
-                        try {
-                            val secretType = if (session.refreshToken != null) {
-                                SecretType.OAUTH_REFRESH_TOKEN
-                            } else {
-                                SecretType.OAUTH_ACCESS_TOKEN
-                            }
-                            when (
-                                val stored = credentialStore.put(
-                                    type = secretType,
-                                    label = "Google Workspace token",
-                                    secret = tokenSecret,
-                                )
-                            ) {
-                                is digital.vmstudio.code.core.common.result.VmResult.Success -> {
-                                    val previous = preferencesRepository.preferences.first()
-                                    if (session.refreshToken != null) {
-                                        preferencesRepository.setGoogleDriveRefreshTokenCredential(stored.value.id)
-                                        preferencesRepository.setGoogleDriveTokenCredential(null)
-                                    } else {
-                                        preferencesRepository.setGoogleDriveTokenCredential(stored.value.id)
-                                    }
-                                    preferencesRepository.setUserProfile(
-                                        email = session.profile.email,
-                                        name = session.profile.name ?: session.profile.email.substringBefore('@'),
-                                        avatarUrl = session.profile.picture,
-                                        idToken = null,
-                                    )
-                                    preferencesRepository.setHasSignedIn(true)
-                                    listOfNotNull(
-                                        previous.googleDriveRefreshTokenCredentialId,
-                                        previous.googleDriveTokenCredentialId,
-                                    ).distinct().filter { it != stored.value.id }.forEach { previousId ->
-                                        runCatching { credentialStore.delete(previousId) }
-                                    }
-                                    _uiState.value = _uiState.value.copy(isLoading = false, error = null, isSignedIn = true)
-                                    driveOAuthState.updateStatus("Google Workspace authorization saved. Test Drive access in Connectors.")
-                                }
-                                is digital.vmstudio.code.core.common.result.VmResult.Failure -> {
-                                    _uiState.value = _uiState.value.copy(
-                                        isLoading = false,
-                                        error = "Google authorization succeeded, but the token could not be stored: ${stored.error.summary}",
-                                    )
-                                    driveOAuthState.updateStatus(
-                                        "Google Workspace authorization succeeded, but token storage failed: ${stored.error.summary}",
-                                    )
-                                }
-                            }
-                        } finally {
-                            tokenSecret.wipe()
+                    is VmResult.Success -> {
+                        val persisted = persistWorkspaceSession(result.value)
+                        if (persisted.ok) {
+                            _uiState.value = _uiState.value.copy(isLoading = false, error = null, isSignedIn = true)
+                            driveOAuthState.updateStatus(persisted.message)
+                        } else {
+                            val error = persisted.error ?: "Google authorization could not be stored."
+                            _uiState.value = _uiState.value.copy(isLoading = false, error = error)
+                            driveOAuthState.updateStatus(error)
                         }
                     }
-                    is digital.vmstudio.code.core.common.result.VmResult.Failure -> {
+                    is VmResult.Failure -> {
                         _uiState.value = _uiState.value.copy(isLoading = false, error = result.error.summary)
                         driveOAuthState.updateStatus("Google Workspace connection failed: ${result.error.summary}")
                     }
@@ -272,6 +231,127 @@ class AuthViewModel @Inject constructor(
                     "Google Workspace connection failed: ${exception.localizedMessage ?: "Unexpected error"}",
                 )
             }
+        }
+    }
+
+    private data class WorkspaceSessionPersistResult(
+        val ok: Boolean,
+        val error: String? = null,
+        val message: String = "",
+    )
+
+    private suspend fun persistWorkspaceSession(session: GoogleWorkspaceSession): WorkspaceSessionPersistResult {
+        val previous = preferencesRepository.preferences.first()
+        val refreshToken = session.refreshToken?.trim()?.takeIf { it.isNotBlank() }
+        val accessToken = session.accessToken.trim().takeIf { it.isNotBlank() }
+        val storedRefreshId = if (refreshToken != null) {
+            when (
+                val stored = putToken(
+                    SecretType.OAUTH_REFRESH_TOKEN,
+                    "Google Workspace refresh token",
+                    refreshToken,
+                    0L,
+                )
+            ) {
+                is VmResult.Success -> stored.value.id
+                is VmResult.Failure -> return WorkspaceSessionPersistResult(
+                    false,
+                    "Google authorization succeeded, but the token could not be stored: " +
+                        stored.error.summary,
+                )
+            }
+        } else {
+            null
+        }
+        val storedAccessId = if (accessToken != null) {
+            when (
+                val stored = putToken(
+                    SecretType.OAUTH_ACCESS_TOKEN,
+                    "Google Workspace access token",
+                    accessToken,
+                    session.accessTokenExpiresAtMillis,
+                )
+            ) {
+                is VmResult.Success -> stored.value.id
+                is VmResult.Failure -> if (storedRefreshId == null) {
+                    return WorkspaceSessionPersistResult(
+                        false,
+                        "Google authorization succeeded, but the token could not be stored: " +
+                            stored.error.summary,
+                    )
+                } else {
+                    null
+                }
+            }
+        } else {
+            null
+        }
+        val accountEmail = session.profile.email.trim().lowercase()
+            .takeIf { it.isNotBlank() && it != UserPreferences.GOOGLE_PLACEHOLDER_EMAIL }
+        val previousAccountEmail = previous.googleWorkspaceAccountEmail?.trim()?.lowercase()
+            ?.takeIf { it.isNotBlank() }
+        val accountChanged = previousAccountEmail != null && accountEmail != null &&
+            previousAccountEmail != accountEmail
+        // Never carry account A's refresh token over to a freshly connected account B.
+        val reusableRefresh = previous.googleDriveRefreshTokenCredentialId?.takeIf { oldId ->
+            oldId.isNotBlank() && !accountChanged
+        }
+        val effectiveRefreshId = storedRefreshId ?: reusableRefresh
+        if (storedRefreshId == null && storedAccessId == null && effectiveRefreshId.isNullOrBlank()) {
+            return WorkspaceSessionPersistResult(
+                false,
+                "Google did not return a usable access or refresh token.",
+            )
+        }
+        preferencesRepository.setGoogleDriveRefreshTokenCredential(effectiveRefreshId)
+        preferencesRepository.setGoogleDriveTokenCredential(storedAccessId)
+        preferencesRepository.setGoogleDriveTokenExpiresAtMillis(
+            if (storedAccessId != null) session.accessTokenExpiresAtMillis else 0L,
+        )
+        if (storedRefreshId != null || storedAccessId != null) {
+            preferencesRepository.setGoogleWorkspaceAccountEmail(accountEmail)
+        }
+        val profileEmail = accountEmail
+            ?: previous.userEmail?.takeIf { it.isNotBlank() }
+            ?: session.profile.email
+        preferencesRepository.setUserProfile(
+            email = profileEmail,
+            name = session.profile.name ?: profileEmail.substringBefore('@'),
+            avatarUrl = session.profile.picture,
+            idToken = null,
+        )
+        preferencesRepository.setHasSignedIn(true)
+        val keep = setOfNotNull(storedRefreshId, storedAccessId, effectiveRefreshId)
+        listOfNotNull(
+            previous.googleDriveRefreshTokenCredentialId,
+            previous.googleDriveTokenCredentialId,
+        ).distinct().filter { it !in keep }.forEach { oldId ->
+            runCatching { credentialStore.delete(oldId) }
+        }
+        val suffix = accountEmail?.let { " for $it" }.orEmpty()
+        return WorkspaceSessionPersistResult(
+            true,
+            message = "Google Workspace connected$suffix. Chat history sync is active; " +
+                "use Sync Now in Connectors if needed.",
+        )
+    }
+
+    private suspend fun putToken(
+        type: SecretType,
+        label: String,
+        value: String,
+        expiresAtMillis: Long,
+    ): VmResult<digital.vmstudio.code.core.security.model.CredentialRef> {
+        val secret = Secret.of(value)
+        return try {
+            credentialStore.put(
+                type = type,
+                label = label,
+                secret = secret,
+                expiresAtMillis = expiresAtMillis,
+            )
+        } finally {
+            secret.wipe()
         }
     }
 

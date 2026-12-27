@@ -147,11 +147,19 @@ class AuthViewModelTest {
                 accessToken = "ya29.access",
             ),
         )
-        coEvery { credentialStore.put(SecretType.OAUTH_REFRESH_TOKEN, any(), any()) } returns VmResult.Success(
+        coEvery { credentialStore.put(SecretType.OAUTH_REFRESH_TOKEN, any(), any(), any()) } returns VmResult.Success(
             CredentialRef(
                 id = "drive-cred-1",
                 type = SecretType.OAUTH_REFRESH_TOKEN,
                 label = "Google Workspace token",
+                createdAtMillis = 1L,
+            ),
+        )
+        coEvery { credentialStore.put(SecretType.OAUTH_ACCESS_TOKEN, any(), any(), any()) } returns VmResult.Success(
+            CredentialRef(
+                id = "drive-access-1",
+                type = SecretType.OAUTH_ACCESS_TOKEN,
+                label = "Google Workspace access token",
                 createdAtMillis = 1L,
             ),
         )
@@ -160,6 +168,9 @@ class AuthViewModelTest {
 
         coVerify(exactly = 0) { projectHubClient.exchangeGoogleAuthorizationCode(any(), any()) }
         coVerify(exactly = 1) { preferencesRepository.setGoogleDriveRefreshTokenCredential("drive-cred-1") }
+        coVerify(exactly = 1) { preferencesRepository.setGoogleDriveTokenCredential("drive-access-1") }
+        coVerify(exactly = 1) { preferencesRepository.setGoogleWorkspaceAccountEmail("user@vmstudio.digital") }
+        coVerify(exactly = 1) { preferencesRepository.setGoogleDriveTokenExpiresAtMillis(0L) }
         assertTrue(viewModel.uiState.value.isSignedIn)
     }
 
