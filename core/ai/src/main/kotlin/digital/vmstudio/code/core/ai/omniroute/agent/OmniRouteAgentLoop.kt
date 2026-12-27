@@ -30,8 +30,6 @@ import digital.vmstudio.code.core.ssh.command.CommandGuard
 import digital.vmstudio.code.core.ssh.command.CommandLimits
 import digital.vmstudio.code.core.ssh.repository.ServerRepository
 import digital.vmstudio.code.ai.gmail.GmailClient
-import digital.vmstudio.code.ai.gmail.GmailMessageDetail
-import digital.vmstudio.code.ai.gmail.GmailMessageSummary
 import digital.vmstudio.code.core.security.google.GoogleWorkspaceTokenManager
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -1323,10 +1321,8 @@ class OmniRouteAgentLoop @Inject constructor(
             ?: return ToolOutcome("Gmail operation requires an authenticated Google account.", isError = true)
         val query = argument(call.argumentsJson, "query")?.trim()
             ?: return ToolOutcome("Missing required argument query.", isError = true)
-        val maxRaw = (argument(call.argumentsJson, "max_results") ?: "").toIntOrNull()
-        val maxResults = if (maxRaw != null && maxRaw in 1..GMAIL_MAX_SEARCH_RESULTS) maxRaw else GMAIL_MAX_SEARCH_RESULTS
-        return when (val result = gmailClient.searchMessages(token, query, maxResults)) {
-            is VmResult.Success -> ToolOutcome(renderGmailSummaries(result.value), isError = false)
+        return when (val result = gmailClient.searchMessages(token, query)) {
+            is VmResult.Success -> ToolOutcome("Gmail search response:\n" + result.value, isError = false)
             is VmResult.Failure -> ToolOutcome("Gmail search failed: ${result.error.summaryWithReason()}", isError = true)
         }
     }
@@ -1338,7 +1334,7 @@ class OmniRouteAgentLoop @Inject constructor(
             ?: return ToolOutcome("Missing required argument message_id.", isError = true)
         if (messageId.isEmpty()) return ToolOutcome("Missing required argument message_id.", isError = true)
         return when (val result = gmailClient.getMessage(token, messageId)) {
-            is VmResult.Success -> ToolOutcome(renderGmailMessageDetail(result.value), isError = false)
+            is VmResult.Success -> ToolOutcome("Gmail message response:\n" + result.value, isError = false)
             is VmResult.Failure -> ToolOutcome("Gmail read failed: ${result.error.summaryWithReason()}", isError = true)
         }
     }
@@ -1350,7 +1346,7 @@ class OmniRouteAgentLoop @Inject constructor(
             ?: return ToolOutcome("Missing required argument thread_id.", isError = true)
         if (threadId.isEmpty()) return ToolOutcome("Missing required argument thread_id.", isError = true)
         return when (val result = gmailClient.getThread(token, threadId)) {
-            is VmResult.Success -> ToolOutcome(renderGmailThreadMessages(result.value), isError = false)
+            is VmResult.Success -> ToolOutcome("Gmail thread response:\n" + result.value, isError = false)
             is VmResult.Failure -> ToolOutcome("Gmail thread read failed: ${result.error.summaryWithReason()}", isError = true)
         }
     }
@@ -1371,41 +1367,9 @@ class OmniRouteAgentLoop @Inject constructor(
         val bcc = argument(call.argumentsJson, "bcc")?.trim().takeIf { it.isNotEmpty() }
         val threadId = argument(call.argumentsJson, "thread_id")?.trim().takeIf { it.isNotEmpty() }
         return when (val result = gmailClient.sendMessage(token, to, subject, body, cc, bcc, threadId)) {
-            is VmResult.Success -> {
-                val receipt = result.value
-                ToolOutcome(
-                    "Email sent. Gmail message id=" + receipt.id +
-                        ", thread=" + (receipt.threadId.ifBlank { "-" }) + ".",
-                    isError = false,
-                )
-            }
+            is VmResult.Success -> ToolOutcome("Email sent. Gmail response:\n" + result.value, isError = false)
             is VmResult.Failure -> ToolOutcome("Gmail send failed: ${result.error.summaryWithReason()}", isError = true)
         }
-    }
-
-    private fun renderGmailSummaries(messages: List<GmailMessageSummary>): String {
-        if (messages.isEmpty()) return "No Gmail messages matched the query."
-        return messages.joinToString("\n") { message ->
-            "[" + message.id + "] " + (message.subject.ifBlank { "(no subject)" }) +
-                " - " + (message.from.ifBlank { "(no sender)" }) +
-                " - " + (message.snippet.ifBlank { message.date })
-        }
-    }
-
-    private fun renderGmailMessageDetail(detail: GmailMessageDetail): String {
-        val lines = mutableListOf<String>()
-        lines += "[" + detail.id + "] " + (detail.subject.ifBlank { "(no subject)" })
-        lines += "From: " + (detail.from.ifBlank { "-" })
-        lines += "To: " + (detail.to.ifBlank { "-" })
-        lines += "Date: " + (detail.date.ifBlank { "-" })
-        if (detail.cc.isNotBlank()) lines += "Cc: " + detail.cc
-        lines += "Body:\n" + (detail.bodyText.ifBlank { "(no body text)" })
-        return lines.joinToString("\n")
-    }
-
-    private fun renderGmailThreadMessages(messages: List<GmailMessageDetail>): String {
-        if (messages.isEmpty()) return "No Gmail messages in the thread."
-        return messages.joinToString("\n\n") { renderGmailMessageDetail(it) }
     }
 
     private suspend fun resolveGoogleAccessToken(
