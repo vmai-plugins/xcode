@@ -29,7 +29,7 @@ import digital.vmstudio.code.core.sftp.fs.RemoteFileSystem
 import digital.vmstudio.code.core.ssh.command.CommandGuard
 import digital.vmstudio.code.core.ssh.command.CommandLimits
 import digital.vmstudio.code.core.ssh.repository.ServerRepository
-import digital.vmstudio.code.ai.gmail.GmailClient
+import digital.vmstudio.code.core.ai.gmail.GmailClient
 import digital.vmstudio.code.core.security.google.GoogleWorkspaceTokenManager
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
