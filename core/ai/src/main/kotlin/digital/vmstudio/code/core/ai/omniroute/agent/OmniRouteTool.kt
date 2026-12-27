@@ -491,7 +491,7 @@ private fun OmniRouteTool.parametersSchema(): JsonObject = when (this) {
             add("body")
         }
     }
-
+    OmniRouteTool.INVOKE_SUBAGENT -> buildJsonObject {
         put("type", "object")
         putJsonObject("properties") {
             putJsonObject("role") {
