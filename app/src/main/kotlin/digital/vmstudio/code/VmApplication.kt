@@ -74,6 +74,10 @@ class VmApplication : Application() {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
                     androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle.addObserver(
                         object : androidx.lifecycle.DefaultLifecycleObserver {
+                            override fun onStart(owner: androidx.lifecycle.LifecycleOwner) {
+                                cloudSync.onAppForeground()
+                            }
+
                             override fun onStop(owner: androidx.lifecycle.LifecycleOwner) {
                                 cloudSync.flushPendingBackup()
                             }

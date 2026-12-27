@@ -33,4 +33,12 @@ class ChatSyncMergePolicyTest {
         assertFalse(isDeletedByTombstone(1_000L, 1_001L))
         assertFalse(isDeletedByTombstone(null, 1_000L))
     }
+
+    @Test
+    fun `newer and equal timestamp conversations merge while older ones stay local`() {
+        assertTrue(shouldMergeRemoteConversation(null, 1_000L))
+        assertTrue(shouldMergeRemoteConversation(1_000L, 1_001L))
+        assertTrue(shouldMergeRemoteConversation(1_000L, 1_000L))
+        assertFalse(shouldMergeRemoteConversation(1_000L, 999L))
+    }
 }

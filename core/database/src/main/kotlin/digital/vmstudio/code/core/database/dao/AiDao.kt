@@ -57,6 +57,82 @@ interface ConversationDao {
         return true
     }
 
+    @Query("SELECT COUNT(*) FROM project WHERE id = :projectId")
+    suspend fun projectCount(projectId: String): Int
+
+    @Query("UPDATE conversation SET projectId = :projectId WHERE id = :id")
+    suspend fun assignProject(id: String, projectId: String)
+
+    @Query("SELECT conversationId FROM message WHERE id = :id")
+    suspend fun messageOwnerConversationId(id: String): String?
+
+    @Query("SELECT * FROM tool_execution WHERE id = :id")
+    suspend fun toolExecutionById(id: String): ToolExecutionEntity?
+
+    @Upsert
+    suspend fun upsertMessage(message: MessageEntity)
+
+    @Upsert
+    suspend fun upsertToolExecution(execution: ToolExecutionEntity)
+
+    /**
+     * Atomically persists one restored conversation together with its messages and
+     * tool executions. Local-only messages are preserved and moved after the remote
+     * rows when a newer remote copy replaces shared rows. Returns the number of
+     * message rows changed, or -1 when the payload is rejected.
+     */
+    @Suppress("LongMethod")
+    @Transaction
+    suspend fun mergeRestoredConversation(
+        chat: ConversationEntity,
+        remoteMessages: List<MessageEntity>,
+        remoteTools: List<ToolExecutionEntity>,
+        replaceExistingMessages: Boolean,
+    ): Int {
+        if (remoteMessages.any { it.conversationId != chat.id }) return -1
+        if (remoteTools.any { it.conversationId != chat.id }) return -1
+        val localMessages = snapshotMessages(chat.id).associateBy { it.id }
+        upsert(chat)
+        var changed = 0
+        val remoteIds = remoteMessages.mapTo(mutableSetOf()) { it.id }
+        val remoteMaxSeq = remoteMessages.maxOfOrNull { it.sequence } ?: 0L
+        if (replaceExistingMessages && remoteMessages.isNotEmpty()) {
+            var bump = remoteMaxSeq
+            localMessages.values
+                .filter { it.id !in remoteIds }
+                .sortedWith(compareBy<MessageEntity> { it.sequence }.thenBy { it.createdAtMillis }.thenBy { it.id })
+                .forEach { localOnly ->
+                    bump += 1
+                    if (localOnly.sequence <= remoteMaxSeq) {
+                        upsertMessage(localOnly.copy(sequence = bump))
+                        changed++
+                    }
+                }
+        }
+        for (remote in remoteMessages) {
+            val local = localMessages[remote.id]
+            if (local == null) {
+                if (messageOwnerConversationId(remote.id) == null) {
+                    upsertMessage(remote)
+                    changed++
+                }
+                continue
+            }
+            val localInFlight = local.status == MessageStatus.PENDING || local.status == MessageStatus.STREAMING
+            if (replaceExistingMessages && local != remote && !localInFlight) {
+                upsertMessage(remote)
+                changed++
+            }
+        }
+        for (tool in remoteTools) {
+            val existing = toolExecutionById(tool.id)
+            if (existing == null || existing == tool) continue
+            if (existing.conversationId != chat.id) continue
+            upsertToolExecution(tool)
+        }
+        return changed
+    }
+
     @Query(
         "UPDATE conversation SET providerSessionId = :sessionId, updatedAtMillis = :timestamp WHERE id = :id",
     )

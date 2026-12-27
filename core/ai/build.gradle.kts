@@ -19,5 +19,6 @@ dependencies {
     implementation(projects.core.terminal)
     implementation(libs.androidx.core.ktx)
     api(libs.kotlinx.serialization.json)
+    implementation(libs.androidx.work.runtime.ktx)
     testImplementation(libs.okhttp.tls)
 }
