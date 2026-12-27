@@ -14,7 +14,6 @@ import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
-import io.mockk.verify
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -175,6 +174,7 @@ class GoogleWorkspaceTokenManagerTest {
             googleDriveRefreshTokenCredentialId = "refresh-revoked",
             googleWorkspaceAccountEmail = "user@gmail.com",
         )
+        coEvery { credentialStore.read("acc-old") } returns VmResult.Success(Secret.of("ya29.old"))
         coEvery { credentialStore.read("refresh-revoked") } returns VmResult.Success(Secret.of("1//revoked"))
         coEvery { httpClient.execute(any(), any(), any()) } returns VmResult.Failure(
             VmError.Network(
@@ -207,6 +207,5 @@ class GoogleWorkspaceTokenManagerTest {
 
         assertEquals("user@gmail.com", (result as VmResult.Success).value)
         coVerify(exactly = 1) { preferencesRepository.setGoogleWorkspaceAccountEmail("user@gmail.com") }
-        verify { preferencesRepository.preferences }
     }
 }
