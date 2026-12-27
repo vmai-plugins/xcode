@@ -15,7 +15,6 @@ import digital.vmstudio.code.core.ai.repository.StoredEntry
 import digital.vmstudio.code.core.common.log.LogCategory
 import digital.vmstudio.code.core.common.log.VmLog
 import digital.vmstudio.code.core.common.preferences.UserPreferences
-import digital.vmstudio.code.core.common.preferences.UserPreferencesRepository
 import digital.vmstudio.code.core.common.preferences.UserPreferencesSource
 import digital.vmstudio.code.core.common.result.VmResult
 import digital.vmstudio.code.core.git.GitHubPaths
@@ -25,7 +24,7 @@ import digital.vmstudio.code.core.git.GitResult
 import digital.vmstudio.code.core.git.GitService
 import digital.vmstudio.code.core.project.Project
 import digital.vmstudio.code.core.project.VmProjectHubClient
-import digital.vmstudio.code.core.security.store.SecureCredentialStore
+import digital.vmstudio.code.core.security.google.GoogleWorkspaceTokenManager
 import digital.vmstudio.code.core.sftp.fs.RemoteFileSystem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -71,8 +70,7 @@ class AgentTurnExecutor @Inject constructor(
     private val remoteFileSystem: RemoteFileSystem,
     private val githubRepositoryClient: GitHubRepositoryClient,
     private val preferences: UserPreferencesSource,
-    private val preferenceStore: UserPreferencesRepository,
-    private val credentialStore: SecureCredentialStore,
+    private val googleWorkspaceTokenManager: GoogleWorkspaceTokenManager,
     private val antigravityRemoteBridge: AntigravityRemoteBridge,
     private val projectHubClient: VmProjectHubClient,
     private val modelCatalog: digital.vmstudio.code.core.ai.omniroute.OmniRouteModelCatalog,
@@ -359,9 +357,10 @@ class AgentTurnExecutor @Inject constructor(
             )
             handle.bindTaskId(taskId)
 
-            val currentPrefs = preferenceStore.preferences.first()
-            val gdriveToken = readCredentialSecret(currentPrefs.googleDriveTokenCredentialId)
-            val gsheetsToken = readCredentialSecret(currentPrefs.googleSheetsTokenCredentialId) ?: gdriveToken
+            val gdriveToken = (googleWorkspaceTokenManager.resolveDriveAccessToken() as? VmResult.Success)?.value
+                ?.takeIf { it.isNotBlank() }
+            val gsheetsToken = (googleWorkspaceTokenManager.resolveSheetsAccessToken() as? VmResult.Success)?.value
+                ?.takeIf { it.isNotBlank() } ?: gdriveToken
             val allPrefs = preferences.preferences.first()
             val catalogSnapshot = modelCatalog.models.first()
             // Self-heal stale stripped ids persisted by older catalogs: a bare
@@ -442,18 +441,6 @@ class AgentTurnExecutor @Inject constructor(
             is VmResult.Failure -> {
                 handle.emitEvent(AgentEvent.Failed(turnResult.error))
             }
-        }
-    }
-
-    private suspend fun readCredentialSecret(credentialId: String?): String? {
-        if (credentialId.isNullOrBlank()) return null
-        return when (val res = credentialStore.read(credentialId)) {
-            is VmResult.Success -> {
-                val value = res.value.useAsString { it }
-                res.value.wipe()
-                value
-            }
-            is VmResult.Failure -> null
         }
     }
 

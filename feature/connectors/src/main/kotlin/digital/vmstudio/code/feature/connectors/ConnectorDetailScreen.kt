@@ -152,6 +152,38 @@ fun ConnectorDetailScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                    state.googleAccountEmail?.let {
+                        Text(
+                            text = "Google account: $it",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    state.chatSyncState?.let {
+                        val syncText = "Chat sync: $it"
+                        if (!state.chatSyncDetail.isNullOrBlank()) {
+                            Text(
+                                text = "$syncText — ${state.chatSyncDetail}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        } else {
+                            Text(
+                                text = syncText,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if ((connectorId == "google-drive" || connectorId == "vm-hub") && !state.isSyncingChatNow) {
+                Button(
+                    onClick = { viewModel.syncChatHistoryNow() },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(text = "Sync chat history now")
                 }
             }
 

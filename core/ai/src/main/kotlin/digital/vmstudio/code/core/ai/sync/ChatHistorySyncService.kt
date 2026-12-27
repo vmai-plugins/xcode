@@ -86,10 +86,6 @@ data class ChatSyncStatus(
     val syncedToGoogleDrive: Boolean = false,
 )
 
-/** A remote conversation replaces the local copy only when it is strictly newer. */
-internal fun shouldApplyRemoteConversation(localUpdatedAtMillis: Long?, remoteUpdatedAtMillis: Long): Boolean =
-    localUpdatedAtMillis == null || remoteUpdatedAtMillis > localUpdatedAtMillis
-
 /** A tombstone deletes a conversation unless the conversation changed after the deletion. */
 internal fun isDeletedByTombstone(tombstoneDeletedAtMillis: Long?, conversationUpdatedAtMillis: Long): Boolean =
     tombstoneDeletedAtMillis != null && tombstoneDeletedAtMillis >= conversationUpdatedAtMillis

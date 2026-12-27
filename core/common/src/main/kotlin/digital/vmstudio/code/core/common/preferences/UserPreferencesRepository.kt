@@ -343,6 +343,10 @@ class UserPreferencesRepository @Inject constructor(
         if (id != null) it[Keys.GOOGLE_DRIVE_TOKEN_CREDENTIAL] = id else it.remove(Keys.GOOGLE_DRIVE_TOKEN_CREDENTIAL)
     }
 
+    suspend fun setGoogleSheetsTokenCredential(id: String?) = edit {
+        if (id != null) it[Keys.GOOGLE_SHEETS_TOKEN_CREDENTIAL] = id else it.remove(Keys.GOOGLE_SHEETS_TOKEN_CREDENTIAL)
+    }
+
     suspend fun setGoogleDriveRefreshTokenCredential(id: String?) = edit {
         if (id != null) {
             it[Keys.GOOGLE_DRIVE_REFRESH_TOKEN_CREDENTIAL] = id

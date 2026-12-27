@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import digital.vmstudio.code.core.ai.mcp.McpManager
+import digital.vmstudio.code.core.ai.sync.ChatHistorySyncService
 import digital.vmstudio.code.core.ai.mcp.McpServerConfig
 import digital.vmstudio.code.core.common.error.displayText
 import digital.vmstudio.code.core.common.preferences.UserPreferencesRepository
@@ -45,6 +46,10 @@ data class ConnectorDetailUiState(
     val githubPendingCode: String? = null,
     val githubVerificationUrl: String? = null,
     val error: String? = null,
+    val googleAccountEmail: String? = null,
+    val chatSyncState: String? = null,
+    val chatSyncDetail: String? = null,
+    val isSyncingChatNow: Boolean = false,
 )
 
 @HiltViewModel
@@ -53,6 +58,7 @@ class ConnectorDetailViewModel @Inject constructor(
     private val gitHubAuthCoordinator: GitHubAuthCoordinator,
     private val mcpManager: McpManager,
     private val preferencesRepository: UserPreferencesRepository,
+    private val chatHistorySyncService: ChatHistorySyncService,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(ConnectorDetailUiState())
@@ -150,6 +156,15 @@ class ConnectorDetailViewModel @Inject constructor(
                             )
                         }
                     }
+                    chatHistorySyncService.status.collect { sync ->
+                        _uiState.update { cur ->
+                            cur.copy(
+                                googleAccountEmail = sync.accountEmail ?: cur.googleAccountEmail,
+                                chatSyncState = sync.state.name,
+                                chatSyncDetail = sync.detail.ifBlank { cur.chatSyncDetail },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -194,6 +209,24 @@ class ConnectorDetailViewModel @Inject constructor(
      * the app. Sharing one flag and one result slot would let a probe's spinner and
      * a real send's outcome overwrite each other's state on screen.
      */
+    fun syncChatHistoryNow() {
+        val id = uiState.value.connectorId.orEmpty()
+        if (id != "google-drive" && id != "vm-hub") return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSyncingChatNow = true) }
+            chatHistorySyncService.syncNow()
+            val status = chatHistorySyncService.status.value
+            _uiState.update {
+                it.copy(
+                    isSyncingChatNow = false,
+                    googleAccountEmail = status.accountEmail ?: it.googleAccountEmail,
+                    chatSyncState = status.state.name,
+                    chatSyncDetail = status.detail.ifBlank { it.chatSyncDetail },
+                )
+            }
+        }
+    }
+
     fun performConnectorAction(action: ConnectorAction) {
         val connector = registry.find(uiState.value.connectorId.orEmpty()) ?: return
         activeJob?.cancel()

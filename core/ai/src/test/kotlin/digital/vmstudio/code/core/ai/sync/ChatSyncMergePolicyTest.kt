@@ -7,22 +7,6 @@ import org.junit.Test
 class ChatSyncMergePolicyTest {
 
     @Test
-    fun `missing local conversation always applies the remote copy`() {
-        assertTrue(shouldApplyRemoteConversation(null, 1_000L))
-    }
-
-    @Test
-    fun `strictly newer remote conversation replaces the local copy`() {
-        assertTrue(shouldApplyRemoteConversation(1_000L, 1_001L))
-    }
-
-    @Test
-    fun `equal or older remote conversation never replaces the local copy`() {
-        assertFalse(shouldApplyRemoteConversation(1_000L, 1_000L))
-        assertFalse(shouldApplyRemoteConversation(1_000L, 999L))
-    }
-
-    @Test
     fun `tombstone deletes a conversation that has not changed since the deletion`() {
         assertTrue(isDeletedByTombstone(2_000L, 1_000L))
         assertTrue(isDeletedByTombstone(1_000L, 1_000L))

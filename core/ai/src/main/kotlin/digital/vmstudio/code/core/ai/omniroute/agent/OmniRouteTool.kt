@@ -77,6 +77,22 @@ enum class OmniRouteTool(val toolName: String, val description: String) {
         "google_drive_read",
         "Read contents of a Google Drive file, code file, or export a Google Doc/Sheet to text/markdown/CSV. Requires file_id.",
     ),
+    GMAIL_SEARCH(
+        "gmail_search",
+        "Search the connected Google account's Gmail messages with a query (e.g. from:me in:inbox subject:report).",
+    ),
+    GMAIL_READ_MESSAGE(
+        "gmail_read_message",
+        "Read a single Gmail message by message_id, including decoded subject, sender, recipients and body.",
+    ),
+    GMAIL_READ_THREAD(
+        "gmail_read_thread",
+        "Read every message in a Gmail thread by thread_id, including decoded bodies.",
+    ),
+    GMAIL_SEND_MESSAGE(
+        "gmail_send_message",
+        "Send an email from the connected Google account via Gmail. Requires to, subject and body; sending requires policy approval.",
+    ),
     INVOKE_SUBAGENT(
         "invoke_subagent",
         "Launch an autonomous specialized subagent in the background or parallel loop (e.g. role='research', 'architect', 'coder', 'auditor', 'tester'). The subagent performs the given prompt and returns its findings and execution report.",
@@ -407,7 +423,75 @@ private fun OmniRouteTool.parametersSchema(): JsonObject = when (this) {
             add("file_id")
         }
     }
-    OmniRouteTool.INVOKE_SUBAGENT -> buildJsonObject {
+    OmniRouteTool.GMAIL_SEARCH -> buildJsonObject {
+        put("type", "object")
+        putJsonObject("properties") {
+            putJsonObject("query") {
+                put("type", "string")
+                put("description", "Gmail search query, e.g. 'from:me in:inbox subject:report'.")
+            }
+            putJsonObject("max_results") {
+                put("type", "integer")
+                put("description", "Maximum number of messages to return (1-25).")
+            }
+        }
+        putJsonArray("required") { add("query") }
+    }
+    OmniRouteTool.GMAIL_READ_MESSAGE -> buildJsonObject {
+        put("type", "object")
+        putJsonObject("properties") {
+            putJsonObject("message_id") {
+                put("type", "string")
+                put("description", "Gmail message id (digits).")
+            }
+        }
+        putJsonArray("required") { add("message_id") }
+    }
+    OmniRouteTool.GMAIL_READ_THREAD -> buildJsonObject {
+        put("type", "object")
+        putJsonObject("properties") {
+            putJsonObject("thread_id") {
+                put("type", "string")
+                put("description", "Gmail thread id.")
+            }
+        }
+        putJsonArray("required") { add("thread_id") }
+    }
+    OmniRouteTool.GMAIL_SEND_MESSAGE -> buildJsonObject {
+        put("type", "object")
+        putJsonObject("properties") {
+            putJsonObject("to") {
+                put("type", "string")
+                put("description", "Recipient email address (comma-separated for multiple recipients).")
+            }
+            putJsonObject("subject") {
+                put("type", "string")
+                put("description", "Email subject line.")
+            }
+            putJsonObject("body") {
+                put("type", "string")
+                put("description", "Email body text.")
+            }
+            putJsonObject("cc") {
+                put("type", "string")
+                put("description", "Optional Cc recipient(s).")
+            }
+            putJsonObject("bcc") {
+                put("type", "string")
+                put("description", "Optional Bcc recipient(s).")
+            }
+            putJsonObject("thread_id") {
+                put("type", "string")
+                put("description", "Optional thread id; replies are added to the thread.")
+            }
+        }
+        putJsonArray("required") {
+            add("to")
+            add("subject")
+            add("body")
+        }
+    }
+
         put("type", "object")
         putJsonObject("properties") {
             putJsonObject("role") {

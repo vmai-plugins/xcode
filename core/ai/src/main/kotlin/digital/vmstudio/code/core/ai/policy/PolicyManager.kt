@@ -27,6 +27,7 @@ class DefaultPolicyManager @Inject constructor() : PolicyManager {
         "device_type" to ActionPolicy.REQUIRE_APPROVAL,
         "device_key" to ActionPolicy.REQUIRE_APPROVAL,
         "device_launch_app" to ActionPolicy.REQUIRE_APPROVAL,
+        "gmail_send_message" to ActionPolicy.REQUIRE_APPROVAL,
     )
 
     override fun getPolicy(toolName: String): ActionPolicy {

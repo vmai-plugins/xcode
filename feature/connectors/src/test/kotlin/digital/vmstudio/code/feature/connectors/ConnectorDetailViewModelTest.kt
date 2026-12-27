@@ -90,6 +90,7 @@ class ConnectorDetailViewModelTest {
             gitHubAuthCoordinator = mockk(relaxed = true),
             mcpManager = mockk(relaxed = true),
             preferencesRepository = mockk(relaxed = true),
+            chatHistorySyncService = mockk(relaxed = true),
         ).apply { load(connector.info.id) }
     }
 

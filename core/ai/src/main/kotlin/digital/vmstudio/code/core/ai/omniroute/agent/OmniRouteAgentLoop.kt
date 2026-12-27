@@ -29,6 +29,10 @@ import digital.vmstudio.code.core.sftp.fs.RemoteFileSystem
 import digital.vmstudio.code.core.ssh.command.CommandGuard
 import digital.vmstudio.code.core.ssh.command.CommandLimits
 import digital.vmstudio.code.core.ssh.repository.ServerRepository
+import digital.vmstudio.code.ai.gmail.GmailClient
+import digital.vmstudio.code.ai.gmail.GmailMessageDetail
+import digital.vmstudio.code.ai.gmail.GmailMessageSummary
+import digital.vmstudio.code.core.security.google.GoogleWorkspaceTokenManager
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
@@ -84,6 +88,8 @@ class OmniRouteAgentLoop @Inject constructor(
     private val hubCredentialManager: HubCredentialManager,
     private val mcpManager: digital.vmstudio.code.core.ai.mcp.McpManager,
     private val credentialStore: digital.vmstudio.code.core.security.store.SecureCredentialStore,
+    private val gmailClient: GmailClient,
+    private val googleWorkspaceTokenManager: GoogleWorkspaceTokenManager,
     private val policyManager: PolicyManager,
     private val toolApprovalGate: ToolApprovalGate,
     private val projectDao: dagger.Lazy<digital.vmstudio.code.core.database.dao.ProjectDao>,
@@ -503,6 +509,12 @@ class OmniRouteAgentLoop @Inject constructor(
             add(OmniRouteTool.GOOGLE_DRIVE_READ)
             add(OmniRouteTool.GOOGLE_SHEET_READ)
             add(OmniRouteTool.GOOGLE_SHEET_APPEND)
+            add(OmniRouteTool.GMAIL_SEARCH)
+            add(OmniRouteTool.GMAIL_READ_MESSAGE)
+            add(OmniRouteTool.GMAIL_READ_THREAD)
+            if (config.permissionMode != AgentPermissionMode.PLAN) {
+                add(OmniRouteTool.GMAIL_SEND_MESSAGE)
+            }
         }
         add(OmniRouteTool.WORDPRESS_FILE_LIST)
         add(OmniRouteTool.WORDPRESS_FILE_READ)
@@ -1024,7 +1036,10 @@ class OmniRouteAgentLoop @Inject constructor(
         // restricted dropping run_command), but a call naming it anyway must still
         // be refused rather than trusting the request body kept it out.
         if (tool !in allowedTools) {
-            if (tool == OmniRouteTool.GOOGLE_SHEET_READ || tool == OmniRouteTool.GOOGLE_SHEET_APPEND || tool == OmniRouteTool.GOOGLE_DRIVE_LIST || tool == OmniRouteTool.GOOGLE_DRIVE_READ) {
+            if (tool == OmniRouteTool.GOOGLE_SHEET_READ || tool == OmniRouteTool.GOOGLE_SHEET_APPEND ||
+                tool == OmniRouteTool.GOOGLE_DRIVE_LIST || tool == OmniRouteTool.GOOGLE_DRIVE_READ ||
+                tool == OmniRouteTool.GMAIL_SEARCH || tool == OmniRouteTool.GMAIL_READ_MESSAGE ||
+                tool == OmniRouteTool.GMAIL_READ_THREAD || tool == OmniRouteTool.GMAIL_SEND_MESSAGE) {
                 return ToolOutcome(
                     "Google Drive/Sheets operations are unavailable because this agent session has no authenticated Google connection.",
                     isError = true,
@@ -1079,6 +1094,10 @@ class OmniRouteAgentLoop @Inject constructor(
             OmniRouteTool.GOOGLE_DRIVE_READ -> googleDriveRead(call, driveToken)
             OmniRouteTool.GOOGLE_SHEET_READ -> googleSheetRead(call, sheetsToken ?: driveToken)
             OmniRouteTool.GOOGLE_SHEET_APPEND -> googleSheetAppend(call, sheetsToken ?: driveToken)
+            OmniRouteTool.GMAIL_SEARCH -> gmailSearch(call, driveToken)
+            OmniRouteTool.GMAIL_READ_MESSAGE -> gmailReadMessage(call, driveToken)
+            OmniRouteTool.GMAIL_READ_THREAD -> gmailReadThread(call, driveToken)
+            OmniRouteTool.GMAIL_SEND_MESSAGE -> gmailSendMessage(call, driveToken)
             OmniRouteTool.WORDPRESS_FILE_LIST -> wordpressFileList(call)
             OmniRouteTool.WORDPRESS_FILE_READ -> wordpressFileRead(call)
             OmniRouteTool.WORDPRESS_FILE_WRITE -> wordpressFileWrite(call)
@@ -1299,6 +1318,96 @@ class OmniRouteAgentLoop @Inject constructor(
         }
     }
 
+    private suspend fun gmailSearch(call: OmniRouteToolCall, driveToken: String?): ToolOutcome {
+        val token = resolveGoogleAccessToken(call, driveToken)
+            ?: return ToolOutcome("Gmail operation requires an authenticated Google account.", isError = true)
+        val query = argument(call.argumentsJson, "query")?.trim()
+            ?: return ToolOutcome("Missing required argument query.", isError = true)
+        val maxRaw = (argument(call.argumentsJson, "max_results") ?: "").toIntOrNull()
+        val maxResults = if (maxRaw != null && maxRaw in 1..GMAIL_MAX_SEARCH_RESULTS) maxRaw else GMAIL_MAX_SEARCH_RESULTS
+        return when (val result = gmailClient.searchMessages(token, query, maxResults)) {
+            is VmResult.Success -> ToolOutcome(renderGmailSummaries(result.value), isError = false)
+            is VmResult.Failure -> ToolOutcome("Gmail search failed: ${result.error.summaryWithReason()}", isError = true)
+        }
+    }
+
+    private suspend fun gmailReadMessage(call: OmniRouteToolCall, driveToken: String?): ToolOutcome {
+        val token = resolveGoogleAccessToken(call, driveToken)
+            ?: return ToolOutcome("Gmail operation requires an authenticated Google account.", isError = true)
+        val messageId = argument(call.argumentsJson, "message_id")?.trim()
+            ?: return ToolOutcome("Missing required argument message_id.", isError = true)
+        if (messageId.isEmpty()) return ToolOutcome("Missing required argument message_id.", isError = true)
+        return when (val result = gmailClient.getMessage(token, messageId)) {
+            is VmResult.Success -> ToolOutcome(renderGmailMessageDetail(result.value), isError = false)
+            is VmResult.Failure -> ToolOutcome("Gmail read failed: ${result.error.summaryWithReason()}", isError = true)
+        }
+    }
+
+    private suspend fun gmailReadThread(call: OmniRouteToolCall, driveToken: String?): ToolOutcome {
+        val token = resolveGoogleAccessToken(call, driveToken)
+            ?: return ToolOutcome("Gmail operation requires an authenticated Google account.", isError = true)
+        val threadId = argument(call.argumentsJson, "thread_id")?.trim()
+            ?: return ToolOutcome("Missing required argument thread_id.", isError = true)
+        if (threadId.isEmpty()) return ToolOutcome("Missing required argument thread_id.", isError = true)
+        return when (val result = gmailClient.getThread(token, threadId)) {
+            is VmResult.Success -> ToolOutcome(renderGmailThreadMessages(result.value), isError = false)
+            is VmResult.Failure -> ToolOutcome("Gmail thread read failed: ${result.error.summaryWithReason()}", isError = true)
+        }
+    }
+
+    private suspend fun gmailSendMessage(call: OmniRouteToolCall, driveToken: String?): ToolOutcome {
+        val token = resolveGoogleAccessToken(call, driveToken)
+            ?: return ToolOutcome("Gmail operation requires an authenticated Google account.", isError = true)
+        val to = argument(call.argumentsJson, "to")?.trim()
+            ?: return ToolOutcome("Missing required argument to.", isError = true)
+        val subject = argument(call.argumentsJson, "subject")?.trim()
+            ?: return ToolOutcome("Missing required argument subject.", isError = true)
+        val body = argument(call.argumentsJson, "body")?.trim()
+            ?: return ToolOutcome("Missing required argument body.", isError = true)
+        if (to.isEmpty() || subject.isEmpty() || body.isEmpty()) {
+            return ToolOutcome("Missing required argument to, subject or body.", isError = true)
+        }
+        val cc = argument(call.argumentsJson, "cc")?.trim().takeIf { it.isNotEmpty() }
+        val bcc = argument(call.argumentsJson, "bcc")?.trim().takeIf { it.isNotEmpty() }
+        val threadId = argument(call.argumentsJson, "thread_id")?.trim().takeIf { it.isNotEmpty() }
+        return when (val result = gmailClient.sendMessage(token, to, subject, body, cc, bcc, threadId)) {
+            is VmResult.Success -> {
+                val receipt = result.value
+                ToolOutcome(
+                    "Email sent. Gmail message id=" + receipt.id +
+                        ", thread=" + (receipt.threadId.ifBlank { "-" }) + ".",
+                    isError = false,
+                )
+            }
+            is VmResult.Failure -> ToolOutcome("Gmail send failed: ${result.error.summaryWithReason()}", isError = true)
+        }
+    }
+
+    private fun renderGmailSummaries(messages: List<GmailMessageSummary>): String {
+        if (messages.isEmpty()) return "No Gmail messages matched the query."
+        return messages.joinToString("\n") { message ->
+            "[" + message.id + "] " + (message.subject.ifBlank { "(no subject)" }) +
+                " - " + (message.from.ifBlank { "(no sender)" }) +
+                " - " + (message.snippet.ifBlank { message.date })
+        }
+    }
+
+    private fun renderGmailMessageDetail(detail: GmailMessageDetail): String {
+        val lines = mutableListOf<String>()
+        lines += "[" + detail.id + "] " + (detail.subject.ifBlank { "(no subject)" })
+        lines += "From: " + (detail.from.ifBlank { "-" })
+        lines += "To: " + (detail.to.ifBlank { "-" })
+        lines += "Date: " + (detail.date.ifBlank { "-" })
+        if (detail.cc.isNotBlank()) lines += "Cc: " + detail.cc
+        lines += "Body:\n" + (detail.bodyText.ifBlank { "(no body text)" })
+        return lines.joinToString("\n")
+    }
+
+    private fun renderGmailThreadMessages(messages: List<GmailMessageDetail>): String {
+        if (messages.isEmpty()) return "No Gmail messages in the thread."
+        return messages.joinToString("\n\n") { renderGmailMessageDetail(it) }
+    }
+
     private suspend fun resolveGoogleAccessToken(
         call: OmniRouteToolCall,
         fallbackToken: String?,
@@ -1306,18 +1415,13 @@ class OmniRouteAgentLoop @Inject constructor(
     ): String? {
         val explicit = (argument(call.argumentsJson, "token") ?: argument(call.argumentsJson, "access_token") ?: fallbackToken)?.trim()
         if (!explicit.isNullOrBlank()) return explicit
-        val prefs = userPreferencesRepository.preferences.first()
-        val credId = if (preferSheets) {
-            prefs.googleSheetsTokenCredentialId ?: prefs.googleDriveTokenCredentialId
+        val resolved = if (preferSheets) {
+            googleWorkspaceTokenManager.resolveSheetsAccessToken()
         } else {
-            prefs.googleDriveTokenCredentialId ?: prefs.googleSheetsTokenCredentialId
-        } ?: return null
-        return when (val res = credentialStore.read(credId)) {
-            is VmResult.Success -> {
-                val t = res.value.useAsString { it.trim() }
-                res.value.wipe()
-                t.takeIf { it.isNotBlank() }
-            }
+            googleWorkspaceTokenManager.resolveDriveAccessToken()
+        }
+        return when (resolved) {
+            is VmResult.Success -> resolved.value?.takeIf { it.isNotBlank() }
             is VmResult.Failure -> null
         }
     }
@@ -2623,6 +2727,10 @@ class OmniRouteAgentLoop @Inject constructor(
         OmniRouteTool.BROWSER_QA_AUDIT -> "Run live Browser QA audit"
         OmniRouteTool.MEMORY_READ -> "Read project memory (.xcodes/memory.md)"
         OmniRouteTool.MEMORY_WRITE -> "Save project memory note"
+        OmniRouteTool.GMAIL_SEARCH -> "Search Gmail for messages matching a query"
+        OmniRouteTool.GMAIL_READ_MESSAGE -> "Read a Gmail message by id"
+        OmniRouteTool.GMAIL_READ_THREAD -> "Read a Gmail thread"
+        OmniRouteTool.GMAIL_SEND_MESSAGE -> "Send an email from the connected Gmail account"
         null -> toolName
     }
     private suspend fun runBuild(
@@ -2877,6 +2985,13 @@ class OmniRouteAgentLoop @Inject constructor(
         if (OmniRouteTool.GOOGLE_SHEET_READ in allowedTools) {
             append("Use google_sheet_read and google_sheet_append to inspect and write to connected Google Spreadsheets. ")
         }
+        if (OmniRouteTool.GMAIL_SEARCH in allowedTools) {
+            append(
+                "Use gmail_search to search the connected Google account's Gmail messages, " +
+                    "gmail_read_message and gmail_read_thread to read message or thread content, " +
+                    "and gmail_send_message to send emails from that account (sends require approval). ",
+            )
+        }
         if (OmniRouteTool.WORDPRESS_FILE_LIST in allowedTools) {
             append("Use wordpress_file_list, wordpress_file_read, and wordpress_file_write to inspect, code, and edit WordPress sites, themes, and plugins via HTTPS REST API without needing VPS or SSH root access. ")
         }
@@ -2946,6 +3061,7 @@ class OmniRouteAgentLoop @Inject constructor(
     }
 
     private companion object {
+        const val GMAIL_MAX_SEARCH_RESULTS = 25
         const val TAG = "OmniRouteAgentLoop"
         const val TOOL_ID_LENGTH = 12
         val FILE_TOOLS = setOf(
