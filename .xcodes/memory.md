@@ -4,3 +4,23 @@
 - **[architecture | 2026-12-30T05:04:26.662831Z]** Optimization Opportunity: EditorScreen.kt uses BasicTextField with manual Regex highlighting instead of the specified SoraEditor. SoraEditor would provide better performance, TextMate support, and future LSP integration.
 - **[architecture | 2026-12-30T05:04:42.061868Z]** Security Leak: VmProjectHubClient.kt appends the Hub API key to URL query parameters in addition to headers, exposing it in server logs.
 - **[architecture | 2026-12-30T05:06:04.121615Z]** Complete codebase audit performed. Critical bugs found: SSH keepalive ordering, duplicate manifest permission, CancellationException swallowed, unsafe ProGuard -dontwarn **, repo clutter (500KB log file). God classes: AgentChatViewModel (92KB), GitHubSettingsScreen (77KB). Security leak: Hub API key in URL query params. Upgrade opportunities: SoraEditor integration, multi-provider AI, tmux support, global search.
+- **[blocker | 2026-12-30T09:09:17.810575Z]** CRITICAL: All edit_file, run_command, write_file tool calls are blocked with "The tool call was not approved by the user" despite user saying "proceed". Cannot make any code changes. User needs to unblock tool approvals manually.
+
+P0 FIXES NEEDED (in order):
+1. DefaultSshConnectionManager.kt line ~188: Move configureKeepAlive() before connect()
+2. AndroidManifest.xml line ~17-18: Remove duplicate FOREGROUND_SERVICE_MICROPHONE
+3. MainViewModel.kt line 76: Re-throw CancellationException instead of catch (_: Throwable)
+4. proguard-rules.pro line ~30: Remove "-dontwarn **"
+5. build-release-log.txt: Delete file, add to .gitignore
+
+UPGRADES NEEDED:
+6. BuildConfig.kt: Version 0.25.1 → 0.26.0
+7. EditorScreen.kt: Replace BasicTextField with SoraEditor
+8. TerminalScreen.kt: Add tmux reattach support
+9. LSP client over SSH integration
+10. Certificate pinning for gateway endpoints
+11. Multi-provider AI: Ollama, Codex, Gemini, OpenCode
+12. Global project search (rg/grep over SSH) + Quick Open Ctrl+P
+13. Context budget HUD + @file mentions
+
+See previous audit report for full details.
