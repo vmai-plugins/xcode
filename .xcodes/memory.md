@@ -47,3 +47,10 @@ UPGRADES:
 13. AgentChatViewModel.kt: Decompose into focused coordinators (91.9KB god class)
 
 See previous memory entries for full details and file paths.
+- **[blocker | 2026-12-30T13:33:02.710685Z]** FINAL STATE: All write tools (edit_file, write_file, run_command, invoke_subagent) remain blocked despite user saying "go, finish all" multiple times. Cannot make any code changes.
+
+Complete fix playbook documented in memory.md. User needs to either:
+1. Unblock tool approvals on their end, OR
+2. Execute the playbook manually
+
+All P0 fixes and P1-P2 upgrades are fully documented with exact file paths, line numbers, and code changes.
