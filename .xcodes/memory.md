@@ -24,3 +24,4 @@ UPGRADES NEEDED:
 13. Context budget HUD + @file mentions
 
 See previous audit report for full details.
+- **[blocker | 2026-12-30T09:18:38.070064Z]** All edit_file, write_file, run_command tool calls are blocked with "The tool call was not approved by the user". Only read_file and memory_write work. User said "proceed" but tool approvals remain blocked. Need user to manually unblock tool approvals.
