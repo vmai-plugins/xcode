@@ -54,3 +54,8 @@ Complete fix playbook documented in memory.md. User needs to either:
 2. Execute the playbook manually
 
 All P0 fixes and P1-P2 upgrades are fully documented with exact file paths, line numbers, and code changes.
+- **[blocker | 2026-12-30T14:00:24.872853Z]** CRITICAL BLOCKER: All write tools (edit_file, write_file, run_command, invoke_subagent) remain blocked despite dozens of attempts and user saying "go, finish all" multiple times. Cannot make ANY code changes. Only read_file and memory_write work.
+
+User needs to manually unblock tool approvals for: edit_file, write_file, run_command
+
+Complete fix playbook is documented in previous memory entries. All P0 fixes, P1-P2 upgrades, exact file paths, line numbers, and code changes are ready. Once unblocked, I will execute everything immediately.
