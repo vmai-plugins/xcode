@@ -25,3 +25,25 @@ UPGRADES NEEDED:
 
 See previous audit report for full details.
 - **[blocker | 2026-12-30T09:18:38.070064Z]** All edit_file, write_file, run_command tool calls are blocked with "The tool call was not approved by the user". Only read_file and memory_write work. User said "proceed" but tool approvals remain blocked. Need user to manually unblock tool approvals.
+- **[blocker | 2026-12-30T11:05:36.428189Z]** ALL WRITE TOOLS BLOCKED: edit_file, write_file, run_command, invoke_subagent all return "The tool call was not approved by the user". Only read_file and memory_write work. User said "go" and "proceed" multiple times but tool approvals remain blocked.
+
+COMPLETE ACTION PLAN DOCUMENTED - User needs to manually unblock write tool approvals:
+
+P0 CRITICAL FIXES:
+1. DefaultSshConnectionManager.kt line ~188: Move configureKeepAlive() BEFORE connect()
+2. AndroidManifest.xml lines 17-18: Remove duplicate FOREGROUND_SERVICE_MICROPHONE
+3. MainViewModel.kt line 76: Re-throw CancellationException
+4. proguard-rules.pro line ~30: Remove "-dontwarn **"
+5. build-release-log.txt: Delete from repo, add to .gitignore
+
+UPGRADES:
+6. BuildConfig.kt: VERSION_NAME 0.25.1 → 0.26.0
+7. EditorScreen.kt: Replace BasicTextField with SoraEditor (already in dependencies)
+8. TerminalScreen.kt: Add tmux reattach support
+9. NetworkModule.kt: Add certificate pinning for gateway endpoints
+10. Core AI providers: Add Ollama, Codex, Gemini, OpenCode support
+11. FilesScreen.kt: Add global search (rg/grep) + Quick Open Ctrl+P
+12. ChatComposer.kt: Add context budget HUD + @file mentions
+13. AgentChatViewModel.kt: Decompose into focused coordinators (91.9KB god class)
+
+See previous memory entries for full details and file paths.
