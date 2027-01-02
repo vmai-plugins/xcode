@@ -43,4 +43,23 @@ class XServerHealthTest {
         assertNull(parseWorkerHealth(paired, label.dropLast(1)))
         assertNull(parseWorkerHealth(paired.replace(uuid, "0" + uuid.drop(1)), label))
     }
+
+    @Test fun parsesHubStatusWireShape() {
+        val ok = """{"configured":true,"baseUrl":"https://vmstudio.digital","lastHeartbeat":"Heartbeat OK - live"}"""
+        assertEquals(HubStatus(true, "https://vmstudio.digital", "Heartbeat OK - live"), parseHubStatus(ok))
+        val unconfigured = """{"configured":false,"baseUrl":"","lastHeartbeat":""}"""
+        assertEquals(HubStatus(false, "", ""), parseHubStatus(unconfigured))
+    }
+
+    @Test fun rejectsMalformedHubStatus() {
+        for (body in listOf(
+            "", "{}", "[]", "<html>",
+            """{"configured":"true","baseUrl":"x","lastHeartbeat":""}""",
+            """{"configured":true,"baseUrl":"x"}""",
+            """{"configured":true,"lastHeartbeat":""}""",
+            """{"baseUrl":"x","lastHeartbeat":""}""",
+        )) {
+            assertNull(parseHubStatus(body))
+        }
+    }
 }

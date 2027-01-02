@@ -1397,6 +1397,94 @@ class AgentChatViewModel @Inject constructor(
         }
     }
 
+    /** One-tap X-Brain pairing: pushes this app's hub key into the worker phone
+     *  over its pinned TLS channel, then polls /hub/status until the worker's
+     *  own heartbeat result confirms X-Brain accepted it. Success here means
+     *  the worker reported "Heartbeat OK" — never just "request sent". */
+    fun connectPhoneWorkerToBrain(node: digital.vmstudio.code.core.project.ClusterNode) {
+        viewModelScope.launch {
+            if (_uiState.value.xServerBusyNodeId != null) return@launch
+            _uiState.update { it.copy(xServerBusyNodeId = node.id) }
+            try {
+                val pairing = xServerPairingOrNull()
+                if (pairing == null) {
+                    setXServerInfo(node.id, "Pehle token + fingerprint save karo (upar wala section)")
+                    return@launch
+                }
+                val hubKey = projectHubClient.getEffectiveHubKey()?.takeIf { it.isNotBlank() }
+                if (hubKey == null) {
+                    setXServerInfo(node.id, "X-Codes me Hub key set nahi hai — Connectors se daalo")
+                    return@launch
+                }
+                val hubBaseUrl = projectHubClient.getEffectiveHubBaseUrl().replace("/xcodes/v1", "/vmpj/v1")
+                if (!hubBaseUrl.startsWith("https://")) {
+                    setXServerInfo(node.id, "Hub URL HTTPS nahi hai — Connectors settings me fix karo")
+                    return@launch
+                }
+                val host = xServerHostFor(node)
+                if (host.isBlank()) {
+                    setXServerInfo(node.id, "Is node ka reachable address nahi mila")
+                    return@launch
+                }
+                val port = node.xserverPort
+                if (port <= 0) {
+                    setXServerInfo(node.id, "Is node ne X-Server port advertise nahi kiya")
+                    return@launch
+                }
+                when (val res = xServerClient.configureHub(
+                    host = host, port = port, token = pairing.second, tlsFingerprint = pairing.first,
+                    hubKey = hubKey, hubBaseUrl = hubBaseUrl,
+                )) {
+                    is VmResult.Failure -> setXServerInfo(node.id, "Brain connect failed: ${res.error.summary}")
+                    is VmResult.Success -> {
+                        if (!res.value.contains("\"ok\":true")) {
+                            setXServerInfo(node.id, "Worker ne config accept nahi kiya: ${res.value.take(120)}")
+                            return@launch
+                        }
+                        // The worker sends its first heartbeat on a background thread;
+                        // poll its status until that attempt reports an outcome.
+                        var confirmed = false
+                        repeat(5) { attempt ->
+                            when (val status = xServerClient.hubStatus(
+                                host = host, port = port, token = pairing.second, tlsFingerprint = pairing.first,
+                            )) {
+                                is VmResult.Success -> {
+                                    val last = status.value.lastHeartbeat
+                                    if (status.value.configured && last.startsWith("Heartbeat OK")) {
+                                        setXServerInfo(node.id, "X-Brain connected ✓ — worker is live in cluster")
+                                        confirmed = true
+                                        return@repeat
+                                    }
+                                    if (last.startsWith("Heartbeat failed") || last.startsWith("Hub returned HTTP") ||
+                                        last.startsWith("Hub key not set")
+                                    ) {
+                                        setXServerInfo(node.id, "Brain heartbeat failed: $last")
+                                        confirmed = true // definitive answer; stop polling
+                                        return@repeat
+                                    }
+                                }
+                                is VmResult.Failure -> Unit // transient; keep polling
+                            }
+                            if (attempt < 4) delay(2_000L)
+                        }
+                        if (!confirmed) {
+                            setXServerInfo(
+                                node.id,
+                                "Hub key worker par save ho gaya; heartbeat confirmation pending — thodi der baad Refresh karo",
+                            )
+                        } else {
+                            refreshClusterNodes(liveProbe = true)
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                _uiState.update { it.copy(xServerBusyNodeId = null) }
+            }
+        }
+    }
+
     // Keep the verified pin and token together in one encrypted credential. Legacy tokens require re-pairing.
     private suspend fun xServerPairingOrNull(): Pair<String, String>? {
         val saved = when (val res = xServerCredentialManager.readToken()) {

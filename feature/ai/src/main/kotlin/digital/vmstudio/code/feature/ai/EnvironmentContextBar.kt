@@ -107,6 +107,7 @@ fun EnvironmentContextBar(
     hasXServerToken: Boolean = false,
     onCheckXServerNode: (ClusterNode) -> Unit = {},
     onSetXServerRuntime: (ClusterNode, Boolean) -> Unit = { _, _ -> },
+    onConnectPhoneWorker: (ClusterNode) -> Unit = {},
     onSaveXServerToken: (String, String) -> Unit = { _, _ -> },
     activeServerId: String? = null,
     canSwitchNode: Boolean = true,
@@ -131,6 +132,7 @@ fun EnvironmentContextBar(
             hasXServerToken = hasXServerToken,
             onCheckXServerNode = onCheckXServerNode,
             onSetXServerRuntime = onSetXServerRuntime,
+            onConnectPhoneWorker = onConnectPhoneWorker,
             onSaveXServerToken = onSaveXServerToken,
             activeServerId = activeServerId,
             canSwitchNode = canSwitchNode,
@@ -233,6 +235,7 @@ private fun ClusterInfoDialog(
     hasXServerToken: Boolean,
     onCheckXServerNode: (ClusterNode) -> Unit,
     onSetXServerRuntime: (ClusterNode, Boolean) -> Unit,
+    onConnectPhoneWorker: (ClusterNode) -> Unit,
     onSaveXServerToken: (String, String) -> Unit,
     activeServerId: String?,
     canSwitchNode: Boolean,
@@ -356,6 +359,8 @@ private fun ClusterInfoDialog(
                             onCheckXServer = { onCheckXServerNode(node) },
                             onRuntimeStart = { onSetXServerRuntime(node, true) },
                             onRuntimeStop = { onSetXServerRuntime(node, false) },
+                            onConnectBrain = { onConnectPhoneWorker(node) },
+                            hasXServerToken = hasXServerToken,
                             onSelect = { onSelectNode(node.id) },
                         )
                     }
@@ -406,6 +411,8 @@ private fun NodeRow(
     onCheckXServer: () -> Unit,
     onRuntimeStart: () -> Unit,
     onRuntimeStop: () -> Unit,
+    onConnectBrain: () -> Unit,
+    hasXServerToken: Boolean,
     onSelect: () -> Unit,
 ) {
     val (dotColor, statusLabel) = when {
@@ -570,6 +577,18 @@ private fun NodeRow(
                 if (xServerBusy) {
                     androidx.compose.material3.LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 } else {
+                    androidx.compose.material3.Button(onClick = onConnectBrain, enabled = hasXServerToken) {
+                        Text("Connect Brain")
+                    }
+                    Text(
+                        if (hasXServerToken) {
+                            "Sends this app's Hub key to ${node.name} so it joins X-Brain automatically."
+                        } else {
+                            "Save the worker pairing above first — Connect Brain needs it."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     androidx.compose.material3.OutlinedButton(onClick = onCheckXServer) {
                         Text("Check ${node.name} connection")
                     }

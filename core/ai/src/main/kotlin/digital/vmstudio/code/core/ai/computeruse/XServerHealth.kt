@@ -55,3 +55,21 @@ internal fun parseWorkerHealth(body: String, expectedNodeId: String): XServerHea
 } catch (_: NoSuchElementException) {
     null
 }
+
+/** Worker hub state as reported by `GET /hub/status`: whether a hub key is
+ *  saved, which base URL heartbeats go to, and the last heartbeat outcome
+ *  message (e.g. "Heartbeat OK · this phone is live in X-Brain cluster"). */
+data class HubStatus(val configured: Boolean, val baseUrl: String, val lastHeartbeat: String)
+
+internal fun parseHubStatus(body: String): HubStatus? = try {
+    val fields = Json.parseToJsonElement(body).jsonObject
+    fun stringField(key: String) = fields.getValue(key).jsonPrimitive
+        .also { require(it.isString) }.content
+    val configured = fields.getValue("configured").jsonPrimitive
+        .also { require(!it.isString) }.boolean
+    HubStatus(configured, stringField("baseUrl"), stringField("lastHeartbeat"))
+} catch (_: IllegalArgumentException) {
+    null
+} catch (_: NoSuchElementException) {
+    null
+}

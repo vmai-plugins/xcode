@@ -632,6 +632,7 @@ fun AgentChatScreen(
                             hasXServerToken = state.hasXServerToken,
                             onCheckXServerNode = viewModel::checkXServerNode,
                             onSetXServerRuntime = viewModel::setXServerRuntime,
+                            onConnectPhoneWorker = viewModel::connectPhoneWorkerToBrain,
                             onSaveXServerToken = viewModel::saveXServerPairingToken,
                             activeServerId = state.serverId,
                             canSwitchNode = !state.isRunning,

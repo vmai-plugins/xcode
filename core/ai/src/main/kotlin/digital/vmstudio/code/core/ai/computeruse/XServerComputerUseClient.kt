@@ -66,6 +66,38 @@ class XServerComputerUseClient @Inject constructor() {
         tlsFingerprint: String? = null,
     ): VmResult<String> = post(host, port, "/runtime/stop", "{}", token, tlsFingerprint)
 
+    /** One-tap X-Brain pairing: pushes this app's hub key into the worker so
+     *  it registers itself in the cluster without any manual key typing there.
+     *  Goes over the same pinned, token-authenticated TLS channel as every
+     *  other call — [buildClient] refuses to run without a verified fingerprint. */
+    suspend fun configureHub(
+        host: String = DEFAULT_HOST,
+        port: Int = DEFAULT_PORT,
+        token: String,
+        tlsFingerprint: String? = null,
+        hubKey: String,
+        hubBaseUrl: String,
+    ): VmResult<String> {
+        val body = buildJsonObject {
+            put("hubKey", hubKey)
+            put("hubBaseUrl", hubBaseUrl)
+        }.toString()
+        return post(host, port, "/hub/config", body, token, tlsFingerprint)
+    }
+
+    /** Typed view of the worker's hub configuration + last heartbeat result,
+     *  used to confirm a pairing only after X-Brain actually accepted it. */
+    suspend fun hubStatus(
+        host: String = DEFAULT_HOST,
+        port: Int = DEFAULT_PORT,
+        token: String,
+        tlsFingerprint: String? = null,
+    ): VmResult<HubStatus> = when (val result = get(host, port, "/hub/status", token, tlsFingerprint)) {
+        is VmResult.Failure -> result
+        is VmResult.Success -> parseHubStatus(result.value)?.let { VmResult.Success(it) }
+            ?: VmResult.Failure(VmError.Validation("Invalid X-Server hub status response"))
+    }
+
     suspend fun screenInfo(
         host: String = DEFAULT_HOST,
         port: Int = DEFAULT_PORT,
